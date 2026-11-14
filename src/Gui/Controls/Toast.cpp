@@ -3,10 +3,8 @@
 #include "Base/Logger.h"
 #include "Base/Text.h"
 #include "Core/Geometry/ContinuousCorner.h"
-#include "Gui/Controls/StreamingText.h"
 #include "Gui/Resources/IconProvider.h"
 #include "Gui/Theme/CornerStyle.h"
-#include "Gui/Theme/Motion.h"
 #include "Gui/Theme/ThemeManager.h"
 
 #include <QEvent>
@@ -18,7 +16,6 @@
 #include <QPainter>
 #include <QPen>
 #include <QPixmap>
-#include <QPointer>
 #include <QScreen>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -68,11 +65,6 @@ namespace GyanisScribe::Gui
         return {x, y};
     }
 
-    bool shouldStreamToast(const ToastKind kind, const bool animationsEnabled) noexcept
-    {
-        return animationsEnabled && kind != ToastKind::Danger;
-    }
-
     int iconTextTopPad(const int iconHeight, const int ascent, const int emHeight, const int iconMargin) noexcept
     {
         return std::max(0, qRound(iconMargin + iconHeight - ascent - 0.125 * emHeight));
@@ -82,7 +74,7 @@ namespace GyanisScribe::Gui
     {
         /**
          * @brief 气泡左侧的种类图标
-         * @details 成功提示从 0.6 弹到 1.0；四周留出 6px，过冲到约 1.08 倍时字形仍在控件内。
+         * @details 四周留出 6px，高 DPI 副本只影响清晰度，不改变布局。
          */
         class SpringIcon final : public QWidget
         {
@@ -99,9 +91,6 @@ namespace GyanisScribe::Gui
                 setAttribute(Qt::WA_TransparentForMouseEvents);
                 setFocusPolicy(Qt::NoFocus);
                 setAccessibleName(GyanisScribe::Base::uiText("提示图标"));
-                m_scale.setSpec(kPopSpring);
-                m_scale.setImmediate(1.0);
-                QObject::connect(&m_scale, &SpringValue::valueChanged, this, [this](qreal) { update(); });
             }
 
             /**
@@ -114,24 +103,6 @@ namespace GyanisScribe::Gui
                 m_icon = pixmap;
                 setFixedSize(sizeHint());
                 update();
-            }
-
-            /// 从 0.6 弹到 1.0；动画关闭时直接停在终值，不闪一下 0.6
-            void pop()
-            {
-                if (!m_scale.animationsEnabled())
-                {
-                    m_scale.setImmediate(1.0);
-                    return;
-                }
-                m_scale.setImmediate(0.6);
-                m_scale.animateTo(1.0);
-            }
-
-            /// 收回终值：上一条成功提示的弹簧还在跑时，换到不弹的种类不能接着播
-            void reset()
-            {
-                m_scale.setImmediate(1.0);
             }
 
             /**
@@ -150,9 +121,8 @@ namespace GyanisScribe::Gui
 
         protected:
             /**
-             * @brief 按当前弹簧比例居中画图标
-             * @details 重写 QWidget::paintEvent()：缩放围绕控件中心，字形不会从左上角往外长；
-             *          目标矩形按位图的逻辑尺寸算，高 DPI 副本不会被按物理像素放大一圈。
+             * @brief 居中画图标
+             * @details 目标矩形按位图的逻辑尺寸算，高 DPI 副本不会被按物理像素放大一圈。
              */
             void paintEvent(QPaintEvent *) override
             {
@@ -163,14 +133,12 @@ namespace GyanisScribe::Gui
                 QPainter painter{this};
                 painter.setRenderHint(QPainter::SmoothPixmapTransform);
                 const QSizeF logical = m_icon.deviceIndependentSize();
-                const QSizeF scaled  = logical * m_scale.value();
-                const QRectF target{(width() - scaled.width()) / 2.0, (height() - scaled.height()) / 2.0, scaled.width(), scaled.height()};
+                const QRectF target{(width() - logical.width()) / 2.0, (height() - logical.height()) / 2.0, logical.width(), logical.height()};
                 painter.drawPixmap(target, m_icon, QRectF{QPointF(0.0, 0.0), QSizeF(m_icon.size())});
             }
 
         private:
-            QPixmap     m_icon;  ///< 按语义色光栅化的图标
-            SpringValue m_scale; ///< 入场缩放，静息为 1.0
+            QPixmap m_icon; ///< 按语义色光栅化的图标
         };
     } // namespace
 
@@ -181,35 +149,35 @@ namespace GyanisScribe::Gui
         explicit Bubble(IconProvider &icons) : QWidget(nullptr, Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus), m_icons(icons)
         {
             setAttribute(Qt::WA_ShowWithoutActivating);
-            // 胶囊只画在路径内：窗口不铺系统底色，四角才能真的透出底下的内容
+            // 圆角卡只画在路径内：窗口不铺系统底色，四角才能真的透出底下的内容
             setAttribute(Qt::WA_TranslucentBackground);
             setAutoFillBackground(false);
             // 名称是给读屏与自动化测试的：一个没有名字的顶层窗在辅助技术里就是一块空白
             setAccessibleName(GyanisScribe::Base::uiText("提示"));
 
             auto *layout = new QHBoxLayout{this};
-            // 图标自带 kMargin 的过冲余量：从外边距与间距里扣掉，字形离气泡边、离文字仍是 8px
-            layout->setContentsMargins(kToastIconSpacing - SpringIcon::kMargin, kToastIconSpacing - SpringIcon::kMargin, kToastIconSpacing * 2, kToastIconSpacing);
+            // 视觉内边距 16/12：图标自带 6px 留白，外边距与间距里扣掉，图标与文字之间仍是 8px
+            layout->setContentsMargins(16 - SpringIcon::kMargin, 12 - SpringIcon::kMargin, 16, 12);
             layout->setSpacing(kToastIconSpacing - SpringIcon::kMargin);
 
             m_icon = new SpringIcon{this};
 
             auto *textColumn   = new QWidget{this};
             auto *columnLayout = new QVBoxLayout{textColumn};
-            // 气泡的底色与胶囊描边只画在气泡上，文字列保持透明
+            // 卡片底色与描边只画在气泡上，文字列保持透明
             textColumn->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
             columnLayout->setSpacing(0);
 
-            m_text = new QLabel{textColumn};
-            m_text->setWordWrap(true);
-            m_text->setTextInteractionFlags(Qt::TextSelectableByMouse);
-            // 覆盖层从标签左上角画起，原生文字也钉在同一处，动画收尾时不会跳一行
-            m_text->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-            const QFont font = m_text->font();
+            m_body = new QLabel{textColumn};
+            m_body->setObjectName(QStringLiteral("toastBody"));
+            m_body->setWordWrap(true);
+            m_body->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            m_body->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+            const QFont font = m_body->font();
             // em 高取真实像素字号；QFontMetrics::height() 是行距，会把 -0.125em 的契约撑大
             m_iconTextPad = iconTextTopPad(static_cast<int>(IconSize::Medium), QFontMetrics{font}.ascent(), QFontInfo{font}.pixelSize(), SpringIcon::kMargin);
             columnLayout->setContentsMargins(0, m_iconTextPad, 0, 0);
-            columnLayout->addWidget(m_text);
+            columnLayout->addWidget(m_body);
 
             layout->addWidget(m_icon, 0, Qt::AlignTop);
             layout->addWidget(textColumn, 1);
@@ -226,15 +194,12 @@ namespace GyanisScribe::Gui
          */
         void setText(const QString &text, const ToastKind kind, const qreal devicePixelRatio)
         {
-            // 旧覆盖层的定时器还在跑，先收掉，否则它会把新文字重新盖住
-            removeOverlay();
             m_kind = kind;
 
             const auto accent = toastColorFor(kind, m_currentPalette);
             m_iconTint        = accent;
 
-            m_text->setText(text);
-            m_text->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(accent.name(QColor::HexRgb)));
+            m_body->setText(text);
             // 图标跟着种类换：颜色一样时，认图形比认文字快
             const auto iconName = kind == ToastKind::Success ? std::string_view{"Check"} : (kind == ToastKind::Danger ? "Warning" : "Info");
             m_icon->setPixmap(m_icons.pixmap(iconName, IconSize::Medium, devicePixelRatio, accent));
@@ -247,46 +212,9 @@ namespace GyanisScribe::Gui
             update();
         }
 
-        /**
-         * @brief 播放入场动效
-         * @param animate 是否允许动画；false 时图标直接到 1.0，也不出流式覆盖层
-         */
-        void startMotion(const bool animate)
-        {
-            if (m_kind == ToastKind::Success)
-            {
-                m_icon->pop();
-            }
-            else
-            {
-                // 上一条成功提示的弹簧可能还在跑：不收回终值，信息与错误图标会凭空弹一下
-                m_icon->reset();
-            }
-            if (!shouldStreamToast(m_kind, animate) || m_text->text().isEmpty())
-            {
-                return;
-            }
-            m_overlay = new StreamingTextOverlay{m_text, m_text->text(), m_text->font(), toastColorFor(m_kind, m_currentPalette), m_currentPalette.surface};
-            m_overlay->setGeometry(m_text->rect());
-            m_overlay->show();
-            m_overlay->raise();
-            QObject::connect(m_overlay.data(), &StreamingTextOverlay::finished, m_overlay.data(), &QObject::deleteLater);
-            m_overlay->start();
-        }
-
         [[nodiscard]] QString currentText() const
         {
-            return m_text->text();
-        }
-
-        [[nodiscard]] bool hasStreamingOverlay() const
-        {
-            return m_overlay != nullptr && !m_overlay->isFinished();
-        }
-
-        [[nodiscard]] int streamingOverlayCount() const
-        {
-            return static_cast<int>(m_text->findChildren<StreamingTextOverlay *>().size());
+            return m_body->text();
         }
 
         [[nodiscard]] QColor currentIconTint() const
@@ -299,71 +227,27 @@ namespace GyanisScribe::Gui
             return m_iconTextPad;
         }
 
-        /**
-         * @brief 把覆盖层的流式动画向前推指定毫秒
-         * @param milliseconds 本次推进的毫秒数
-         * @details 时间轴到头后覆盖层会先停一帧再收工；测试读口顺手把这一帧走掉，
-         *          相当于 16ms 后的那次 tick，用例不必等真实时钟。
-         */
-        void advanceStreamingForTesting(const int milliseconds)
-        {
-            if (m_overlay == nullptr || m_overlay->isFinished())
-            {
-                return;
-            }
-            m_overlay->advanceForTesting(milliseconds);
-            if (m_overlay != nullptr && !m_overlay->isFinished())
-            {
-                m_overlay->advanceForTesting(0);
-            }
-        }
-
     protected:
         /**
-         * @brief 按当前色板画胶囊底与描边
+         * @brief 按当前色板画卡片底与描边
          * @details 底色走面板色、描边走浮层微边缘那一档：气泡是浮层，不铺投影，
-         *          靠这一圈细边与底下的内容分开。形状取 Handle 档的胶囊，
-         *          圆角半径由窗口短边决定，四角之外保持透明。
+         *          靠这一圈细边与底下的内容分开。形状取 Panel 档的连续曲率圆角。
          */
         void paintEvent(QPaintEvent *) override
         {
             QPainter painter{this};
-            Core::paintContinuousCorner(painter, QRectF{rect()}, Core::cornerShapeFor(Core::CornerRole::Handle, QSizeF{size()}), m_currentPalette.surface,
+            Core::paintContinuousCorner(painter, QRectF{rect()}, Core::cornerShapeFor(Core::CornerRole::Panel), m_currentPalette.surface,
                                         QPen{m_currentPalette.borderStrong, static_cast<qreal>(themeBorderWidth(activeThemeKind()))});
         }
 
-        /**
-         * @brief 气泡隐藏时收掉流式覆盖层
-         * @details 重写 QWidget::hideEvent()：覆盖层的帧定时器不随气泡隐藏停下，
-         *          留着会继续推进并在下一次显示时盖住新文字。
-         * @param event 隐藏事件
-         */
-        void hideEvent(QHideEvent *event) override
-        {
-            removeOverlay();
-            QWidget::hideEvent(event);
-        }
-
     private:
-        /// 立刻销毁流式覆盖层，并让指针回到空
-        void removeOverlay()
-        {
-            if (m_overlay == nullptr)
-            {
-                return;
-            }
-            m_overlay->hide();
-            delete m_overlay.data();
-        }
-
-        IconProvider                  &m_icons;                         ///< 图标出口，不拥有
-        SpringIcon                    *m_icon = nullptr;                ///< 种类图标
-        QLabel                        *m_text = nullptr;                ///< 提示正文，流式层收工后露出的真身
-        QPointer<StreamingTextOverlay> m_overlay;                       ///< 流式覆盖层，只在动画期间存在
-        ToastKind                      m_kind      = ToastKind::Information; ///< 当前提示的种类
-        QColor                         m_iconTint;                           ///< 当前图标的描边色，等于该条提示的语义色
-        int                            m_iconTextPad = 0;                    ///< 文字列的上边距，按标签真实字体算出
-        ThemePalette                   m_currentPalette{};                   ///< 当前主题的语义色，由 Toast 在显示前灌进来
+        IconProvider &m_icons;                  ///< 图标出口，不拥有
+        SpringIcon   *m_icon = nullptr;         ///< 种类图标
+        QLabel       *m_body = nullptr;         ///< 提示正文
+        ToastKind     m_kind = ToastKind::Information; ///< 当前提示的种类
+        QColor        m_iconTint;                     ///< 当前图标的描边色，等于该条提示的语义色
+        int           m_iconTextPad = 0;              ///< 文字列的上边距，按标签真实字体算出
+        ThemePalette  m_currentPalette{};             ///< 当前主题的语义色，由 Toast 在显示前灌进来
     };
 
     Toast::Toast(IconProvider &icons, const ThemeManager &theme, QObject *parent) : QObject(parent), m_icons(icons), m_theme(theme)
@@ -425,8 +309,6 @@ namespace GyanisScribe::Gui
         m_bubble->move(toastPositionFor(available, m_bubble->size()));
         m_bubble->show();
         m_bubble->raise();
-        // 几何落定、标签排好版之后才播：覆盖层按标签矩形建层
-        m_bubble->startMotion(animationsEnabled());
 
         // 新提示顶掉旧的气泡，同时重启隐藏期限：排队会让三秒前的操作看起来像刚发生
         m_hideTimer.start(m_visibleDurationMs);
@@ -435,16 +317,6 @@ namespace GyanisScribe::Gui
     QString Toast::currentText() const
     {
         return m_bubble == nullptr ? QString{} : m_bubble->currentText();
-    }
-
-    bool Toast::hasStreamingOverlay() const
-    {
-        return m_bubble != nullptr && m_bubble->hasStreamingOverlay();
-    }
-
-    int Toast::streamingOverlayCount() const
-    {
-        return m_bubble == nullptr ? 0 : m_bubble->streamingOverlayCount();
     }
 
     QColor Toast::currentIconTint() const
@@ -457,12 +329,9 @@ namespace GyanisScribe::Gui
         return m_bubble == nullptr ? 0 : m_bubble->currentIconTextPad();
     }
 
-    void Toast::advanceStreamingForTesting(const int milliseconds)
+    Core::CornerRole Toast::cornerRoleForTesting() const noexcept
     {
-        if (m_bubble != nullptr)
-        {
-            m_bubble->advanceStreamingForTesting(milliseconds);
-        }
+        return Core::CornerRole::Panel;
     }
 
     void Toast::setVisibleDurationForTesting(const int milliseconds)

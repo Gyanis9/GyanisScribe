@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "Core/Geometry/ContinuousCorner.h"
 #include "Gui/Theme/DesignTokens.h"
 
 #include <QObject>
@@ -59,15 +60,6 @@ namespace GyanisScribe::Gui
     [[nodiscard]] QPoint toastPositionFor(const QRect &screenAvailable, const QSize &toastSize);
 
     /**
-     * @brief 判断某类提示要不要逐字显现
-     * @param kind 提示种类
-     * @param animationsEnabled 系统与应用是否允许动画
-     * @return 允许动画时成功与信息提示为 true；错误提示一律 false
-     * @details 错误提示要整句一起出现：逐字浮现会让人先读半句再改口。
-     */
-    [[nodiscard]] bool shouldStreamToast(ToastKind kind, bool animationsEnabled) noexcept;
-
-    /**
      * @brief 算文字列的上边距，把首行基线压到图标下方
      * @param iconHeight 图标逻辑高度
      * @param ascent 文本字体的 ascent
@@ -112,24 +104,14 @@ namespace GyanisScribe::Gui
         /// 当前显示的气泡文本，空表示没在显示（用例据此判自动隐藏有没有生效）
         [[nodiscard]] QString currentText() const;
 
-        /// 当前气泡是否还盖着流式文字覆盖层
-        [[nodiscard]] bool hasStreamingOverlay() const;
-
-        /// 当前气泡里的流式覆盖层个数，用于判旧层有没有随文本一起销毁
-        [[nodiscard]] int streamingOverlayCount() const;
-
         /// 当前气泡图标的描边色，应等于该条提示的语义色
         [[nodiscard]] QColor currentIconTint() const;
 
         /// 当前气泡文字列的上边距，按标签真实字体算出
         [[nodiscard]] int currentIconTextPad() const;
 
-        /**
-         * @brief 把当前气泡的流式动画向前推指定毫秒
-         * @param milliseconds 本次推进的毫秒数，负值按 0 处理
-         * @details 只给用例用：不依赖真实时钟，推进到时间轴终点即收工。
-         */
-        void advanceStreamingForTesting(int milliseconds);
+        /// 当前气泡用的圆角角色（只给用例用）：固定为 Panel，胶囊形状已退役
+        [[nodiscard]] Core::CornerRole cornerRoleForTesting() const noexcept;
 
         /**
          * @brief 改自动隐藏的可见时长
