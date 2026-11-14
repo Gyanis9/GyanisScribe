@@ -377,3 +377,41 @@ TEST_F(ToastFixture, CardShowsTitleLinesFooterAndClose)
     auto *compactClose = compact->findChild<QToolButton *>(QStringLiteral("toastClose"));
     EXPECT_TRUE(compactClose == nullptr || !compactClose->isVisible()) << "单行提示不该有关闭按钮";
 }
+
+/**
+ * @brief 钉住悬停暂停按剩余时间恢复
+ * @details 光标停在气泡上时不能继续倒计时；移出后要接着剩下的时间，而不是重新从头读秒。
+ */
+TEST_F(ToastFixture, HoverPausesTheDismissTimer)
+{
+    toast().setVisibleDurationForTesting(80);
+    toast().show(QStringLiteral("可读一会儿"), ToastKind::Information);
+    ASSERT_NE(visibleToastBubble(), nullptr);
+
+    toast().setHoverPausedForTesting(true);
+    QElapsedTimer clock;
+    clock.start();
+    spinEventsUntil(clock, 160);
+    EXPECT_NE(visibleToastBubble(), nullptr) << "悬停时提示被自动收走";
+
+    toast().setHoverPausedForTesting(false);
+    clock.restart();
+    spinEventsUntil(clock, 160);
+    EXPECT_EQ(visibleToastBubble(), nullptr) << "移出后没有按剩余时间继续";
+}
+
+/**
+ * @brief 钉住紧凑与卡片各自的默认停留时长
+ * @details 卡片信息多，读的时间要长一档；紧凑提示维持三秒。
+ */
+TEST_F(ToastFixture, DefaultDurationsAreThreeAndFiveSeconds)
+{
+    toast().show(QStringLiteral("短提示"), ToastKind::Information);
+    EXPECT_EQ(toast().currentDurationForTesting(), GyanisScribe::Gui::kToastCompactVisibleMs);
+
+    ToastCard card;
+    card.title = QStringLiteral("卡片");
+    card.lines = {QStringLiteral("一行")};
+    toast().showCard(card, ToastKind::Danger);
+    EXPECT_EQ(toast().currentDurationForTesting(), GyanisScribe::Gui::kToastCardVisibleMs);
+}

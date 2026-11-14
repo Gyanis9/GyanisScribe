@@ -1,6 +1,6 @@
 /**
  * @file Toast.h
- * @brief 轻量提示：右下角气泡，3 秒自动消失
+ * @brief 轻量提示：右下角气泡，紧凑 3 秒、卡片 5 秒自动消失
  * @author Gyanis
  * @date 2026-10-10
  * @version 0.0.1
@@ -12,6 +12,7 @@
 #include "Core/Geometry/ContinuousCorner.h"
 #include "Gui/Theme/DesignTokens.h"
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QTimer>
 
@@ -38,8 +39,11 @@ namespace GyanisScribe::Gui
         Danger,      ///< 出错
     };
 
-    /// 气泡停留时长，毫秒：需求写的是 3 秒
-    inline constexpr int kToastVisibleMs = 3000;
+    /// 紧凑提示停留时长，毫秒
+    inline constexpr int kToastCompactVisibleMs = 3000;
+
+    /// 卡片提示停留时长，毫秒
+    inline constexpr int kToastCardVisibleMs = 5000;
 
     /// 气泡与屏幕边缘的间距，取 4/8/12/16/24/32 阶梯里的 16
     inline constexpr int kToastMargin = 16;
@@ -134,11 +138,17 @@ namespace GyanisScribe::Gui
         /// 当前气泡用的圆角角色（只给用例用）：固定为 Panel，胶囊形状已退役
         [[nodiscard]] Core::CornerRole cornerRoleForTesting() const noexcept;
 
+        /// 这一条提示的自动消失时长（只给用例用）
+        [[nodiscard]] int currentDurationForTesting() const noexcept;
+
+        /// 模拟鼠标进入/离开气泡：走与真实悬停同一条暂停/恢复路径（只给用例用）
+        void setHoverPausedForTesting(bool paused);
+
         /**
          * @brief 改自动隐藏的可见时长
          * @param milliseconds 从本次显示起算的毫秒数，小于 1 按 1 处理
-         * @details 只给用例用：三秒的真实等待会让定时器用例拖慢整条 ctest；
-         *          每次 show 都按这一档重启同一个隐藏定时器。
+         * @details 只给用例用：数秒的真实等待会让定时器用例拖慢整条 ctest；
+         *          注入后每条提示都按这一档，不再区分紧凑与卡片。
          */
         void setVisibleDurationForTesting(int milliseconds);
 
@@ -154,11 +164,18 @@ namespace GyanisScribe::Gui
          */
         void showInternal(const std::optional<ToastCard> &card, const QString &text, ToastKind kind, const QRect &screenAvailable);
 
+        /// 悬停暂停/恢复隐藏计时；同一状态重复到来时直接忽略
+        void setHoverPaused(bool paused);
+
         IconProvider       &m_icons;    ///< 图标出口，不拥有
         const ThemeManager &m_theme;    ///< 主题来源，不拥有
         Bubble             *m_bubble{}; ///< 当前气泡，同一时刻最多一个
         QTimer              m_hideTimer;                          ///< 自动隐藏，每次 show 重启；旧的期限推不掉新提示
-        int                 m_visibleDurationMs = kToastVisibleMs; ///< 当前可见时长，用例可缩短
+        std::optional<int>  m_testDurationOverride;               ///< 用例注入的固定时长；空表示按类型取默认
+        int                 m_currentDurationMs = kToastCompactVisibleMs; ///< 本次提示的时长
+        int                 m_remainingMs       = kToastCompactVisibleMs; ///< 暂停时保留的剩余毫秒
+        QElapsedTimer       m_visibleClock;                               ///< 本轮已经过的时间
+        bool                m_hoverPaused = false;                        ///< 光标是否正停在气泡上
     };
 
 } // namespace GyanisScribe::Gui

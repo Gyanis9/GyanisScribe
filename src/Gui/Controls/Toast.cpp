@@ -6,8 +6,11 @@
 #include "Gui/Controls/Button.h"
 #include "Gui/Resources/IconProvider.h"
 #include "Gui/Theme/CornerStyle.h"
+#include "Gui/Theme/Motion.h"
 #include "Gui/Theme/ThemeManager.h"
 
+#include <QCursor>
+#include <QEasingCurve>
 #include <QEvent>
 #include <QFontInfo>
 #include <QFontMetrics>
@@ -15,14 +18,18 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
+#include <QParallelAnimationGroup>
 #include <QPen>
 #include <QPixmap>
+#include <QPropertyAnimation>
 #include <QScreen>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWindow>
 
 #include <algorithm>
+#include <functional>
+#include <utility>
 
 namespace
 {
@@ -34,6 +41,18 @@ namespace
 
     /// 图标与文字之间的间距，取 4/8/12/16 阶梯里的 8
     constexpr int kToastIconSpacing = 8;
+
+    /// 入场时从目标位置下方上移的像素
+    constexpr int kToastEnterRise = 8;
+
+    /// 入场时长，毫秒
+    constexpr int kToastEnterMs = 160;
+
+    /// 出场时向下移动的像素
+    constexpr int kToastExitDrop = 4;
+
+    /// 出场时长，毫秒：约为入场的六成
+    constexpr int kToastExitMs = 100;
 } // namespace
 
 namespace GyanisScribe::Gui
@@ -156,6 +175,23 @@ namespace GyanisScribe::Gui
             // 名称是给读屏与自动化测试的：一个没有名字的顶层窗在辅助技术里就是一块空白
             setAccessibleName(GyanisScribe::Base::uiText("提示"));
 
+            // 每 100ms 看一次光标是否还在气泡上；子控件与关闭按钮都算在矩形内
+            m_hoverTimer.setInterval(100);
+            QObject::connect(&m_hoverTimer, &QTimer::timeout, this,
+                             [this]
+                             {
+                                 const bool inside = rect().contains(mapFromGlobal(QCursor::pos()));
+                                 if (inside == m_hovered)
+                                 {
+                                     return;
+                                 }
+                                 m_hovered = inside;
+                                 if (m_hoverHandler)
+                                 {
+                                     m_hoverHandler(inside);
+                                 }
+                             });
+
             auto *layout = new QHBoxLayout{this};
             // 视觉内边距 16/12：图标自带 6px 留白，外边距与间距里扣掉，图标与文字之间仍是 8px
             layout->setContentsMargins(16 - SpringIcon::kMargin, 12 - SpringIcon::kMargin, 16, 12);
@@ -245,6 +281,92 @@ namespace GyanisScribe::Gui
             m_icon->setPixmap(m_icons.pixmap(iconName, IconSize::Medium, devicePixelRatio, accent));
         }
 
+        /// 交给 Toast 一个悬停变化回调；空回调表示不关心
+        void setHoverHandler(std::function<void(bool)> handler)
+        {
+            m_hoverHandler = std::move(handler);
+        }
+
+        /**
+         * @brief 播放入场：从下方 8px 滑到目标位置并淡入
+         * @param target 气泡最终的左上角
+         */
+        void playEnter(const QPoint &target)
+        {
+            stopMotion();
+            m_hovered = false;
+            m_hoverTimer.start();
+            if (!animationsEnabled())
+            {
+                move(target);
+                setWindowOpacity(1.0);
+                return;
+            }
+
+            const QPoint start = target + QPoint(0, kToastEnterRise);
+            move(start);
+            setWindowOpacity(0.0);
+
+            auto *group = new QParallelAnimationGroup{this};
+            auto *slide = new QPropertyAnimation{this, "pos", group};
+            slide->setStartValue(start);
+            slide->setEndValue(target);
+            slide->setDuration(kToastEnterMs);
+            slide->setEasingCurve(QEasingCurve::OutCubic);
+
+            auto *fade = new QPropertyAnimation{this, "windowOpacity", group};
+            fade->setStartValue(0.0);
+            fade->setEndValue(1.0);
+            fade->setDuration(kToastEnterMs);
+            fade->setEasingCurve(QEasingCurve::OutCubic);
+
+            group->addAnimation(slide);
+            group->addAnimation(fade);
+            m_motion = group;
+            group->start();
+        }
+
+        /**
+         * @brief 播放出场：向下 4px 并淡出，播完隐藏
+         */
+        void playExit()
+        {
+            stopMotion();
+            m_hoverTimer.stop();
+            if (!animationsEnabled())
+            {
+                hide();
+                return;
+            }
+
+            const QPoint start = pos();
+            const QPoint end   = start + QPoint(0, kToastExitDrop);
+
+            auto *group = new QParallelAnimationGroup{this};
+            auto *slide = new QPropertyAnimation{this, "pos", group};
+            slide->setStartValue(start);
+            slide->setEndValue(end);
+            slide->setDuration(kToastExitMs);
+            slide->setEasingCurve(QEasingCurve::InCubic);
+
+            auto *fade = new QPropertyAnimation{this, "windowOpacity", group};
+            fade->setStartValue(1.0);
+            fade->setEndValue(0.0);
+            fade->setDuration(kToastExitMs);
+            fade->setEasingCurve(QEasingCurve::InCubic);
+
+            group->addAnimation(slide);
+            group->addAnimation(fade);
+            QObject::connect(group, &QParallelAnimationGroup::finished, this,
+                             [this]
+                             {
+                                 hide();
+                                 setWindowOpacity(1.0);
+                             });
+            m_motion = group;
+            group->start();
+        }
+
         void setPalette(const ThemePalette &palette)
         {
             m_currentPalette = palette;
@@ -286,6 +408,18 @@ namespace GyanisScribe::Gui
         }
 
     protected:
+        void showEvent(QShowEvent *event) override
+        {
+            QWidget::showEvent(event);
+            m_hoverTimer.start();
+        }
+
+        void hideEvent(QHideEvent *event) override
+        {
+            m_hoverTimer.stop();
+            QWidget::hideEvent(event);
+        }
+
         /**
          * @brief 按当前色板画卡片底与描边
          * @details 底色走面板色、描边走浮层微边缘那一档：气泡是浮层，不铺投影，
@@ -299,17 +433,33 @@ namespace GyanisScribe::Gui
         }
 
     private:
-        IconProvider &m_icons;                    ///< 图标出口，不拥有
-        SpringIcon   *m_icon     = nullptr;       ///< 种类图标
-        QWidget      *m_titleRow = nullptr;       ///< 标题行：标题 + 关闭按钮
-        QLabel       *m_title    = nullptr;       ///< 卡片标题
-        QLabel       *m_body     = nullptr;       ///< 提示正文
-        QLabel       *m_footer   = nullptr;       ///< 卡片脚注
-        ToolButton   *m_close    = nullptr;       ///< 卡片关闭按钮
-        ToastKind     m_kind     = ToastKind::Information; ///< 当前提示的种类
-        QColor        m_iconTint;                        ///< 当前图标的描边色，等于该条提示的语义色
-        int           m_iconTextPad = 0;                 ///< 文字列的上边距，按标签真实字体算出
-        ThemePalette  m_currentPalette{};                ///< 当前主题的语义色，由 Toast 在显示前灌进来
+        /// 停掉正在跑的入场/出场并回到可再次入场的不透明态
+        void stopMotion()
+        {
+            if (m_motion != nullptr)
+            {
+                m_motion->stop();
+                m_motion->deleteLater();
+                m_motion = nullptr;
+            }
+            setWindowOpacity(1.0);
+        }
+
+        IconProvider              &m_icons;                    ///< 图标出口，不拥有
+        SpringIcon                *m_icon     = nullptr;       ///< 种类图标
+        QWidget                   *m_titleRow = nullptr;       ///< 标题行：标题 + 关闭按钮
+        QLabel                    *m_title    = nullptr;       ///< 卡片标题
+        QLabel                    *m_body     = nullptr;       ///< 提示正文
+        QLabel                    *m_footer   = nullptr;       ///< 卡片脚注
+        ToolButton                *m_close    = nullptr;       ///< 卡片关闭按钮
+        ToastKind                  m_kind     = ToastKind::Information; ///< 当前提示的种类
+        QColor                     m_iconTint;                        ///< 当前图标的描边色，等于该条提示的语义色
+        int                        m_iconTextPad = 0;                 ///< 文字列的上边距，按标签真实字体算出
+        ThemePalette               m_currentPalette{};                ///< 当前主题的语义色，由 Toast 在显示前灌进来
+        QTimer                     m_hoverTimer;                      ///< 100ms 一次的悬停检查
+        std::function<void(bool)>  m_hoverHandler;                    ///< 悬停变化回调，由 Toast 注入
+        bool                       m_hovered = false;                 ///< 光标此刻是否在气泡内
+        QParallelAnimationGroup   *m_motion  = nullptr;               ///< 入场/出场动画组
     };
 
     Toast::Toast(IconProvider &icons, const ThemeManager &theme, QObject *parent) : QObject(parent), m_icons(icons), m_theme(theme)
@@ -322,7 +472,7 @@ namespace GyanisScribe::Gui
                          {
                              if (m_bubble != nullptr)
                              {
-                                 m_bubble->hide();
+                                 m_bubble->playExit();
                              }
                          });
     }
@@ -348,13 +498,14 @@ namespace GyanisScribe::Gui
         if (m_bubble == nullptr)
         {
             m_bubble = new Bubble{m_icons};
+            m_bubble->setHoverHandler([this](const bool hovered) { setHoverPaused(hovered); });
             QObject::connect(m_bubble->closeButton(), &QAbstractButton::clicked, this,
                              [this]
                              {
                                  m_hideTimer.stop();
                                  if (m_bubble != nullptr)
                                  {
-                                     m_bubble->hide();
+                                     m_bubble->playExit();
                                  }
                              });
         }
@@ -385,15 +536,22 @@ namespace GyanisScribe::Gui
         }
         m_bubble->setContent(card, text, kind, targetPixelRatio);
         // 先定宽，再按这个宽度问布局要高度：先用 sizeHint 的未换行宽度排版再改宽，会少算一行
-        const int width         = std::clamp(m_bubble->sizeHint().width(), kToastMinimumWidth, kToastMaximumWidth);
+        const int width          = std::clamp(m_bubble->sizeHint().width(), kToastMinimumWidth, kToastMaximumWidth);
         const int heightForWidth = m_bubble->heightForWidth(width);
         m_bubble->resize(width, heightForWidth > 0 ? heightForWidth : m_bubble->sizeHint().height());
-        m_bubble->move(toastPositionFor(available, m_bubble->size()));
+
+        const int duration = m_testDurationOverride.value_or(card.has_value() ? kToastCardVisibleMs : kToastCompactVisibleMs);
+        m_currentDurationMs = duration;
+        m_remainingMs       = duration;
+        m_hoverPaused       = false;
+        m_visibleClock.start();
+
+        m_bubble->playEnter(toastPositionFor(available, m_bubble->size()));
         m_bubble->show();
         m_bubble->raise();
 
-        // 新提示顶掉旧的气泡，同时重启隐藏期限：排队会让三秒前的操作看起来像刚发生
-        m_hideTimer.start(m_visibleDurationMs);
+        // 新提示顶掉旧的气泡，同时重启隐藏期限：排队会让几秒前的操作看起来像刚发生
+        m_hideTimer.start(duration);
     }
 
     QString Toast::currentText() const
@@ -416,9 +574,43 @@ namespace GyanisScribe::Gui
         return Core::CornerRole::Panel;
     }
 
+    int Toast::currentDurationForTesting() const noexcept
+    {
+        return m_currentDurationMs;
+    }
+
+    void Toast::setHoverPaused(const bool paused)
+    {
+        if (m_hoverPaused == paused)
+        {
+            return;
+        }
+        m_hoverPaused = paused;
+        if (m_bubble == nullptr)
+        {
+            return;
+        }
+        if (paused)
+        {
+            if (m_hideTimer.isActive())
+            {
+                m_remainingMs = std::max(1, m_remainingMs - static_cast<int>(m_visibleClock.elapsed()));
+                m_hideTimer.stop();
+            }
+            return;
+        }
+        m_visibleClock.restart();
+        m_hideTimer.start(std::max(1, m_remainingMs));
+    }
+
+    void Toast::setHoverPausedForTesting(const bool paused)
+    {
+        setHoverPaused(paused);
+    }
+
     void Toast::setVisibleDurationForTesting(const int milliseconds)
     {
-        m_visibleDurationMs = std::max(1, milliseconds);
+        m_testDurationOverride = std::max(1, milliseconds);
     }
 
 } // namespace GyanisScribe::Gui
