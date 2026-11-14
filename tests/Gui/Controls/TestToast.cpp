@@ -133,6 +133,32 @@ namespace
         return nullptr;
     }
 
+    /// 按钮图标里最不透明那一颗像素的颜色：SVG 描边落在整像素上时就是绘制用的描边色
+    QColor dominantIconColor(QToolButton *button)
+    {
+        if (button == nullptr)
+        {
+            return {};
+        }
+        const QImage image = button->icon().pixmap(16, 16).toImage();
+        QColor      best;
+        int         bestAlpha = -1;
+        for (int y = 0; y < image.height(); ++y)
+        {
+            for (int x = 0; x < image.width(); ++x)
+            {
+                const QColor color = image.pixelColor(x, y);
+                if (color.alpha() > bestAlpha)
+                {
+                    bestAlpha = color.alpha();
+                    best      = color;
+                }
+            }
+        }
+        best.setAlpha(255);
+        return best;
+    }
+
     /// 处理事件直到墙钟走过指定毫秒：定时器只在事件循环里触发，sleep 等不到它们
     void spinEventsUntil(QElapsedTimer &clock, const qint64 milliseconds)
     {
@@ -458,4 +484,26 @@ TEST_F(ToastFixture, ThemeSwitchWhileVisibleRepaintsTheBubble)
     const QImage dark = bubble->grab().toImage();
     EXPECT_EQ(dark.pixelColor(dark.width() - 8, dark.height() / 2), kDarkPalette.surface) << "可见气泡没跟主题换底";
     EXPECT_EQ(toast().currentIconTint(), kDarkPalette.secondaryText) << "可见气泡的图标没换色";
+}
+
+/**
+ * @brief 钉住卡片关闭图标跟着主题换色
+ * @details 关闭按钮是图标按钮；主题切换只刷新左侧语义图标时，浅底深字的叉会留在深底上看不见。
+ */
+TEST_F(ToastFixture, CardCloseIconFollowsTheme)
+{
+    ToastCard card;
+    card.title = QStringLiteral("关闭");
+    card.lines = {QStringLiteral("一行")};
+    toast().showCard(card, ToastKind::Information);
+
+    QWidget *bubble = visibleToastBubble();
+    ASSERT_NE(bubble, nullptr);
+    auto *close = bubble->findChild<QToolButton *>(QStringLiteral("toastClose"));
+    ASSERT_NE(close, nullptr);
+    EXPECT_EQ(dominantIconColor(close), kLightPalette.icon);
+
+    ASSERT_TRUE(theme().setTheme(ThemeKind::Dark).has_value());
+    QApplication::processEvents();
+    EXPECT_EQ(dominantIconColor(close), kDarkPalette.icon);
 }

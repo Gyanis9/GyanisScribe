@@ -295,6 +295,8 @@ namespace GyanisScribe::Gui
             const auto accent = toastColorFor(m_kind, m_currentPalette);
             m_iconTint        = accent;
             m_icon->setPixmap(m_icons.pixmap(iconNameFor(m_kind), IconSize::Medium, m_iconDevicePixelRatio, accent));
+            // 关闭按钮也是图标按钮：换内容或换主题时一并重取，别让浅底深字的叉留在深底上
+            m_close->setIcon(QIcon{m_icons.pixmap("Close", IconSize::Small, m_iconDevicePixelRatio, m_currentPalette.icon)});
         }
 
         /// 交给 Toast 一个悬停变化回调；空回调表示不关心
