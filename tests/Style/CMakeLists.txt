@@ -16,7 +16,7 @@ if (PYTHON3_EXECUTABLE)
     add_test(NAME Style.TranslationCatalog
             COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check-translation-catalog.py
                     --scan-root ${CMAKE_SOURCE_DIR}/src
-                    --catalog ${CMAKE_SOURCE_DIR}/translations/GyanisScribe_en.ts)
+                    --catalog ${CMAKE_SOURCE_DIR}/src/Gui/translations/GyanisScribe_en.ts)
 
     # 源码约定门禁：路径不许走窄串（Windows 上码页装不下的字会当场抛 std::system_error，
     # 抛出点还在承诺返回 expected 的通道里），以及按枚举分派的开关要覆盖每个值
@@ -28,7 +28,7 @@ if (PYTHON3_EXECUTABLE)
     # 文案体例门禁：界面文案一律正式书面语，术语统一，不许口语词、感叹号与表情符号
     add_test(NAME Style.CopyStyle
             COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check-copy-style.py
-                    --catalog ${CMAKE_SOURCE_DIR}/translations/GyanisScribe_en.ts)
+                    --catalog ${CMAKE_SOURCE_DIR}/src/Gui/translations/GyanisScribe_en.ts)
 else ()
     # 没有 Python 就当场说明而不是静默不跑：一条永远不会运行的检查比没有检查更糟
     message(WARNING "没找到 python3：Style.TranslationCatalog 与 Style.SourceConventions 这两条门禁不会注册，界面文案对照与路径窄串没人管")

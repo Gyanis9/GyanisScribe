@@ -665,7 +665,7 @@ CSV 按 RFC 4180 写：字段里的逗号、双引号与换行按需加引号、
 
 界面文案是中文，走 `Base::uiText()` / `Base::uiTextUtf8()`；英文档需要
 `translations/GyanisScribe_en.qm`（随包分发，缺包时按中文继续并给出放置位置）。
-翻译目录 `translations/GyanisScribe_en.ts` 是唯一真源，`.qm` 由构建期的 lrelease 产出。
+翻译目录 `src/Gui/translations/GyanisScribe_en.ts` 是唯一真源，`.qm` 由构建期的 lrelease 产出。
 改完文案要重新生成目录：
 
 ```bash
