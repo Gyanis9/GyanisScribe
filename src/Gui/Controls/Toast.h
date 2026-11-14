@@ -18,8 +18,11 @@
 #include <QPoint>
 #include <QRect>
 #include <QString>
+#include <QStringList>
 #include <QColor>
 #include <QSize>
+
+#include <optional>
 
 class QLabel;
 
@@ -70,6 +73,16 @@ namespace GyanisScribe::Gui
     [[nodiscard]] int iconTextTopPad(int iconHeight, int ascent, int emHeight, int iconMargin) noexcept;
 
     /**
+     * @brief 卡片型提示的内容
+     */
+    struct ToastCard
+    {
+        QString     title;  ///< 标题；空表示不画
+        QStringList lines;  ///< 正文行，按顺序各占一行
+        QString     footer; ///< 脚注；空表示不画
+    };
+
+    /**
      * @brief 托盘式气泡提示
      * @details 独立顶层窗口：不属于任何页面，截图、录屏、识别的反馈都用它。
      *          同一时刻只有一个在显示，新的提示直接顶掉旧的——排队会把三秒前的操作当成刚发生的。
@@ -101,6 +114,14 @@ namespace GyanisScribe::Gui
          */
         void show(const QString &text, ToastKind kind = ToastKind::Information, const QRect &screenAvailable = {});
 
+        /**
+         * @brief 显示一张结构化卡片
+         * @param card 标题、正文行与脚注
+         * @param kind 种类，决定语义色与图标
+         * @param screenAvailable 显示在哪块屏幕的可用区，默认取主屏
+         */
+        void showCard(const ToastCard &card, ToastKind kind = ToastKind::Information, const QRect &screenAvailable = {});
+
         /// 当前显示的气泡文本，空表示没在显示（用例据此判自动隐藏有没有生效）
         [[nodiscard]] QString currentText() const;
 
@@ -123,6 +144,15 @@ namespace GyanisScribe::Gui
 
     private:
         class Bubble;
+
+        /**
+         * @brief show 与 showCard 的共同实现
+         * @param card 有值时走卡片布局；空走紧凑布局
+         * @param text 紧凑布局的正文；card 有值时忽略
+         * @param kind 提示种类
+         * @param screenAvailable 目标屏幕可用区
+         */
+        void showInternal(const std::optional<ToastCard> &card, const QString &text, ToastKind kind, const QRect &screenAvailable);
 
         IconProvider       &m_icons;    ///< 图标出口，不拥有
         const ThemeManager &m_theme;    ///< 主题来源，不拥有

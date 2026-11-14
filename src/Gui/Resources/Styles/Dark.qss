@@ -30,6 +30,11 @@ QLabel#pageHint {
     color: #B0B0AA;
 }
 
+/* 右下角卡片的标题：只加字重，颜色仍取正文色 */
+QLabel#toastTitle {
+    font-weight: 600;
+}
+
 /* 记忆库的空态与统计行是辅助信息，与其它页的说明行同一档次要色 */
 QLabel#memoryEmptyHint, QLabel#memoryStats {
     color: #B0B0AA;

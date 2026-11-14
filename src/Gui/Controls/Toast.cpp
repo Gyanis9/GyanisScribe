@@ -3,6 +3,7 @@
 #include "Base/Logger.h"
 #include "Base/Text.h"
 #include "Core/Geometry/ContinuousCorner.h"
+#include "Gui/Controls/Button.h"
 #include "Gui/Resources/IconProvider.h"
 #include "Gui/Theme/CornerStyle.h"
 #include "Gui/Theme/ThemeManager.h"
@@ -168,6 +169,25 @@ namespace GyanisScribe::Gui
             textColumn->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
             columnLayout->setSpacing(0);
 
+            m_titleRow = new QWidget{textColumn};
+            auto *titleLayout = new QHBoxLayout{m_titleRow};
+            titleLayout->setContentsMargins(0, 0, 0, 4);
+            titleLayout->setSpacing(8);
+            m_title = new QLabel{m_titleRow};
+            m_title->setObjectName(QStringLiteral("toastTitle"));
+            m_title->setWordWrap(true);
+            m_title->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+            m_close = new ToolButton{m_titleRow};
+            m_close->setObjectName(QStringLiteral("toastClose"));
+            m_close->setFixedSize(24, 24);
+            m_close->setIconSize(QSize{16, 16});
+            m_close->setFocusPolicy(Qt::NoFocus);
+            m_close->setAccessibleName(GyanisScribe::Base::uiText("关闭提示"));
+            m_icons.applyIcon(*m_close, "Close");
+            titleLayout->addWidget(m_title, 1);
+            titleLayout->addWidget(m_close, 0, Qt::AlignTop);
+            m_titleRow->setVisible(false);
+
             m_body = new QLabel{textColumn};
             m_body->setObjectName(QStringLiteral("toastBody"));
             m_body->setWordWrap(true);
@@ -176,30 +196,50 @@ namespace GyanisScribe::Gui
             const QFont font = m_body->font();
             // em 高取真实像素字号；QFontMetrics::height() 是行距，会把 -0.125em 的契约撑大
             m_iconTextPad = iconTextTopPad(static_cast<int>(IconSize::Medium), QFontMetrics{font}.ascent(), QFontInfo{font}.pixelSize(), SpringIcon::kMargin);
+
+            m_footer = new QLabel{textColumn};
+            m_footer->setObjectName(QStringLiteral("pageHint"));
+            m_footer->setWordWrap(true);
+            m_footer->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            m_footer->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+            m_footer->setContentsMargins(0, 8, 0, 0);
+            m_footer->setVisible(false);
+
             columnLayout->setContentsMargins(0, m_iconTextPad, 0, 0);
+            columnLayout->addWidget(m_titleRow);
             columnLayout->addWidget(m_body);
+            columnLayout->addWidget(m_footer);
 
             layout->addWidget(m_icon, 0, Qt::AlignTop);
             layout->addWidget(textColumn, 1);
         }
 
         /**
-         * @brief 换一段文字、种类与图标
-         * @param text 提示正文
+         * @brief 换内容、种类与图标
+         * @param card 有值时走卡片布局；空走紧凑布局
+         * @param text 紧凑布局的正文；card 有值时忽略
          * @param kind 提示种类，决定语义色与图标
          * @param devicePixelRatio 目标屏幕的缩放比
-         * @details 图标按目标屏幕的倍比取图，不能读气泡自己的 devicePixelRatioF：气泡在 setText
+         * @details 图标按目标屏幕的倍比取图，不能读气泡自己的 devicePixelRatioF：气泡在设内容
          *          时还没显示、也还没定屏，混合 DPI 的副屏会拿到主屏的比例而糊掉。
          *          尺寸仍按位图的逻辑尺寸算，高 DPI 只影响清晰度，不改变布局。
          */
-        void setText(const QString &text, const ToastKind kind, const qreal devicePixelRatio)
+        void setContent(const std::optional<ToastCard> &card, const QString &text, const ToastKind kind, const qreal devicePixelRatio)
         {
             m_kind = kind;
 
             const auto accent = toastColorFor(kind, m_currentPalette);
             m_iconTint        = accent;
 
-            m_body->setText(text);
+            const bool isCard = card.has_value();
+            m_titleRow->setVisible(isCard);
+            m_title->setText(isCard ? card->title : QString{});
+            m_body->setText(isCard ? card->lines.join(QChar{u'\n'}) : text);
+            m_body->setVisible(isCard ? !card->lines.isEmpty() : !text.isEmpty());
+            m_footer->setText(isCard ? card->footer : QString{});
+            m_footer->setVisible(isCard && !card->footer.isEmpty());
+            m_close->setVisible(isCard);
+
             // 图标跟着种类换：颜色一样时，认图形比认文字快
             const auto iconName = kind == ToastKind::Success ? std::string_view{"Check"} : (kind == ToastKind::Danger ? "Warning" : "Info");
             m_icon->setPixmap(m_icons.pixmap(iconName, IconSize::Medium, devicePixelRatio, accent));
@@ -214,7 +254,25 @@ namespace GyanisScribe::Gui
 
         [[nodiscard]] QString currentText() const
         {
-            return m_body->text();
+            QStringList parts;
+            if (!m_title->text().isEmpty())
+            {
+                parts << m_title->text();
+            }
+            if (!m_body->text().isEmpty())
+            {
+                parts << m_body->text();
+            }
+            if (!m_footer->text().isEmpty())
+            {
+                parts << m_footer->text();
+            }
+            return parts.join(QChar{u'\n'});
+        }
+
+        [[nodiscard]] QAbstractButton *closeButton() const noexcept
+        {
+            return m_close;
         }
 
         [[nodiscard]] QColor currentIconTint() const
@@ -241,13 +299,17 @@ namespace GyanisScribe::Gui
         }
 
     private:
-        IconProvider &m_icons;                  ///< 图标出口，不拥有
-        SpringIcon   *m_icon = nullptr;         ///< 种类图标
-        QLabel       *m_body = nullptr;         ///< 提示正文
-        ToastKind     m_kind = ToastKind::Information; ///< 当前提示的种类
-        QColor        m_iconTint;                     ///< 当前图标的描边色，等于该条提示的语义色
-        int           m_iconTextPad = 0;              ///< 文字列的上边距，按标签真实字体算出
-        ThemePalette  m_currentPalette{};             ///< 当前主题的语义色，由 Toast 在显示前灌进来
+        IconProvider &m_icons;                    ///< 图标出口，不拥有
+        SpringIcon   *m_icon     = nullptr;       ///< 种类图标
+        QWidget      *m_titleRow = nullptr;       ///< 标题行：标题 + 关闭按钮
+        QLabel       *m_title    = nullptr;       ///< 卡片标题
+        QLabel       *m_body     = nullptr;       ///< 提示正文
+        QLabel       *m_footer   = nullptr;       ///< 卡片脚注
+        ToolButton   *m_close    = nullptr;       ///< 卡片关闭按钮
+        ToastKind     m_kind     = ToastKind::Information; ///< 当前提示的种类
+        QColor        m_iconTint;                        ///< 当前图标的描边色，等于该条提示的语义色
+        int           m_iconTextPad = 0;                 ///< 文字列的上边距，按标签真实字体算出
+        ThemePalette  m_currentPalette{};                ///< 当前主题的语义色，由 Toast 在显示前灌进来
     };
 
     Toast::Toast(IconProvider &icons, const ThemeManager &theme, QObject *parent) : QObject(parent), m_icons(icons), m_theme(theme)
@@ -273,9 +335,28 @@ namespace GyanisScribe::Gui
 
     void Toast::show(const QString &text, const ToastKind kind, const QRect &screenAvailable)
     {
+        showInternal(std::nullopt, text, kind, screenAvailable);
+    }
+
+    void Toast::showCard(const ToastCard &card, const ToastKind kind, const QRect &screenAvailable)
+    {
+        showInternal(card, QString{}, kind, screenAvailable);
+    }
+
+    void Toast::showInternal(const std::optional<ToastCard> &card, const QString &text, const ToastKind kind, const QRect &screenAvailable)
+    {
         if (m_bubble == nullptr)
         {
             m_bubble = new Bubble{m_icons};
+            QObject::connect(m_bubble->closeButton(), &QAbstractButton::clicked, this,
+                             [this]
+                             {
+                                 m_hideTimer.stop();
+                                 if (m_bubble != nullptr)
+                                 {
+                                     m_bubble->hide();
+                                 }
+                             });
         }
 
         auto available = screenAvailable;
@@ -302,10 +383,11 @@ namespace GyanisScribe::Gui
         {
             targetPixelRatio = targetScreen->devicePixelRatio();
         }
-        m_bubble->setText(text, kind, targetPixelRatio);
-        m_bubble->adjustSize();
-        const auto width = std::clamp(m_bubble->sizeHint().width(), kToastMinimumWidth, kToastMaximumWidth);
-        m_bubble->resize(width, m_bubble->sizeHint().height());
+        m_bubble->setContent(card, text, kind, targetPixelRatio);
+        // 先定宽，再按这个宽度问布局要高度：先用 sizeHint 的未换行宽度排版再改宽，会少算一行
+        const int width         = std::clamp(m_bubble->sizeHint().width(), kToastMinimumWidth, kToastMaximumWidth);
+        const int heightForWidth = m_bubble->heightForWidth(width);
+        m_bubble->resize(width, heightForWidth > 0 ? heightForWidth : m_bubble->sizeHint().height());
         m_bubble->move(toastPositionFor(available, m_bubble->size()));
         m_bubble->show();
         m_bubble->raise();

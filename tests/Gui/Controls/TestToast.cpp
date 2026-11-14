@@ -1,5 +1,6 @@
 #include "Gui/Controls/Toast.h"
 
+#include "Base/Text.h"
 #include "Core/Geometry/ContinuousCorner.h"
 #include "Core/Settings/SettingsStore.h"
 #include "Gui/Resources/IconProvider.h"
@@ -24,6 +25,7 @@
 #include <QSize>
 #include <QString>
 #include <QThread>
+#include <QToolButton>
 #include <QWidget>
 
 #include <cstdlib>
@@ -43,6 +45,7 @@ using GyanisScribe::Gui::setAnimationsEnabledForTesting;
 using GyanisScribe::Gui::ThemeKind;
 using GyanisScribe::Gui::ThemeManager;
 using GyanisScribe::Gui::Toast;
+using GyanisScribe::Gui::ToastCard;
 using GyanisScribe::Gui::toastColorFor;
 using GyanisScribe::Gui::ToastKind;
 using GyanisScribe::Gui::toastPositionFor;
@@ -326,4 +329,51 @@ TEST_F(ToastFixture, ANewToastRestartsTheHideDeadline)
     spinEventsUntil(clock, 1100);
     QCoreApplication::processEvents();
     EXPECT_EQ(visibleToastBubble(), nullptr) << "新提示到了自己的期限没有自动隐藏";
+}
+
+/**
+ * @brief 钉住卡片型提示的标题、正文、脚注与关闭按钮
+ * @details 多行提示不再挤成一段红字：标题、行与脚注各占一层，关闭按钮只出现在卡片上。
+ */
+TEST_F(ToastFixture, CardShowsTitleLinesFooterAndClose)
+{
+    ToastCard card;
+    card.title  = QStringLiteral("3 个全局快捷键未能注册");
+    card.lines  = {QStringLiteral("录屏  Ctrl+Alt+R"), QStringLiteral("回溯缓冲  Ctrl+Alt+Z")};
+    card.footer = QStringLiteral("这些组合键已被其他程序占用。可在「设置 → 快捷键」更换组合。");
+    toast().showCard(card, ToastKind::Danger);
+
+    QWidget *bubble = visibleToastBubble();
+    ASSERT_NE(bubble, nullptr);
+    auto *title  = bubble->findChild<QLabel *>(QStringLiteral("toastTitle"));
+    auto *body   = bubble->findChild<QLabel *>(QStringLiteral("toastBody"));
+    auto *footer = bubble->findChild<QLabel *>(QStringLiteral("pageHint"));
+    auto *close  = bubble->findChild<QToolButton *>(QStringLiteral("toastClose"));
+    ASSERT_NE(title, nullptr);
+    ASSERT_NE(body, nullptr);
+    ASSERT_NE(footer, nullptr);
+    ASSERT_NE(close, nullptr);
+
+    EXPECT_EQ(title->text(), card.title);
+    EXPECT_EQ(body->text(), card.lines.join(QChar{u'\n'}));
+    EXPECT_EQ(footer->text(), card.footer);
+    EXPECT_EQ(footer->objectName(), QStringLiteral("pageHint"));
+    EXPECT_GE(static_cast<int>(title->font().weight()), static_cast<int>(QFont::DemiBold)) << "标题没有字重层级";
+    EXPECT_EQ(body->palette().color(QPalette::WindowText), kLightPalette.text) << "正文被染成语义色";
+    EXPECT_EQ(toast().currentIconTint(), kLightPalette.danger);
+    EXPECT_TRUE(close->isVisible());
+    EXPECT_EQ(close->focusPolicy(), Qt::NoFocus);
+    EXPECT_EQ(close->accessibleName(), GyanisScribe::Base::uiText("关闭提示"));
+
+    const int cardHeight = bubble->height();
+    close->click();
+    QCoreApplication::processEvents();
+    EXPECT_EQ(visibleToastBubble(), nullptr) << "关闭按钮没有收掉卡片";
+
+    toast().show(QStringLiteral("单行提示"), ToastKind::Information);
+    QWidget *compact = visibleToastBubble();
+    ASSERT_NE(compact, nullptr);
+    EXPECT_LT(compact->height(), cardHeight) << "卡片没有比单行提示高";
+    auto *compactClose = compact->findChild<QToolButton *>(QStringLiteral("toastClose"));
+    EXPECT_TRUE(compactClose == nullptr || !compactClose->isVisible()) << "单行提示不该有关闭按钮";
 }
