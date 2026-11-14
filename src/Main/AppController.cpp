@@ -6,6 +6,7 @@
 #include "Core/Annotation/BlankCanvas.h"
 #include "App/ClipboardPin.h"
 #include "App/CustomHotkeys.h"
+#include "App/HotkeyFailureReport.h"
 #include "App/BugReportCoordinator.h"
 #include "App/HistoryCoordinator.h"
 #include "App/MemoryCoordinator.h"
@@ -665,28 +666,31 @@ namespace GyanisScribe::Main
             const auto resetRestoring = qScopeGuard([this] { m_restoringHotkeySettings = false; });
             m_hotkeys->persistRestoredBindings(report);
         }
-        if (!report.failures.empty())
+        if (report.failures.empty() && report.customFailures.empty())
         {
-            // 登记结果只写进日志的话，用户看到的就只是「按了没反应」：要当场说出来，
-            // 而且把每一条组合键与它各自的原因一起说——四条未必是同一个理由。
-            QStringList lines;
-            for (const auto &failure: report.failures)
-            {
-                lines << QStringLiteral("%1（%2）").arg(failure.combination, QString::fromStdString(failure.error.message));
-            }
-            notifyUser(GyanisScribe::Base::uiText("以下全局快捷键注册失败：") + lines.join(QStringLiteral("；")), GyanisScribe::Gui::ToastKind::Danger);
+            return;
         }
-        if (!report.customFailures.empty())
+
+        // 登记结果只写进日志的话，用户看到的就只是「按了没反应」：固定动作与自定义绑定合成一张卡，
+        // 行里带动作名与组合键，完整原因只进日志，卡面不铺三遍同一句解释
+        const auto card = GyanisScribe::App::buildHotkeyFailureCard(report);
+        if (m_toast != nullptr)
         {
-            // 自定义那一批单独报一句：这里要点的是功能名（「整屏截图」），只报组合键没人知道是哪件事没绑上
-            QStringList lines;
-            for (const auto &failure: report.customFailures)
-            {
-                const auto bound = GyanisScribe::App::trayActionForToken(failure.token);
-                const auto label = bound ? GyanisScribe::App::bindableActionLabel(*bound) : failure.token;
-                lines << QStringLiteral("%1（%2）").arg(label + QStringLiteral(" ") + failure.combination, QString::fromStdString(failure.error.message));
-            }
-            notifyUser(GyanisScribe::Base::uiText("以下自定义快捷键注册失败：") + lines.join(QStringLiteral("；")), GyanisScribe::Gui::ToastKind::Danger);
+            m_toast->showCard(card, GyanisScribe::Gui::ToastKind::Danger);
+        }
+        else
+        {
+            GyanisScribe::Base::Logger::info(std::format("热键提示：{} {} {}", card.title.toStdString(), card.lines.join(QChar{u'\n'}).toStdString(),
+                                                        card.footer.toStdString()));
+        }
+        for (const auto &failure: report.failures)
+        {
+            GyanisScribe::Base::Logger::warning(std::format("热键「{}」没能登记：{}", failure.combination.toStdString(), failure.error.message));
+        }
+        for (const auto &failure: report.customFailures)
+        {
+            GyanisScribe::Base::Logger::warning(
+                    std::format("自定义热键「{}」（{}）没能登记：{}", failure.token.toStdString(), failure.combination.toStdString(), failure.error.message));
         }
     }
 

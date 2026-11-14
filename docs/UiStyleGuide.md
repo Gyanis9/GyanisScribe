@@ -64,7 +64,7 @@
 
 真源为 `src/Gui/Theme/Motion.h/.cpp`：`kSnapSpring`(1200/80)、`kPopSpring`(380/18)、`kSpringFrameMs`、`springProgress` / `springSettleMs`、`cubicBezier`、`SpringValue` 与 `animationsEnabled`。
 
-这是一份白名单，而非「全仓库没有动画」：Toast 的成功与信息提示逐字显现，成功图标微弹；设置页复选框勾选时微弹（取消勾选不弹）；贴图松手吸附屏边与贴边收展使用几何弹簧。截图选框、标注画布与工具栏、录屏控制条一律不加动画，贴图的拖动与改大小也不插入动画，以跟手为优先。系统「显示动画」关闭时全部瞬时到位（见第 7 节）。
+这是一份白名单，而非「全仓库没有动画」：Toast 入场与出场各走一次位移加透明度；设置页复选框勾选时微弹（取消勾选不弹）；贴图松手吸附屏边与贴边收展使用几何弹簧。截图选框、标注画布与工具栏、录屏控制条一律不加动画，贴图的拖动与改大小也不插入动画，以跟手为优先。系统「显示动画」关闭时全部瞬时到位（见第 7 节）。
 
 ### 样式表挂载与裸 QWidget 边界
 
@@ -94,20 +94,20 @@
 - `CornerShape` 包含名义半径与 0–1 平滑度；`CornerRole` 是尺寸分档（见下表），`cornerShapeFor` 返回档位形状，`cornerShapeFor(role, size)` 额外处理 `Handle` 档，取短边一半。
 - `cornerPathParameters` 按 Figma 的 `getPathParamsForCorner` 计算 `a/b/c/d/p`、夹取后的半径与圆弧角。默认 `preserveSmoothing = false`：半径先夹到 `budget = min(w, h) / 2`，平滑度再夹到 `budget / r - 1`，角部总占位 `p = min((1 + s) * r, budget)`，圆弧角为 `90° * (1 - s)`。
 - `continuousCornerPath` 在矩形内生成闭合路径；`paintContinuousCorner` 的描边按笔宽一半内缩，1px/2px 笔画不越出矩形；`applyCornerMask` 使用 `DestinationIn` 将图片四角清成透明。
-- 半径达到半尺寸时，预算夹取会把平滑度压到 0；`Handle` 档因此保持正圆或胶囊形状（滑块手柄为正圆，Toast 气泡为胶囊），不会被强行拉成变形圆角。内容层没有具体控件角色时，按 `cornerShapeForRadius` 取平滑度（≤6 / ≤12 / ≤20 / ≤32 / >32 分别为 0.30 / 0.50 / 0.65 / 0.75 / 0.85）；截图成品、标注圆角矩形与文字底板使用该路径，历史缩略图取 `Thumbnail` 档的平滑度。
+- 半径达到半尺寸时，预算夹取会把平滑度压到 0；`Handle` 档因此保持正圆形状（滑块手柄为正圆），不会被强行拉成变形圆角。内容层没有具体控件角色时，按 `cornerShapeForRadius` 取平滑度（≤6 / ≤12 / ≤20 / ≤32 / >32 分别为 0.30 / 0.50 / 0.65 / 0.75 / 0.85）；截图成品、标注圆角矩形与文字底板使用该路径，历史缩略图取 `Thumbnail` 档的平滑度。
 
 角色与使用位置如下：
 
 | 角色 | 名义半径 | 平滑度 | 使用位置 |
 | --- | ---: | ---: | --- |
 | `Card` | 20 | 0.80 | 设置页阅读面（`Gui::SurfaceWidget`）、关于页品牌底板（`Gui::SurfaceLabel`） |
-| `Panel` | 16 | 0.70 | 标注工具栏、录屏控制条、长截图 HUD、菜单面板、列表容器、识别结果文本区 |
+| `Panel` | 16 | 0.70 | 标注工具栏、录屏控制条、长截图 HUD、菜单面板、列表容器、识别结果文本区、右下角 Toast 卡片 |
 | `Control` | 12 | 0.50 | 按钮、行编辑、下拉框、微调框、快捷键显示框、标注行内编辑器、下拉弹层 |
 | `Compact` | 8 | 0.35 | 工具按钮、菜单项、列表项与弹层项、工具提示 |
 | `Thumbnail` | 6 | 0.30 | 历史缩略图、微调框上下按钮的悬停底 |
 | `Indicator` | 5 | 0.25 | 勾选框指示器 |
 | `Hairline` | 4 | 0.20 | 滑块槽与已走过段、滚动条手柄 |
-| `Handle` | 短边一半 | 0 | 滑块手柄、Toast 气泡 |
+| `Handle` | 短边一半 | 0 | 滑块手柄 |
 | `ContentTiny` | 3 | 0.20 | 标注工具栏色块、贴图取色读数框 |
 
 自绘职责如下：
@@ -191,9 +191,9 @@ QSS 只保留颜色、排版与透明边框占位：
 
 ### Toast 通知
 
-- **类与文件**：`src/Gui/Controls/Toast.cpp`、`StreamingText.cpp`。
-- **样式来源**：文字色与图标描边仍由色板角色现算（`palette.success` / `danger` / `secondaryText`；`success` 与 `danger` 不进入 QSS，用例按消费方名单核对）。气泡由 `Toast::Bubble::paintEvent` 使用 `CornerRole::Handle` 自绘胶囊（半径取短边一半、平滑度 0），填充 `surface`、描边 `borderStrong`、宽度取 `themeBorderWidth`（浅色与深色 1px、高对比度 2px），顶层窗透明背景，四角外不铺系统底；图标与文字位于同一行，图标底边落在首行基线下方 0.125em。
-- **状态**：分为 Information / Success / Danger 三类，3 秒后自动收起。成功与信息提示逐字显现（第 i 字在 i×30ms 时开始，单字 90ms 从模糊到清晰，缓动为 `cubic-bezier(.215,.61,.355,1)`），错误提示整句即时出现；成功图标从 0.6 弹到 1.0；图标描边取该条提示的语义色；新提示顶掉旧提示时，覆盖层一并销毁并重启，不叠影。
+- **类与文件**：`src/Gui/Controls/Toast.cpp`。
+- **样式来源**：文字色与图标描边仍由色板角色现算（`palette.success` / `danger` / `secondaryText`；`success` 与 `danger` 不进入 QSS，用例按消费方名单核对）。气泡由 `Toast::Bubble::paintEvent` 使用 `CornerRole::Panel` 自绘圆角卡（16px、平滑度 0.70），填充 `surface`、描边 `borderStrong`、宽度取 `themeBorderWidth`（浅色与深色 1px、高对比度 2px），顶层窗透明背景，四角外不铺系统底。语义色只落在左侧 16px 图标上，正文与标题取正文色，脚注取次要色，标题另取 600 字重（`QLabel#toastTitle`）；卡片型另有标题行与右上角 24px 关闭按钮。
+- **状态**：分为 Information / Success / Danger 三类。紧凑提示 3 秒、卡片 5 秒后自动收起；光标停在气泡上暂停计时，移出后按剩余时间继续。入场为 0→1 淡入并从下方 8px 上移 160ms（OutCubic），出场为向下 4px 淡出 100ms（InCubic）；系统关闭动画时直接到位。新提示顶掉旧提示时先停掉上一段动效再换内容；卡片可点关闭按钮收起。显示时会向读屏发一条公告（错误 Assertive、其余 Polite），气泡的可访问描述带完整文字；主题切换时可见气泡即时换底与换图标色。
 
 ### 复选框（设置页全部勾选项）
 
@@ -305,7 +305,7 @@ QSS 只保留颜色、排版与透明边框占位：
   - 标注工具栏（浅色与深色）：26px 紧凑档不安装 6px 外扩的环，聚焦边由 `buttonColors` / `toolButtonColors` 自绘（浅色与深色 1px、高对比度 2px 主色），尺寸不跳。
 - **双环不使用 QSS `outline`**：`outline` 只在 `PE_FrameFocusRect` 分支中落笔，`QLineEdit` 不走该路径；三份样式表均不含 `:focus` 规则（`AllSheetsDropTheControlLevelFocusOutlines` 逐档检查）。标注工具栏与高对比度档的焦点边由自绘代码绘制，样式表只保留 `1px` / `2px` 透明占位。
 - **滑块完全自绘**：槽、已走过段与手柄均由 `Gui::Slider` 绘制，焦点反转（底色芯加正文色圈）在同一处完成，不依赖 QSS 的 `::handle`；三份样式表均没有滑块规则。判据为 `CheckboxAndSliderShowAKeyboardFocusRing` 中统计手柄矩形内的主色像素。
-- **动效白名单**：仅 Toast 的流式文字与成功图标、设置页复选框的对勾、贴图的松手吸附与贴边收展四处存在动画；截图选框、标注画布与工具栏、录屏控制条、焦点环一律不动画。系统「显示动画」关闭时（Windows 的 `SPI_GETCLIENTAREAANIMATION`，入口为 `Platform::animationsEnabled`，在 `Main::Application` 启动时读取一次），流式文字直接全部显示，弹簧直接到终值，复选框直接绘制到 1.0；错误提示本来就不采用流式。非 Windows 平台或查询失败时按「允许动画」处理，不将取不到值视为用户关闭了动画。测试通过 `setAnimationsEnabledForTesting` 注入，不依赖运行测试机器的设置。
+- **动效白名单**：仅 Toast 的滑入淡出、设置页复选框的对勾、贴图的松手吸附与贴边收展三处存在动画；截图选框、标注画布与工具栏、录屏控制条、焦点环一律不动画。系统「显示动画」关闭时（Windows 的 `SPI_GETCLIENTAREAANIMATION`，入口为 `Platform::animationsEnabled`，在 `Main::Application` 启动时读取一次），Toast 直接显示，弹簧直接到终值，复选框直接绘制到 1.0。非 Windows 平台或查询失败时按「允许动画」处理，不将取不到值视为用户关闭了动画。测试通过 `setAnimationsEnabledForTesting` 注入，不依赖运行测试机器的设置。
 - **无障碍名称**：每个可操作控件都必须写 `accessibleName`。仅有按钮文本不算，图标按钮、滚动区与可聚焦文本同样必须填写。`EveryInteractiveControlInTheMainWindowHasAnAccessibleName` 扫描整棵控件树；Tab 序由 `TabWalkVisitsVisibleNamedControlsWithoutTraps` 逐页检查：焦点每一步都切换，落点可见且有名称，每页至少四个落点后绕回起点。焦点环覆盖层自身无焦点策略、无无障碍名称（`setAccessibleName` 为空），不接收鼠标事件。
 - **图标来源与画法规格**：图标统一取自 Lucide 的线性字形（24 视框、2px 圆头描边、`stroke="currentColor"`、`fill="none"`），颜色一律由 `IconProvider` 按主题注入。用例 `IconProviderFixture` 统计实际绘制的像素，而非文件名。整套图标的画法规格如下：
   - **网格与安全区**：24 视框、2px 描边；墨迹外接框中心与几何中心相差不超过 2 格。判据为 `BundledIconsStayInsideTheSafeZoneAtEveryDevicePixelRatio` 与 `BundledIconsSitNearTheOpticalCenter`。

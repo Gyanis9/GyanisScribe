@@ -586,6 +586,13 @@ namespace GyanisScribe
                 return {};
             }
 
+            /// 此刻可见气泡的完整可访问描述：卡片型的标题、行与脚注都在这一串里
+            [[nodiscard]] static QString visibleToastDescription()
+            {
+                const auto bubbles = visibleToastBubbles();
+                return bubbles.empty() ? QString{} : bubbles.front()->accessibleDescription();
+            }
+
             /// 此刻可见气泡里那一条提示的正文：气泡会复用同一扇窗，只能读当前文本
             [[nodiscard]] static QString visibleToastText()
             {
@@ -2552,6 +2559,31 @@ namespace GyanisScribe
         EXPECT_EQ(m_settings->stringValue(customKey.toStdString(), QString{}), QStringLiteral("Ctrl+Alt+9")) << "恢复的旧组合没有写回配置";
         EXPECT_TRUE(backend.isRegistered(Qt::ControlModifier | Qt::AltModifier, Qt::Key_9)) << "旧组合没有重新登记在册";
         EXPECT_FALSE(backend.isRegistered(Qt::ControlModifier | Qt::AltModifier, Qt::Key_8)) << "被占用的新组合不该留在册表里";
+    }
+
+    /**
+     * @brief 钉住固定热键被拒后弹的是一张带动作名与出路的卡片
+     * @details 长句拼盘既分不清哪一行是结论，也找不到设置入口；卡片要同时带上「录屏」「Ctrl+Alt+R」
+     *          与「设置 → 快捷键」。后端在首次登记时懒建，所以先登记一轮再点名拒绝。
+     */
+    TEST_F(AppControllerFixture, RejectedFixedHotkeyShowsOneStructuredCard)
+    {
+        makeController();
+        const auto initial = m_controller->registerHotkeys();
+        ASSERT_TRUE(initial.has_value()) << initial.error().message;
+        ASSERT_NE(m_integration->hotkeyBackend, nullptr) << "替身平台没有交出热键后端，这一格无从判起";
+
+        auto &backend = *m_integration->hotkeyBackend;
+        backend.rejectCombination(Qt::ControlModifier | Qt::AltModifier, Qt::Key_R);
+        const auto report = m_controller->registerHotkeys();
+        ASSERT_TRUE(report.has_value()) << report.error().message;
+
+        const auto said = [] { return visibleToastDescription().contains(QStringLiteral("Ctrl+Alt+R")); };
+        ASSERT_TRUE(waitUntil(said)) << "热键被拒后没有弹出带组合键的卡片";
+        const QString description = visibleToastDescription();
+        EXPECT_TRUE(description.contains(Base::uiText("录屏")));
+        EXPECT_TRUE(description.contains(Base::uiText("已被其他程序占用")));
+        EXPECT_TRUE(description.contains(Base::uiText("设置 → 快捷键")));
     }
 
     /**

@@ -308,6 +308,86 @@
             <translation>Can't open {}. Look in the screenshot directory from Settings yourself</translation>
         </message>
         <message>
+            <source>已被其他程序占用</source>
+            <translation>Already in use by another program</translation>
+        </message>
+        <message>
+            <source>登记失败</source>
+            <translation>Registration failed</translation>
+        </message>
+        <message>
+            <source>{} 个快捷键未能注册</source>
+            <translation>{} shortcuts could not be registered</translation>
+        </message>
+        <message>
+            <source>{} 个全局快捷键未能注册</source>
+            <translation>{} global shortcuts could not be registered</translation>
+        </message>
+        <message>
+            <source>{} 个自定义快捷键未能注册</source>
+            <translation>{} custom shortcuts could not be registered</translation>
+        </message>
+        <message>
+            <source>这些组合键已被其他程序占用。可在「设置 → 快捷键」更换组合，详细原因见日志。</source>
+            <translation>These key combinations are already in use by another program. Change them in Settings → Hotkeys; see the log for details.</translation>
+        </message>
+        <message>
+            <source>部分组合键已被其他程序占用，其余未能注册。可在「设置 → 快捷键」更换组合，详细原因见日志。</source>
+            <translation>Some key combinations are already in use by another program and the rest could not be registered. Change them in Settings → Hotkeys; see the log for details.</translation>
+        </message>
+        <message>
+            <source>这些快捷键未能注册。可在「设置 → 快捷键」更换组合，详细原因见日志。</source>
+            <translation>These shortcuts could not be registered. Change them in Settings → Hotkeys; see the log for details.</translation>
+        </message>
+        <message>
+            <source>截图</source>
+            <translation>Screenshot</translation>
+        </message>
+        <message>
+            <source>录屏</source>
+            <translation>Screen recording</translation>
+        </message>
+        <message>
+            <source>文字识别</source>
+            <translation>Text recognition</translation>
+        </message>
+        <message>
+            <source>屏幕取色</source>
+            <translation>Screen color picker</translation>
+        </message>
+        <message>
+            <source>滚动长截图</source>
+            <translation>Scrolling capture</translation>
+        </message>
+        <message>
+            <source>收起 / 显示全部贴图</source>
+            <translation>Conceal / restore all pinned images</translation>
+        </message>
+        <message>
+            <source>切换到下一组贴图</source>
+            <translation>Switch to the next pin group</translation>
+        </message>
+        <message>
+            <source>快速保存</source>
+            <translation>Quick save</translation>
+        </message>
+        <message>
+            <source>回溯缓冲</source>
+            <translation>Rewind buffer is on</translation>
+        </message>
+        <message>
+            <source>步骤记录</source>
+            <translation>Step recording</translation>
+        </message>
+        <message>
+            <source>拾取界面元素</source>
+            <translation>Pick a UI element</translation>
+        </message>
+        <message>
+            <source>清场截图</source>
+            <translation>Scene-clear screenshot</translation>
+        </message>
+        <message>
             <source>上一个图片请求尚未完成就被新地址替换，该图片未获取。如需此图片，请重新粘贴。</source>
             <translation>The previous image request was replaced by a new address before it finished; the image was not fetched. Paste it again if needed.</translation>
         </message>
@@ -748,16 +828,8 @@
             <translation>Rewind buffer is on</translation>
         </message>
         <message>
-            <source>截图</source>
-            <translation>Screenshot</translation>
-        </message>
-        <message>
             <source>贴图</source>
             <translation>Pin</translation>
-        </message>
-        <message>
-            <source>录屏</source>
-            <translation>Screen recording</translation>
         </message>
         <message>
             <source>设置</source>
@@ -780,40 +852,16 @@
             <translation>Capture the foreground window</translation>
         </message>
         <message>
-            <source>滚动长截图</source>
-            <translation>Scrolling capture</translation>
-        </message>
-        <message>
-            <source>清场截图</source>
-            <translation>Scene-clear screenshot</translation>
-        </message>
-        <message>
             <source>新建空白画布标注</source>
             <translation>New blank canvas</translation>
-        </message>
-        <message>
-            <source>拾取界面元素</source>
-            <translation>Pick a UI element</translation>
-        </message>
-        <message>
-            <source>步骤记录</source>
-            <translation>Step recording</translation>
         </message>
         <message>
             <source>识别图片文件…</source>
             <translation>Recognize an image file…</translation>
         </message>
         <message>
-            <source>屏幕取色</source>
-            <translation>Screen color picker</translation>
-        </message>
-        <message>
             <source>关闭全部贴图</source>
             <translation>Close all pins</translation>
-        </message>
-        <message>
-            <source>收起 / 显示全部贴图</source>
-            <translation>Conceal / restore all pinned images</translation>
         </message>
         <message>
             <source>取消全部贴图穿透</source>
@@ -822,10 +870,6 @@
         <message>
             <source>重新贴出最近关闭的贴图</source>
             <translation>Pin back the most recently closed image</translation>
-        </message>
-        <message>
-            <source>切换到下一组贴图</source>
-            <translation>Switch to the next pin group</translation>
         </message>
         <message>
             <source>贴图组管理…</source>
@@ -2940,12 +2984,12 @@
             <translation>Decrease</translation>
         </message>
         <message>
-            <source>提示图标</source>
-            <translation>Notice icon</translation>
-        </message>
-        <message>
             <source>提示</source>
             <translation>Notice</translation>
+        </message>
+        <message>
+            <source>关闭提示</source>
+            <translation>Close notice</translation>
         </message>
         <message>
             <source>今天 </source>
@@ -4452,14 +4496,6 @@
             <translation>Stop step recording or finish the review window first</translation>
         </message>
         <message>
-            <source>以下全局快捷键注册失败：</source>
-            <translation>The following global shortcuts failed to register:</translation>
-        </message>
-        <message>
-            <source>以下自定义快捷键注册失败：</source>
-            <translation>The following custom shortcuts failed to register:</translation>
-        </message>
-        <message>
             <source>该屏幕已不存在，无法重新截取画面。请将贴图移至仍连接的屏幕后再刷新</source>
             <translation>This screen is gone, so there is nothing to re-capture. Move the pin back onto a screen that is still there, then refresh it</translation>
         </message>
@@ -5136,10 +5172,6 @@
             <translation>When disabled, output uses the #3c78c8 form; only the hexadecimal format is affected.</translation>
         </message>
         <message>
-            <source>回溯缓冲</source>
-            <translation>Rewind buffer is on</translation>
-        </message>
-        <message>
             <source>留空表示使用内置八色；例如 #FF0000, #00FF00</source>
             <translation>Leave empty for the built-in eight; written as #FF0000, #00FF00</translation>
         </message>
@@ -5282,14 +5314,6 @@
         <message>
             <source>模型目录</source>
             <translation>Model folder</translation>
-        </message>
-        <message>
-            <source>文字识别</source>
-            <translation>Text recognition</translation>
-        </message>
-        <message>
-            <source>快速保存</source>
-            <translation>Quick save</translation>
         </message>
         <message>
             <source>上方 %1 项为固定动作，各有一个默认快捷键；随后 %2 项功能可另行绑定，留空表示不绑定。修改后立即重新注册，无需重启。底部一栏为应用内快捷键，仅在智录窗口内生效。</source>
