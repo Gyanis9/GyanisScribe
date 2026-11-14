@@ -566,6 +566,23 @@ namespace GyanisScribe
                 return bubbles;
             }
 
+            /// 屏幕上一个气泡里的正文：卡片型的标题标签排在前面，先认 toastBody 再回落整段描述
+            [[nodiscard]] static QString toastBodyText(QWidget *bubble)
+            {
+                if (bubble == nullptr)
+                {
+                    return {};
+                }
+                for (auto *label: bubble->findChildren<QLabel *>())
+                {
+                    if (label->objectName() == QStringLiteral("toastBody"))
+                    {
+                        return label->text();
+                    }
+                }
+                return bubble->accessibleDescription();
+            }
+
             /// 屏幕上新冒出来的那一条提示的正文；没有新气泡时为空
             [[nodiscard]] static QString newToastText(const std::vector<QWidget *> &before)
             {
@@ -575,13 +592,7 @@ namespace GyanisScribe
                     {
                         continue;
                     }
-                    for (auto *label: bubble->findChildren<QLabel *>())
-                    {
-                        if (label->accessibleName() != GyanisScribe::Base::uiText("提示图标"))
-                        {
-                            return label->text();
-                        }
-                    }
+                    return toastBodyText(bubble);
                 }
                 return {};
             }
@@ -596,17 +607,8 @@ namespace GyanisScribe
             /// 此刻可见气泡里那一条提示的正文：气泡会复用同一扇窗，只能读当前文本
             [[nodiscard]] static QString visibleToastText()
             {
-                for (auto *bubble: visibleToastBubbles())
-                {
-                    for (auto *label: bubble->findChildren<QLabel *>())
-                    {
-                        if (label->accessibleName() != GyanisScribe::Base::uiText("提示图标"))
-                        {
-                            return label->text();
-                        }
-                    }
-                }
-                return {};
+                const auto bubbles = visibleToastBubbles();
+                return bubbles.empty() ? QString{} : toastBodyText(bubbles.front());
             }
 
             /// 控制器建出来的那扇主窗口：没有托盘的环境里它会自己现身（离屏平台上托盘装不上）
