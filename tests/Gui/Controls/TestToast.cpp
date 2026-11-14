@@ -415,3 +415,47 @@ TEST_F(ToastFixture, DefaultDurationsAreThreeAndFiveSeconds)
     toast().showCard(card, ToastKind::Danger);
     EXPECT_EQ(toast().currentDurationForTesting(), GyanisScribe::Gui::kToastCardVisibleMs);
 }
+
+/**
+ * @brief 钉住卡片对读屏可读、且不抢焦点
+ * @details 气泡不接焦点；标题与正文要合成一段可访问描述，装饰图标不进可访问树。
+ */
+TEST_F(ToastFixture, CardIsAccessibleAndDoesNotStealFocus)
+{
+    QWidget *focusBefore = QApplication::focusWidget();
+    ToastCard card;
+    card.title  = QStringLiteral("1 个全局快捷键未能注册");
+    card.lines  = {QStringLiteral("录屏  Ctrl+Alt+R")};
+    card.footer = QStringLiteral("已被其他程序占用。");
+    toast().showCard(card, ToastKind::Danger);
+
+    QWidget *bubble = visibleToastBubble();
+    ASSERT_NE(bubble, nullptr);
+    EXPECT_EQ(bubble->accessibleName(), GyanisScribe::Base::uiText("提示"));
+    EXPECT_TRUE(bubble->accessibleDescription().contains(QStringLiteral("录屏")));
+    EXPECT_TRUE(bubble->accessibleDescription().contains(QStringLiteral("Ctrl+Alt+R")));
+    EXPECT_EQ(QApplication::focusWidget(), focusBefore) << "提示抢了焦点";
+
+    auto *icon = bubble->findChild<QWidget *>(QStringLiteral("toastIcon"));
+    ASSERT_NE(icon, nullptr);
+    EXPECT_TRUE(icon->accessibleName().isEmpty()) << "装饰图标不该有可读名称";
+}
+
+/**
+ * @brief 钉住气泡可见期间切主题会即时换底与换图标色
+ * @details 主题切换不能等下一次提示才生效；可见气泡的底色与语义图标要当场跟上。
+ */
+TEST_F(ToastFixture, ThemeSwitchWhileVisibleRepaintsTheBubble)
+{
+    toast().show(QStringLiteral("浅色"), ToastKind::Information);
+    QWidget *bubble = visibleToastBubble();
+    ASSERT_NE(bubble, nullptr);
+    const QImage light = bubble->grab().toImage();
+    EXPECT_EQ(light.pixelColor(light.width() - 8, light.height() / 2), kLightPalette.surface);
+
+    ASSERT_TRUE(theme().setTheme(ThemeKind::Dark).has_value());
+    QApplication::processEvents();
+    const QImage dark = bubble->grab().toImage();
+    EXPECT_EQ(dark.pixelColor(dark.width() - 8, dark.height() / 2), kDarkPalette.surface) << "可见气泡没跟主题换底";
+    EXPECT_EQ(toast().currentIconTint(), kDarkPalette.secondaryText) << "可见气泡的图标没换色";
+}

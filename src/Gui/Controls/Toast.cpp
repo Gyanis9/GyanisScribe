@@ -9,6 +9,8 @@
 #include "Gui/Theme/Motion.h"
 #include "Gui/Theme/ThemeManager.h"
 
+#include <QAccessible>
+#include <QAccessibleAnnouncementEvent>
 #include <QCursor>
 #include <QEasingCurve>
 #include <QEvent>
@@ -29,6 +31,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <string_view>
 #include <utility>
 
 namespace
@@ -53,6 +56,13 @@ namespace
 
     /// 出场时长，毫秒：约为入场的六成
     constexpr int kToastExitMs = 100;
+
+    /// 某个种类对应的图标名
+    [[nodiscard]] std::string_view iconNameFor(const GyanisScribe::Gui::ToastKind kind) noexcept
+    {
+        using GyanisScribe::Gui::ToastKind;
+        return kind == ToastKind::Success ? std::string_view{"Check"} : (kind == ToastKind::Danger ? std::string_view{"Warning"} : std::string_view{"Info"});
+    }
 } // namespace
 
 namespace GyanisScribe::Gui
@@ -108,9 +118,9 @@ namespace GyanisScribe::Gui
              */
             explicit SpringIcon(QWidget *parent = nullptr) : QWidget{parent}
             {
+                setObjectName(QStringLiteral("toastIcon"));
                 setAttribute(Qt::WA_TransparentForMouseEvents);
                 setFocusPolicy(Qt::NoFocus);
-                setAccessibleName(GyanisScribe::Base::uiText("提示图标"));
             }
 
             /**
@@ -262,10 +272,8 @@ namespace GyanisScribe::Gui
          */
         void setContent(const std::optional<ToastCard> &card, const QString &text, const ToastKind kind, const qreal devicePixelRatio)
         {
-            m_kind = kind;
-
-            const auto accent = toastColorFor(kind, m_currentPalette);
-            m_iconTint        = accent;
+            m_kind                 = kind;
+            m_iconDevicePixelRatio = devicePixelRatio;
 
             const bool isCard = card.has_value();
             m_titleRow->setVisible(isCard);
@@ -277,8 +285,16 @@ namespace GyanisScribe::Gui
             m_close->setVisible(isCard);
 
             // 图标跟着种类换：颜色一样时，认图形比认文字快
-            const auto iconName = kind == ToastKind::Success ? std::string_view{"Check"} : (kind == ToastKind::Danger ? "Warning" : "Info");
-            m_icon->setPixmap(m_icons.pixmap(iconName, IconSize::Medium, devicePixelRatio, accent));
+            refreshIcon();
+            setAccessibleDescription(currentText());
+        }
+
+        /// 按当前主题重取图标；气泡可见时切主题也走这一处
+        void refreshIcon()
+        {
+            const auto accent = toastColorFor(m_kind, m_currentPalette);
+            m_iconTint        = accent;
+            m_icon->setPixmap(m_icons.pixmap(iconNameFor(m_kind), IconSize::Medium, m_iconDevicePixelRatio, accent));
         }
 
         /// 交给 Toast 一个悬停变化回调；空回调表示不关心
@@ -454,6 +470,7 @@ namespace GyanisScribe::Gui
         ToolButton                *m_close    = nullptr;       ///< 卡片关闭按钮
         ToastKind                  m_kind     = ToastKind::Information; ///< 当前提示的种类
         QColor                     m_iconTint;                        ///< 当前图标的描边色，等于该条提示的语义色
+        qreal                      m_iconDevicePixelRatio = 1.0;      ///< 图标位图的目标倍比
         int                        m_iconTextPad = 0;                 ///< 文字列的上边距，按标签真实字体算出
         ThemePalette               m_currentPalette{};                ///< 当前主题的语义色，由 Toast 在显示前灌进来
         QTimer                     m_hoverTimer;                      ///< 100ms 一次的悬停检查
@@ -473,6 +490,16 @@ namespace GyanisScribe::Gui
                              if (m_bubble != nullptr)
                              {
                                  m_bubble->playExit();
+                             }
+                         });
+        // 可见气泡也要跟主题走：等下一轮提示再换色，用户会看到一块旧白板挂在新主题上
+        QObject::connect(&m_theme, &ThemeManager::themeChanged, this,
+                         [this]
+                         {
+                             if (m_bubble != nullptr && m_bubble->isVisible())
+                             {
+                                 m_bubble->setPalette(m_theme.palette());
+                                 m_bubble->refreshIcon();
                              }
                          });
     }
@@ -549,6 +576,14 @@ namespace GyanisScribe::Gui
         m_bubble->playEnter(toastPositionFor(available, m_bubble->size()));
         m_bubble->show();
         m_bubble->raise();
+
+        const QString announcement = m_bubble->currentText();
+        if (!announcement.isEmpty())
+        {
+            QAccessibleAnnouncementEvent event(m_bubble, announcement);
+            event.setPoliteness(kind == ToastKind::Danger ? QAccessible::AnnouncementPoliteness::Assertive : QAccessible::AnnouncementPoliteness::Polite);
+            QAccessible::updateAccessibility(&event);
+        }
 
         // 新提示顶掉旧的气泡，同时重启隐藏期限：排队会让几秒前的操作看起来像刚发生
         m_hideTimer.start(duration);
