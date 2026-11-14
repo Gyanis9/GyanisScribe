@@ -3,6 +3,7 @@ find_package(Qt6 COMPONENTS Test REQUIRED)
 add_executable(TestShell
         TestShell.cpp
         TestSingleInstance.cpp
+        TestHotkeyFailureReport.cpp
         TestCaptureIntent.cpp
         TestCaptureDelivery.cpp
         TestDeliveryCoordinator.cpp

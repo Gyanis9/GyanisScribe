@@ -11,6 +11,10 @@ add_library(App STATIC
         ImageFetcher.cpp
         CustomHotkeys.h
         CustomHotkeys.cpp
+        HotkeyLabels.h
+        HotkeyLabels.cpp
+        HotkeyFailureReport.h
+        HotkeyFailureReport.cpp
         ClipboardPin.h
         ClipboardPin.cpp
         TrayAction.h

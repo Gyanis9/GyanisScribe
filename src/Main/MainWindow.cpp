@@ -1,5 +1,6 @@
 #include "App/CaptureIntent.h"
 #include "App/CustomHotkeys.h"
+#include "App/HotkeyLabels.h"
 #include "Main/MainWindow.h"
 #include "App/TrayClick.h"
 #include "App/TrayController.h"
@@ -2985,18 +2986,19 @@ namespace GyanisScribe::Main
         // 没有登记接口的那一种平台上，改组合键不会有任何效果：入口灰掉并当场说明，
         // 比让人反复改完再按一次、把「没反应」当成程序坏了要好
         // 一行一个动作；条数由这份表自己数出来：文案里那个数字与热键登记表必须是同一个源
-        const auto rows = std::array{std::tuple{GyanisScribe::Core::kHotkeyCapture, GyanisScribe::Base::uiText("截图"), QStringLiteral("Ctrl+Alt+A")},
-                                     std::tuple{GyanisScribe::Core::kHotkeyRecord, GyanisScribe::Base::uiText("录屏"), QStringLiteral("Ctrl+Alt+R")},
-                                     std::tuple{GyanisScribe::Core::kHotkeyOcr, GyanisScribe::Base::uiText("文字识别"), QStringLiteral("Ctrl+Alt+O")},
-                                     std::tuple{GyanisScribe::Core::kHotkeyPick, GyanisScribe::Base::uiText("屏幕取色"), QStringLiteral("Ctrl+Alt+P")},
-                                     std::tuple{GyanisScribe::Core::kHotkeyCaptureLong, GyanisScribe::Base::uiText("滚动长截图"), QStringLiteral("Ctrl+Alt+L")},
-                                     std::tuple{GyanisScribe::Core::kHotkeySceneClear, GyanisScribe::Base::uiText("清场截图"), QStringLiteral("Ctrl+Alt+X")},
-                                     std::tuple{GyanisScribe::Core::kHotkeyQuickSave, GyanisScribe::Base::uiText("快速保存"), QStringLiteral("Ctrl+Alt+S")},
-                                     std::tuple{GyanisScribe::Core::kHotkeyTogglePins, GyanisScribe::Base::uiText("收起 / 显示全部贴图"), QStringLiteral("Ctrl+Alt+H")},
-                                     std::tuple{GyanisScribe::Core::kHotkeyNextPinGroup, GyanisScribe::Base::uiText("切换到下一组贴图"), QStringLiteral("Ctrl+Alt+G")},
-                                     std::tuple{GyanisScribe::Core::kHotkeyRewind, GyanisScribe::Base::uiText("回溯缓冲"), QStringLiteral("Ctrl+Alt+Z")},
-                                     std::tuple{GyanisScribe::Core::kHotkeySteps, GyanisScribe::Base::uiText("步骤记录"), QStringLiteral("Ctrl+Alt+T")},
-                                     std::tuple{GyanisScribe::Core::kHotkeyPickElement, GyanisScribe::Base::uiText("拾取界面元素"), QStringLiteral("Ctrl+Alt+E")}};
+        const auto rows = std::array{
+                std::tuple{GyanisScribe::Core::kHotkeyCapture, GyanisScribe::Core::HotkeyAction::Capture, QStringLiteral("Ctrl+Alt+A")},
+                std::tuple{GyanisScribe::Core::kHotkeyRecord, GyanisScribe::Core::HotkeyAction::Record, QStringLiteral("Ctrl+Alt+R")},
+                std::tuple{GyanisScribe::Core::kHotkeyOcr, GyanisScribe::Core::HotkeyAction::Ocr, QStringLiteral("Ctrl+Alt+O")},
+                std::tuple{GyanisScribe::Core::kHotkeyPick, GyanisScribe::Core::HotkeyAction::Pick, QStringLiteral("Ctrl+Alt+P")},
+                std::tuple{GyanisScribe::Core::kHotkeyCaptureLong, GyanisScribe::Core::HotkeyAction::CaptureLong, QStringLiteral("Ctrl+Alt+L")},
+                std::tuple{GyanisScribe::Core::kHotkeySceneClear, GyanisScribe::Core::HotkeyAction::SceneClear, QStringLiteral("Ctrl+Alt+X")},
+                std::tuple{GyanisScribe::Core::kHotkeyQuickSave, GyanisScribe::Core::HotkeyAction::QuickSave, QStringLiteral("Ctrl+Alt+S")},
+                std::tuple{GyanisScribe::Core::kHotkeyTogglePins, GyanisScribe::Core::HotkeyAction::TogglePins, QStringLiteral("Ctrl+Alt+H")},
+                std::tuple{GyanisScribe::Core::kHotkeyNextPinGroup, GyanisScribe::Core::HotkeyAction::NextPinGroup, QStringLiteral("Ctrl+Alt+G")},
+                std::tuple{GyanisScribe::Core::kHotkeyRewind, GyanisScribe::Core::HotkeyAction::Rewind, QStringLiteral("Ctrl+Alt+Z")},
+                std::tuple{GyanisScribe::Core::kHotkeySteps, GyanisScribe::Core::HotkeyAction::Steps, QStringLiteral("Ctrl+Alt+T")},
+                std::tuple{GyanisScribe::Core::kHotkeyPickElement, GyanisScribe::Core::HotkeyAction::PickElement, QStringLiteral("Ctrl+Alt+E")}};
 
         const auto intro =
                 m_capabilities.globalHotkeys
@@ -3008,9 +3010,10 @@ namespace GyanisScribe::Main
                                                      "底部一栏为应用内快捷键，不受此能力限制，照常生效。")
                                   .arg(static_cast<int>(rows.size() + GyanisScribe::App::bindableActions().size()));
         auto *form = makePageForm(page, intro, GyanisScribe::Base::uiText("快捷键一览"));
-        for (const auto &[key, title, defaultText]: rows)
+        for (const auto &[key, action, defaultText]: rows)
         {
-            auto *edit = new GyanisScribe::Gui::HotkeyEdit{m_settings, page};
+            const auto title = GyanisScribe::App::hotkeyActionLabel(action);
+            auto      *edit  = new GyanisScribe::Gui::HotkeyEdit{m_settings, page};
             edit->bindTo(key, title, defaultText, GyanisScribe::Gui::HotkeyEditScope::Global);
             edit->setEnabled(m_capabilities.globalHotkeys);
             form->addRow(GyanisScribe::Base::uiText("%1 的全局热键").arg(title), edit);
