@@ -1,6 +1,6 @@
 """界面文案体例门禁：正式、书面、术语统一。
 
-用法: python scripts/check-copy-style.py --catalog translations/GyanisScribe_en.ts
+用法: python scripts/check-copy-style.py --catalog src/Gui/translations/GyanisScribe_en.ts
 逐条检查翻译目录里的 <source> 原文；命中即失败，并打印规则、命中文本与原文。
 """
 

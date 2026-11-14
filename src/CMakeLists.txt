@@ -98,14 +98,14 @@ add_custom_command(TARGET DeployQtRuntime POST_BUILD
         "$<TARGET_FILE_DIR:GyanisScribe>/plugins/platforms/")
 endif ()
 
-# 语言包：translations/*.ts 是仓库里的真源，.qm 由 lrelease 在构建期产出。它是本构建图产出的产物，
+# 语言包：Gui/translations/*.ts 是仓库里的真源，.qm 由 lrelease 在构建期产出。它是本构建图产出的产物，
 # 所以按规范挂在 ALL 目标上（不是可执行体的 POST_BUILD），改了 .ts 不重新链接可执行体也会刷新副本。
 # lrelease 从 Qt 的 LinguistTools 组件取（Qt6::lrelease 导入目标），不用 find_program：
 # Qt 的 bin 目录不在 PATH 上，find_program 会静默找不到，于是这条门变成一个永远空操作的目标——
 # 实测「207 条用例全绿」的同时语言包根本没生成。
 # 没装 LinguistTools 的 Qt（QUIET + 目标存在判断）整条跳过：
 # 语言包缺席时应用照旧按中文跑，Gui::Language 会报出该把包放在哪儿。
-file(GLOB TRANSLATION_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/translations/*.ts")
+file(GLOB TRANSLATION_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/Gui/translations/*.ts")
 find_package(Qt6 COMPONENTS LinguistTools QUIET)
 
 add_custom_target(DeployTranslations ALL
