@@ -174,6 +174,8 @@ namespace GyanisScribe::Gui
                          [this](const QRect &localCanvasRect)
                          {
                              m_placedSelection = geometry();
+                             // 裁完窗口变小：不按新几何重摆，工具栏会停在旧选区下沿，离窗口越来越远
+                             placeToolbarNextTo(m_placedSelection);
                              emit canvasCropped(localCanvasRect);
                          });
         // 挪窗的节拍只在这里：移动事件再多，落在窗口上的也只有每拍最后一帧
@@ -352,7 +354,7 @@ namespace GyanisScribe::Gui
         resetWindowMoveState();
         // 松手后窗口不再动，补上移动期间欠下的那一帧
         m_view->update();
-        // 选区跟着窗口走：之后的重抓与预览都以这一刻的窗口为准
+        // 工具栏之后按这一处几何重摆：捕获区域与 F5 区域不随窗口移动，攒下的只是摆位依据
         m_placedSelection = geometry();
     }
 
@@ -627,11 +629,26 @@ namespace GyanisScribe::Gui
     void AnnotationWindow::changeEvent(QEvent *event)
     {
         // 手松开在别的窗口上时收不到抬起键：本窗一失去激活就当作松开，免得回来一拖就成了平移
-        if (event->type() == QEvent::WindowDeactivate && m_view != nullptr)
+        if (event->type() == QEvent::WindowDeactivate)
         {
-            m_view->setSpacePanActive(false);
+            retractForDeactivation();
         }
         QWidget::changeEvent(event);
+    }
+
+    void AnnotationWindow::retractForDeactivation()
+    {
+        if (m_view == nullptr)
+        {
+            return;
+        }
+        m_view->setSpacePanActive(false);
+        // 拖动中被 Alt+Tab 切走时同样收不到抬起：挪窗节拍、视图更新与两处标志一并收回，
+        // 拖到一半的平移与本地裁剪也按松手收口
+        resetWindowMoveState();
+        m_view->cancelInterruptedDrags();
+        // 移动期间欠下的那一帧在这里补上：更新恢复之后画布才真的重绘
+        m_view->update();
     }
 
     void AnnotationWindow::keyPressEvent(QKeyEvent *event)

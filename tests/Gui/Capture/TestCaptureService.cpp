@@ -1687,7 +1687,7 @@ TEST_F(CaptureServiceFixture, StartInteractiveWithFrameUsesProvidedFrameAndSkips
     EXPECT_EQ(outcome.image->logicalSize.height(), 30);
     EXPECT_EQ(outcome.image->image.width(), qRound(50 * frame.devicePixelRatio));
     EXPECT_EQ(outcome.image->image.height(), qRound(30 * frame.devicePixelRatio));
-    EXPECT_EQ(outcome.image->frozenImage.size(), frame.image.size()) << "冻帧没留住整屏：标注窗重裁时看到的会是另一帧";
+    EXPECT_EQ(outcome.image->image.pixelColor(0, 0), QColor(0, 128, 255)) << "成品不是从回溯帧裁的：框完换成了另一张画面";
 
     // 取消：再起一轮，Esc 收场必须发 captureCancelled，否则回溯协调器一直等在 CaptureFlow
     service.startInteractiveWithFrame(frame);

@@ -159,6 +159,13 @@ namespace GyanisScribe::Gui
         void finishWindowMove();
 
         /**
+         * @brief 窗口失活时的收口：松开空格键，收回挪窗节拍、视图更新与拖到一半的平移和本地裁剪
+         * @details changeEvent 在 WindowDeactivate 时调它；离屏用例造不出真正的窗口激活变化，
+         *          直接调这一处验证收口本身。
+         */
+        void retractForDeactivation();
+
+        /**
          * @brief 引擎当前画布
          * @return 画布那一份截图产物；窗口自己不改它
          * @note 测试与调试用它核对换上来的底图，界面各处都经引擎读，不在窗口里另存一份

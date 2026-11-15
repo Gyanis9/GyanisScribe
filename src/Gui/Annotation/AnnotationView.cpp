@@ -962,6 +962,21 @@ namespace GyanisScribe::Gui
         setCursor(Qt::ArrowCursor);
     }
 
+    void AnnotationView::cancelInterruptedDrags()
+    {
+        if (m_panDragging)
+        {
+            m_panDragging = false;
+            // 与松手同一条收口：拖着的一半偏移也要落下，画布停在用户最后看到的位置
+            flushPendingPanOffset();
+        }
+        if (m_localCropping)
+        {
+            // 与松手同一条收口：按当前矩形提交，失败时内部退回原几何
+            commitLocalCrop();
+        }
+    }
+
     void AnnotationView::mouseReleaseEvent(QMouseEvent *event)
     {
         if (m_panDragging && event->button() == m_panButton)

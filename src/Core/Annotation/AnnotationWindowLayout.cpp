@@ -45,7 +45,7 @@ namespace GyanisScribe::Core
         }
         if (window.right() > screenGeometry.right())
         {
-            // 左边贴回来之后右边容易越界，从右边收
+            // 宽度已夹在屏宽以内：正常框选走不到这里，只兜选区越出屏右这类异常几何，从右边收
             window.moveRight(screenGeometry.right());
         }
         if (window.bottom() > screenGeometry.bottom())

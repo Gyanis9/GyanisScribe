@@ -116,15 +116,8 @@ namespace GyanisScribe::Gui
             return std::unexpected(frame.error());
         }
 
-        auto cropped = Core::cropToLogicalRect(*frame, logicalRegion);
-        if (cropped)
-        {
-            // 整帧留着给标注窗重裁用：裁新范围不必再抓一次屏，内容也就不会变
-            cropped->frozenImage         = frame->image;
-            cropped->frozenLogicalSize   = frame->logicalSize;
-            cropped->frozenLogicalRegion = QRect{QPoint{0, 0}, frame->logicalSize};
-        }
-        return cropped;
+        // 裁完直接交：整帧只在这一步用，不留在产物里
+        return Core::cropToLogicalRect(*frame, logicalRegion);
     }
 
     void CaptureService::captureWindow(quintptr windowHandle)
@@ -216,9 +209,6 @@ namespace GyanisScribe::Gui
                                  deliver(cropped);
                                  return;
                              }
-                             cropped->frozenImage         = frame.image;
-                             cropped->frozenLogicalSize   = frame.logicalSize;
-                             cropped->frozenLogicalRegion = QRect{QPoint{0, 0}, frame.logicalSize};
                              finishRegion(std::move(cropped), region);
                          });
         QObject::connect(overlay, &CaptureOverlay::dismissed, this, &CaptureService::cancelInteractive);
@@ -325,22 +315,14 @@ namespace GyanisScribe::Gui
                                      captureLongRegion(region, screenName, &*frame);
                                      return;
                                  }
-                                 // 普通截图从遮罩那张冻帧里裁：再抓一次屏会把遮罩自己/刚切的桌面抓进去，
-                                 // 也会让标注窗重裁时看到的画面与用户框选时不是同一帧
+                                 // 普通截图从遮罩那张冻帧里裁：再抓一次屏会把遮罩自己/刚切的桌面抓进去
                                  const auto full = withCursorIfWanted(frame);
                                  if (!full)
                                  {
                                      deliver(full);
                                      return;
                                  }
-                                 auto cropped = Core::cropToLogicalRect(*full, region);
-                                 if (cropped)
-                                 {
-                                     cropped->frozenImage         = full->image;
-                                     cropped->frozenLogicalSize   = full->logicalSize;
-                                     cropped->frozenLogicalRegion = QRect{QPoint{0, 0}, full->logicalSize};
-                                 }
-                                 finishRegion(std::move(cropped), region);
+                                 finishRegion(Core::cropToLogicalRect(*full, region), region);
                              });
             // 比例锁开/关或换档：落盘的那一处就这一条，锁着的档因此跨轮次记得住
             QObject::connect(overlay, &CaptureOverlay::aspectRatioLockChanged, this, [this](const QSize &ratio) { rememberAspectRatio(m_settings, ratio); });

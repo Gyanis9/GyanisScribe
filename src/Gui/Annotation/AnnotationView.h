@@ -199,6 +199,13 @@ namespace GyanisScribe::Gui
         void cancelWindowMove();
 
         /**
+         * @brief 把按下就走的拖动画到「松手」收口：平移冲刷最后一帧，本地裁剪按当前矩形提交
+         * @details 窗口失活时收不到鼠标抬起，按下时立的标志会一直留着。回来之后指针一划就按
+         *          旧起点接着拖，看起来像画布自己跟着走。没在拖的时候什么也不做。
+         */
+        void cancelInterruptedDrags();
+
+        /**
          * @brief 装上这一轮的放大镜视野档
          * @param view 视野档；off 只收像素插图，读数条仍在
          */
