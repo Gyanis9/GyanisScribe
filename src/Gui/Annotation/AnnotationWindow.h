@@ -224,23 +224,6 @@ namespace GyanisScribe::Gui
          */
         void refreshCapture(const Base::CapturedImage &captured);
 
-        /**
-         * @brief 按新范围换画布：已有标注随裁切平移，窗口跟着挪/缩
-         * @param captured 按新范围重抓的那一帧
-         * @param screenAvailable 目标屏幕可用区
-         * @param selection 新的全局逻辑选区
-         * @details 与 startAnnotation 的区别是「不清标注」；撤销栈会被引擎清掉。
-         */
-        void recropAnnotation(const Base::CapturedImage &captured, const QRect &screenAvailable, const QRect &selection);
-
-        /**
-         * @brief 重抓失败时把窗口摆回旧几何并重新露出
-         * @param selection 旧的全局逻辑选区
-         * @param screenAvailable 目标屏幕可用区
-         * @details 不碰画布与标注：这一轮新范围没抓到，现场原样留着。
-         */
-        void restoreAfterCrop(const QRect &selection, const QRect &screenAvailable);
-
     signals:
         /**
          * @brief 请求重抓这一轮截过的那块地方（F5 刷新截图）
@@ -250,12 +233,11 @@ namespace GyanisScribe::Gui
         void refreshRequested();
 
         /**
-         * @brief 请求按新的窗口范围重抓并换画布（「选择」档拖边框）
-         * @param screenName 屏幕名
-         * @param globalSelection 新的全局逻辑选区
-         * @note 只在还没画过标注时发出：重抓会换掉整张画布
+         * @brief 本地裁剪把画布缩小了：报出裁剪后画布在旧画布里的局部逻辑矩形
+         * @param localCanvasRect 画布局部逻辑坐标
+         * @details 窗口不记账：宿主按自己的捕获区域换算并更新，绝不重抓。
          */
-        void cropRequested(const QString &screenName, const QRect &globalSelection);
+        void canvasCropped(const QRect &localCanvasRect);
         /**
          * @brief 请求把标注结果送进剪贴板
          * @param image 烘焙好的图，物理像素
@@ -387,9 +369,6 @@ namespace GyanisScribe::Gui
          */
         void resetWindowMoveState();
 
-        /// 把当前冻帧与它在桌面上的全局矩形交给视图，重裁放大镜从这一份取样
-        void updateCropMagnifierSource();
-
         /// 按开关与来源决定信息面板建不建、露不露；开一轮标注时调用一次
         void updateInfoPanel();
 
@@ -408,13 +387,7 @@ namespace GyanisScribe::Gui
         std::unique_ptr<CaptureInfoPanel>        m_infoPanel;           ///< 截图信息面板，本窗口拥有；没有来源或开关关着时为空
         std::unique_ptr<AnnotationToolbarBridge> m_toolbarBridge;       ///< 工具栏与引擎的接线：样式、工具、撤销重做都在桥里
         AnnotationView                          *m_view = nullptr;      ///< 画布视图，父对象是本窗口
-        QImage                                   m_frozenImage;         ///< 整屏冻帧，重裁预览用；空表示来源没带
-        QSize                                    m_frozenLogicalSize;   ///< 冻帧逻辑尺寸
-        QRect                                    m_frozenLogicalRegion; ///< 冻帧在这块屏内的逻辑区域
-        QRect                                    m_frozenFrameGeometry; ///< 冻帧在桌面上的全局矩形，重裁放大镜按它取样
-        /// 把冻帧按新选区裁成预览交给视图：拖边框时新露出的区域不是拉伸的旧画布
-        void                    updateCropPreview(const QRect &globalSelection);
-        QRect                   m_placedScreenAvailable;            ///< 本轮摆放用的屏幕可用区：可见段变化后重摆要同一份
+        QRect                                    m_placedScreenAvailable;            ///< 本轮摆放用的屏幕可用区：可见段变化后重摆要同一份
         QRect                   m_placedSelection;                  ///< 本轮摆放参照的选区：可见段变化后重摆要同一份
         Core::CaptureSourceInfo m_sourceInfo;                       ///< 本轮截图的来源：应用、窗口标题、屏幕与捕获时刻；没有来源的轮次留空
         bool                    m_closedReported           = false; ///< 这一轮开窗已经报过 closed：交付出口与 Esc/X 共用一个收场

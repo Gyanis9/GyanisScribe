@@ -1810,31 +1810,9 @@ namespace GyanisScribe
     }
 
     /**
-     * @brief 钉住标注窗拖边框之后按新范围重抓
-     * @details 窗口只报新几何；藏窗、重抓、换画布与更新选区都在协调器这一层。
-     */
-    TEST_F(AppControllerFixture, CroppingTheAnnotationWindowRegrabsTheNewRegion)
-    {
-        makeController();
-        auto *screen = QGuiApplication::primaryScreen();
-        ASSERT_NE(screen, nullptr);
-
-        auto       &window = m_controller->capture().annotationWindow();
-        const auto  before = m_source->screenCalls;
-        const QRect region{5, 5, 40, 30};
-        window.cropRequested(screen->name(), region);
-
-        EXPECT_EQ(m_source->screenCalls, before + 1) << "拖完边框没有按新范围重抓";
-        EXPECT_EQ(m_source->requestedScreen, screen->name()) << "重抓跑到别的屏去了";
-        EXPECT_TRUE(window.isVisible()) << "重抓之后标注窗没有重新出现";
-        EXPECT_EQ(window.geometry(), region) << "标注窗没有按新范围摆好";
-    }
-
-    /**
-     * @brief 钉住 F5 换上新帧之后，拖边框重裁裁的是新帧而不是刷新之前那一张
-     * @details 刷新只换画布不换记录时，冻帧还停在 F5 之前：下一回拖边框走冻帧那条重裁路，
-     *          裁出来的画面就是刷新之前那一张，用户按了 F5 却看到旧内容。
-     *          这一格先红后绿，重裁之后按新范围同时判颜色与几何。
+     * @brief 钉住 F5 换上新帧之后，本地裁剪裁的是新帧，且裁剪只缩画布不重抓
+     * @details 裁剪改成从当前引擎画布本地裁：F5 之后画布已经是新帧，裁出来自然也是新帧；
+     *          宿主只按 canvasCropped 记账，不再藏窗重抓。
      */
     TEST_F(AppControllerFixture, RefreshThenCropUsesTheRefreshedFrame)
     {
@@ -1859,14 +1837,43 @@ namespace GyanisScribe
         window.refreshRequested();
         EXPECT_EQ(window.canvas().image.pixelColor(kFrameWidth / 2, kFrameHeight / 2), green) << "F5 之后画布没换成新帧";
 
-        const QRect newLocal    = QRect{4, 4, 20, 16};
-        const auto  callsBefore = m_source->screenCalls;
-        window.cropRequested(screen->name(), newLocal.translated(origin));
+        QKeyEvent selectKey{QEvent::KeyPress, Qt::Key_V, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(&window, &selectKey);
+        auto *view = window.findChild<GyanisScribe::Gui::AnnotationView *>();
+        ASSERT_NE(view, nullptr);
 
-        EXPECT_EQ(m_source->screenCalls, callsBefore) << "带冻帧的那一轮重裁不该再抓一次屏";
-        EXPECT_EQ(window.canvas().logicalSize, newLocal.size()) << "重裁之后画布不是新范围";
-        EXPECT_EQ(window.canvas().image.pixelColor(newLocal.width() / 2, newLocal.height() / 2), green) << "重裁裁出来的是 F5 之前那一张";
-        EXPECT_EQ(window.geometry(), newLocal.translated(origin)) << "标注窗没有按新范围摆好";
+        const QRect   newLocal{4, 0, kFrameWidth - 4, kFrameHeight};
+        const auto    callsBefore = m_source->screenCalls;
+        const QPoint  pressLocal{0, kFrameHeight / 2};
+        const QPoint  moveLocal{newLocal.left(), kFrameHeight / 2};
+        const QPointF pressGlobal = view->mapToGlobal(pressLocal);
+        const QPointF moveGlobal  = view->mapToGlobal(moveLocal);
+        QMouseEvent   press{QEvent::MouseButtonPress, QPointF{pressLocal}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &press);
+        QMouseEvent move{QEvent::MouseMove, QPointF{moveLocal}, moveGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &move);
+        QMouseEvent release{QEvent::MouseButtonRelease, QPointF{moveLocal}, moveGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &release);
+        QApplication::processEvents();
+
+        EXPECT_EQ(m_source->screenCalls, callsBefore) << "本地裁剪不该再抓一次屏";
+        EXPECT_EQ(window.canvas().logicalSize, newLocal.size()) << "裁剪之后画布不是新范围";
+        EXPECT_EQ(window.canvas().image.pixelColor(newLocal.width() / 2, newLocal.height() / 2), green) << "裁出来的是 F5 之前那一张";
+        EXPECT_EQ(window.geometry(), QRect(origin + newLocal.topLeft(), newLocal.size())) << "标注窗没有按新范围摆好";
+
+        const auto history = Core::loadRegionHistory(*m_settings);
+        ASSERT_TRUE(history.has_value());
+        ASSERT_FALSE(history->empty());
+        EXPECT_EQ(history->front().region, newLocal) << "宿主没有按画布局部矩形更新捕获区域";
+
+        // 裁剪把区域与画布一起缩小之后 F5 仍该有效：尺寸判据比的是当前画布，不是开轮那一帧
+        int messages = 0;
+        QObject::connect(&m_controller->capture(), &GyanisScribe::App::CaptureCoordinator::messageForUser, &m_controller->capture(),
+                         [&messages](const QString &, GyanisScribe::Gui::ToastKind) { ++messages; });
+        const auto refreshCalls = m_source->screenCalls;
+        window.refreshRequested();
+        EXPECT_EQ(m_source->screenCalls, refreshCalls + 1) << "本地裁剪之后 F5 被当成没有选区";
+        EXPECT_EQ(messages, 0) << "本地裁剪之后 F5 弹了拒绝提示";
     }
 
     /**
@@ -1907,11 +1914,11 @@ namespace GyanisScribe
     }
 
     /**
-     * @brief 钉住 F5 与拖边框重抓那一刻信息面板也不在屏上
+     * @brief 钉住 F5 重抓那一刻信息面板不在屏上，而本地裁剪完全不碰抓屏
      * @details 信息面板是独立顶层窗，只藏标注窗与工具栏会把它留在抓帧里；选区铺满屏幕时，
-     *          它就会被永久烘进底图。两次抓帧都要在抓的那一刻读可见态，抓完再判它回到原位。
+     *          它就会被永久烘进底图。本地裁剪只缩画布，一次屏都不该抓，面板也不必藏。
      */
-    TEST_F(AppControllerFixture, RefreshAndRecropHideTheInfoPanelWhileGrabbing)
+    TEST_F(AppControllerFixture, RefreshHidesTheInfoPanelWhileGrabbingAndCanvasCropDoesNot)
     {
         m_frameScreenName = m_realScreenName;
         m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
@@ -1921,6 +1928,8 @@ namespace GyanisScribe
         auto *screen = QGuiApplication::primaryScreen();
         ASSERT_NE(screen, nullptr);
         auto &window = m_controller->capture().annotationWindow();
+        // 整屏帧与整屏区域同形：F5 的尺寸判据要能放行，裁剪也才有整块桌面可收
+        m_source->setFrame(makeFullScreenFrame(*screen));
         m_controller->capture().startFullScreen(App::CaptureIntent::Annotate);
         ASSERT_TRUE(window.isVisible()) << "标注窗没开起来，后面的判据无从谈起";
         ASSERT_TRUE(window.isInfoPanelVisible()) << "开关开着、来源齐备，信息面板没露出来，判据没有基准";
@@ -1933,16 +1942,29 @@ namespace GyanisScribe
             sawPanelHidden = sawPanelHidden && !window.isInfoPanelVisible();
         };
 
-        const QRect region{5, 5, 40, 30};
-        window.cropRequested(screen->name(), region);
-        EXPECT_EQ(grabs, 1) << "拖边框没有按新范围重抓";
-        EXPECT_TRUE(sawPanelHidden) << "重裁抓帧时信息面板还在屏上";
-        EXPECT_TRUE(window.isInfoPanelVisible()) << "重裁抓完没把信息面板放回来";
-
         window.refreshRequested();
-        EXPECT_EQ(grabs, 2) << "F5 没有重抓这一块";
+        EXPECT_EQ(grabs, 1) << "F5 没有重抓这一块";
         EXPECT_TRUE(sawPanelHidden) << "F5 抓帧时信息面板还在屏上：选区铺满时会把它烘进底图";
         EXPECT_TRUE(window.isInfoPanelVisible()) << "F5 抓完没把信息面板放回来";
+
+        QKeyEvent selectKey{QEvent::KeyPress, Qt::Key_V, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(&window, &selectKey);
+        auto *view = window.findChild<GyanisScribe::Gui::AnnotationView *>();
+        ASSERT_NE(view, nullptr);
+        const QPoint  pressLocal{0, view->height() / 2};
+        const QPoint  moveLocal{20, view->height() / 2};
+        const QPointF pressGlobal = view->mapToGlobal(pressLocal);
+        const QPointF moveGlobal  = view->mapToGlobal(moveLocal);
+        QMouseEvent   press{QEvent::MouseButtonPress, QPointF{pressLocal}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &press);
+        QMouseEvent move{QEvent::MouseMove, QPointF{moveLocal}, moveGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &move);
+        QMouseEvent release{QEvent::MouseButtonRelease, QPointF{moveLocal}, moveGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &release);
+        QApplication::processEvents();
+
+        EXPECT_EQ(grabs, 1) << "本地裁剪发起了一次重抓";
+        EXPECT_TRUE(window.isInfoPanelVisible()) << "本地裁剪之后信息面板没有留在屏上";
     }
 
     /**

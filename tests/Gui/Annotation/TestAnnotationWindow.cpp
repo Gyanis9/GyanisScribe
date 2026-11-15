@@ -1,6 +1,8 @@
 #include "Gui/Annotation/AnnotationView.h"
 
 #include "Core/Capture/SourceInfo.h"
+#include "Core/Capture/CaptureRegion.h"
+#include "Core/Capture/ScreenUtils.h"
 #include "Core/Image/ImageFit.h"
 #include "Core/Settings/SettingsKeys.h"
 #include "Gui/Annotation/AnnotationToolbarGeometry.h"
@@ -51,6 +53,7 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -87,6 +90,19 @@ namespace
     {
         QKeyEvent event{QEvent::KeyPress, key, modifiers};
         QApplication::sendEvent(&target, &event);
+    }
+
+    /// 在视图上投一趟按下、移动、抬起：三个全局点在按下前一次算好，窗口随拖动挪了也不会把终点带偏
+    void dragOnView(QWidget &view, const QPoint &pressPoint, const QPoint &movePoint)
+    {
+        const QPointF pressGlobal = view.mapToGlobal(pressPoint);
+        const QPointF moveGlobal  = view.mapToGlobal(movePoint);
+        QMouseEvent   press{QEvent::MouseButtonPress, QPointF{pressPoint}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&view, &press);
+        QMouseEvent move{QEvent::MouseMove, QPointF{movePoint}, moveGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&view, &move);
+        QMouseEvent release{QEvent::MouseButtonRelease, QPointF{movePoint}, moveGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(&view, &release);
     }
 
     /// 造一帧 n 倍比的画布：物理 400x200、逻辑按 size 给，标注坐标全程用逻辑值
@@ -1995,46 +2011,6 @@ TEST_F(AnnotationWindowFixture, ThePendingRectangleIsPaintedWhileDragging)
 }
 
 /**
- * @brief 钉住「选择」档拖窗口边框能重裁截图范围
- * @details 松手即进标注窗之后，重裁不再回遮罩；窗口把新的全局几何报给宿主，
- *          宿主负责藏窗重抓。这里只钉窗口这一半：几何变了、信号带的是新范围。
- */
-TEST_F(AnnotationWindowFixture, SelectToolResizesTheCapturedRegionByDraggingAnEdge)
-{
-    auto window            = makeWindow();
-    auto captured          = makeCanvas(QSize(200, 100));
-    captured.screenName    = QStringLiteral("FakeScreen-9");
-    captured.logicalRegion = QRect(100, 100, 200, 100);
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
-    QApplication::processEvents();
-    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
-
-    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
-    ASSERT_NE(view, nullptr);
-
-    QString seenScreen;
-    QRect   seenSelection;
-    QObject::connect(window.get(), &GyanisScribe::Gui::AnnotationWindow::cropRequested,
-                     [&](const QString &screenName, const QRect &selection)
-                     {
-                         seenScreen    = screenName;
-                         seenSelection = selection;
-                     });
-
-    const auto  globalOf = [view](const QPoint &local) { return QPointF{view->mapToGlobal(local)}; };
-    QMouseEvent press{QEvent::MouseButtonPress, QPointF{0, 50}, globalOf(QPoint{0, 50}), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &press);
-    QMouseEvent move{QEvent::MouseMove, QPointF{-10, 50}, globalOf(QPoint{-10, 50}), Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &move);
-    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{-10, 50}, globalOf(QPoint{-10, 50}), Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &release);
-
-    EXPECT_EQ(window->geometry(), QRect(90, 100, 210, 100)) << "拖左边框没有把窗口左边带出去";
-    EXPECT_EQ(seenScreen, QStringLiteral("FakeScreen-9"));
-    EXPECT_EQ(seenSelection, QRect(90, 100, 210, 100)) << "报给宿主的新范围不是拖出来的那一块";
-}
-
-/**
  * @brief 钉住「选择」档拖图内空白只搬窗口：第一帧立即跟手，节拍只取最后一帧，移动期间不重绘
  * @details 窗口位置就是编辑器的位置，与截图范围无关：拖动不重抓、不换画布。
  *          按帧重绘加逐帧搬窗会把主线程占满，所以第一次立即落、之后按 16ms 一拍取最后一帧，
@@ -2192,7 +2168,7 @@ TEST_F(AnnotationWindowFixture, DeliverDuringWindowMoveReleasesMoveState)
 }
 
 /**
- * @brief 钉住纯挪窗不发起重抓：窗口位置与截图范围是两件事
+ * @brief 钉住纯挪窗不裁剪画布：窗口位置与截图范围是两件事
  */
 TEST_F(AnnotationWindowFixture, WindowMoveDoesNotRequestRecapture)
 {
@@ -2206,7 +2182,7 @@ TEST_F(AnnotationWindowFixture, WindowMoveDoesNotRequestRecapture)
     auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
 
-    QSignalSpy crops{window.get(), &GyanisScribe::Gui::AnnotationWindow::cropRequested};
+    QSignalSpy crops{window.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped};
 
     const QRect original = window->geometry();
     QMouseEvent  press{QEvent::MouseButtonPress, QPointF{100, 50}, view->mapToGlobal(QPoint{100, 50}), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
@@ -2219,11 +2195,390 @@ TEST_F(AnnotationWindowFixture, WindowMoveDoesNotRequestRecapture)
     QApplication::processEvents();
 
     EXPECT_EQ(window->geometry(), original.translated(20, 10)) << "窗口没有被拖走";
-    EXPECT_EQ(crops.count(), 0) << "整体挪动发起了重抓";
+    EXPECT_EQ(crops.count(), 0) << "整体挪动裁剪了画布";
 }
 
 /**
- * @brief 钉住图内单击仍只是清选中：新的整体挪动不能把一次点击变成一次搬窗或重抓
+ * @brief 钉住四边本地裁剪只向内收：画面在屏幕上不动，窗口随新边界走
+ * @details 判据一起看三处：窗口几何、画布尺寸与平移偏移。只看窗口变了会把「向外拉也动」
+ *          误当成裁剪成功，只看画布尺寸又看不出画面有没有跟着跳。
+ */
+TEST_F(AnnotationWindowFixture, LocalCropShrinksCanvasAndKeepsTheImageStationary)
+{
+    auto window            = makeWindow();
+    auto captured          = makeCanvas(QSize(200, 100));
+    captured.logicalRegion = QRect(100, 100, 200, 100);
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+    QApplication::processEvents();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    QSignalSpy cropped{view, &GyanisScribe::Gui::AnnotationView::canvasCropped};
+
+    QMouseEvent press{QEvent::MouseButtonPress, QPointF{0, 50}, view->mapToGlobal(QPoint{0, 50}), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    QMouseEvent move{QEvent::MouseMove, QPointF{50, 50}, view->mapToGlobal(QPoint{50, 50}), Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &move);
+    EXPECT_EQ(view->canvasDisplayRectForTesting().topLeft(), QPoint(-50, 0)) << "左边裁剪时画面没有保持不动";
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{50, 50}, view->mapToGlobal(QPoint{50, 50}), Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    QApplication::processEvents();
+
+    ASSERT_EQ(cropped.count(), 1);
+    EXPECT_EQ(cropped.last().at(0).toRect(), QRect(50, 0, 150, 100));
+    EXPECT_EQ(engine().canvas().logicalSize, QSize(150, 100));
+    EXPECT_EQ(window->geometry(), QRect(150, 100, 150, 100));
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 0));
+}
+
+/**
+ * @brief 钉住四条边各自只收自己那一边：对边与另一轴原样不动
+ */
+TEST_F(AnnotationWindowFixture, LocalCropFromEachEdgeOnlyContracts)
+{
+    struct EdgeCase
+    {
+        QPoint pressPoint;
+        QPoint movePoint;
+        QRect  expectedWindow;
+        QRect  expectedLocal;
+    };
+    const std::array<EdgeCase, 4> cases{{
+            {QPoint{0, 50}, QPoint{20, 50}, QRect(120, 100, 180, 100), QRect(20, 0, 180, 100)},
+            {QPoint{100, 0}, QPoint{100, 20}, QRect(100, 120, 200, 80), QRect(0, 20, 200, 80)},
+            {QPoint{199, 50}, QPoint{179, 50}, QRect(100, 100, 180, 100), QRect(0, 0, 180, 100)},
+            {QPoint{100, 99}, QPoint{100, 79}, QRect(100, 100, 200, 80), QRect(0, 0, 200, 80)},
+    }};
+
+    for (const auto &edge: cases)
+    {
+        auto window            = makeWindow();
+        auto captured          = makeCanvas(QSize(200, 100));
+        captured.logicalRegion = QRect(100, 100, 200, 100);
+        window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+        QApplication::processEvents();
+        ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+        auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+        ASSERT_NE(view, nullptr);
+        QSignalSpy cropped{window.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped};
+
+        dragOnView(*view, edge.pressPoint, edge.movePoint);
+        QApplication::processEvents();
+
+        EXPECT_EQ(window->geometry(), edge.expectedWindow);
+        EXPECT_EQ(engine().canvas().logicalSize, edge.expectedLocal.size());
+        ASSERT_EQ(cropped.count(), 1);
+        EXPECT_EQ(cropped.last().at(0).toRect(), edge.expectedLocal);
+        EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 0));
+    }
+}
+
+/**
+ * @brief 钉住本地裁剪的宽高下限：拖过头停在 8×8 而不是收成一条线
+ * @details 宽度或高度只剩一两像素时画布既看不清也点不着抓点；两条轴都要能停在 8。
+ */
+TEST_F(AnnotationWindowFixture, LocalCropStopsAtEightPixels)
+{
+    auto window            = makeWindow();
+    auto captured          = makeCanvas(QSize(200, 100));
+    captured.logicalRegion = QRect(100, 100, 200, 100);
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+    QApplication::processEvents();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    QSignalSpy cropped{window.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped};
+
+    dragOnView(*view, QPoint{199, 50}, QPoint{-301, 50});
+    QApplication::processEvents();
+    ASSERT_EQ(cropped.count(), 1);
+    EXPECT_EQ(cropped.last().at(0).toRect(), QRect(0, 0, 8, 100)) << "宽度收过头没有停在 8";
+    EXPECT_EQ(engine().canvas().logicalSize, QSize(8, 100));
+    EXPECT_EQ(window->geometry(), QRect(100, 100, 8, 100));
+
+    // 画布已经只有 8 宽：再往上边收，高度同样停在 8
+    dragOnView(*view, QPoint{4, 99}, QPoint{4, -301});
+    QApplication::processEvents();
+    ASSERT_EQ(cropped.count(), 2);
+    EXPECT_EQ(cropped.last().at(0).toRect(), QRect(0, 0, 8, 8)) << "高度收过头没有停在 8";
+    EXPECT_EQ(engine().canvas().logicalSize, QSize(8, 8));
+    EXPECT_EQ(window->geometry(), QRect(100, 100, 8, 8));
+}
+
+/**
+ * @brief 钉住松手冲刷最后一帧：两个节拍之间抬笔时，裁的是光标停下那一块
+ * @details 第一次移动立即生效并起表，第二次移动落在节拍之间只记待落；松手不冲刷的话
+ *          窗口已经挪到第二帧，画布却按第一帧裁，成品会被多裁一截。
+ */
+TEST_F(AnnotationWindowFixture, LocalCropReleaseFlushesTheLastFrame)
+{
+    auto window            = makeWindow();
+    auto captured          = makeCanvas(QSize(200, 100));
+    captured.logicalRegion = QRect(100, 100, 200, 100);
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+    QApplication::processEvents();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    QSignalSpy cropped{window.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped};
+
+    const QPointF pressGlobal = view->mapToGlobal(QPoint{0, 50});
+    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{0, 50}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    QMouseEvent firstMove{QEvent::MouseMove, QPointF{50, 50}, pressGlobal + QPointF{50, 0}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &firstMove);
+    // 这一帧落在 16ms 节拍之间：没有事件循环时间，只有松手的冲刷能把它落下
+    QMouseEvent secondMove{QEvent::MouseMove, QPointF{100, 50}, pressGlobal + QPointF{100, 0}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &secondMove);
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{100, 50}, pressGlobal + QPointF{100, 0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    QApplication::processEvents();
+
+    ASSERT_EQ(cropped.count(), 1);
+    EXPECT_EQ(cropped.last().at(0).toRect(), QRect(100, 0, 100, 100)) << "松手没有冲刷最后一帧，裁的是上一帧";
+    EXPECT_EQ(engine().canvas().logicalSize, QSize(100, 100));
+    EXPECT_EQ(window->geometry(), QRect(200, 100, 100, 100));
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 0));
+}
+
+/**
+ * @brief 钉住向外拖不动：本地裁剪只允许向内收缩，不出现白边或扩大的窗口
+ */
+TEST_F(AnnotationWindowFixture, LocalCropOutwardDoesNothing)
+{
+    auto window            = makeWindow();
+    auto captured          = makeCanvas(QSize(200, 100));
+    captured.logicalRegion = QRect(100, 100, 200, 100);
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+    QApplication::processEvents();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    QSignalSpy  cropped{window.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped};
+    const QRect before = window->geometry();
+
+    dragOnView(*view, QPoint{0, 50}, QPoint{-30, 50});
+    QApplication::processEvents();
+
+    EXPECT_EQ(window->geometry(), before) << "向左拖到画布外把窗口扩大了";
+    EXPECT_EQ(engine().canvas().logicalSize, QSize(200, 100)) << "向外拖不该改画布";
+    EXPECT_EQ(cropped.count(), 0) << "矩形没变也报了裁剪";
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 0));
+}
+
+/**
+ * @brief 钉住本地裁剪把已有标注按同一位移搬走，并清掉撤销栈
+ * @details 撤销命令记的是旧坐标，留着重做会把图形插回裁切前的位置；裁剪本身不可撤销。
+ */
+TEST_F(AnnotationWindowFixture, LocalCropShiftsAnnotationsAndClearsUndo)
+{
+    auto window            = makeWindow();
+    auto captured          = makeCanvas(QSize(200, 100));
+    captured.logicalRegion = QRect(100, 100, 200, 100);
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+    QApplication::processEvents();
+    ASSERT_TRUE(drawAndSelect({20, 20}, {80, 60}).has_value());
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    QSignalSpy cropped{window.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped};
+
+    dragOnView(*view, QPoint{0, 50}, QPoint{10, 50});
+    QApplication::processEvents();
+
+    ASSERT_EQ(cropped.count(), 1);
+    ASSERT_EQ(engine().canvas().logicalSize, QSize(190, 100));
+    const auto baked = engine().exportImage();
+    const auto inked = [](const QColor &pixel) { return pixel.red() > 180 && pixel.green() < 100 && pixel.blue() < 100; };
+    QRect      inkBounds;
+    for (int y = 0; y < baked.height(); ++y)
+    {
+        for (int x = 0; x < baked.width(); ++x)
+        {
+            if (inked(baked.pixelColor(x, y)))
+            {
+                const QRect pixelRect{QPoint{x, y}, QSize{1, 1}};
+                inkBounds = inkBounds.isNull() ? pixelRect : inkBounds.united(pixelRect);
+            }
+        }
+    }
+    ASSERT_FALSE(inkBounds.isEmpty()) << "裁剪之后画布上找不到标注";
+    // 矩形原在逻辑 (20,20)-(80,60)；裁掉左边 10 像素后应整体左移 20 物理像素，按 dpr 2 折成物理边界。
+    // 边界含 2 逻辑像素的描边，判据给两像素余量
+    EXPECT_NEAR(inkBounds.left(), 16, 2) << "墨迹边界 " << inkBounds.left() << ".." << inkBounds.right();
+    EXPECT_NEAR(inkBounds.right(), 145, 2) << "墨迹边界 " << inkBounds.left() << ".." << inkBounds.right();
+    EXPECT_NEAR(inkBounds.top(), 36, 2) << "墨迹边界 " << inkBounds.top() << ".." << inkBounds.bottom();
+    EXPECT_NEAR(inkBounds.bottom(), 125, 2) << "墨迹边界 " << inkBounds.top() << ".." << inkBounds.bottom();
+    EXPECT_FALSE(engine().undo().has_value()) << "本地裁剪之后撤销栈没有被清空";
+}
+
+/**
+ * @brief 钉住没有捕获区域的画布也能本地裁剪：视图照报，宿主不凭空造区域
+ * @details 空白画布与没有区域的窗口截图走这一条：裁剪只改画布，F5 仍按无区域处理。
+ */
+TEST_F(AnnotationWindowFixture, LocalCropWithEmptyCaptureRegionStaysUnbookkept)
+{
+    auto window   = makeWindow();
+    auto captured = makeCanvas(QSize(200, 100));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect{});
+    QApplication::processEvents();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    QSignalSpy cropped{window.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped};
+
+    dragOnView(*view, QPoint{0, 50}, QPoint{20, 50});
+    QApplication::processEvents();
+
+    ASSERT_EQ(cropped.count(), 1) << "没有捕获区域时视图仍要报本地裁剪";
+    const auto localRect = cropped.last().at(0).toRect();
+    EXPECT_EQ(localRect, QRect(20, 0, 180, 100));
+    EXPECT_TRUE(GyanisScribe::Core::regionAfterCanvasCrop(QRect{}, localRect).isNull()) << "空捕获区域被裁剪凭空造出了一块区域";
+}
+
+/**
+ * @brief 钉住小数倍比下的本地裁剪：裁出来的物理像素与逻辑尺寸互指同一块
+ */
+TEST_F(AnnotationWindowFixture, LocalCropAtFractionalDeviceRatiosKeepsPhysicalPixelsAligned)
+{
+    for (const qreal ratio: {1.25, 1.5, 2.0})
+    {
+        auto window            = makeWindow();
+        auto captured          = makeCanvas(QSize(200, 100), ratio);
+        captured.logicalRegion = QRect(100, 100, 200, 100);
+        window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+        QApplication::processEvents();
+        ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+        auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+        ASSERT_NE(view, nullptr);
+
+        dragOnView(*view, QPoint{0, 50}, QPoint{30, 50});
+        QApplication::processEvents();
+
+        const auto &canvas = engine().canvas();
+        ASSERT_EQ(canvas.logicalSize, QSize(170, 100)) << "倍比 " << ratio;
+        EXPECT_DOUBLE_EQ(canvas.devicePixelRatio, ratio);
+        const auto physical = GyanisScribe::Core::toPhysicalRect(QRect{QPoint{0, 0}, canvas.logicalSize}, ratio);
+        ASSERT_TRUE(physical.has_value()) << "倍比 " << ratio;
+        EXPECT_EQ(physical->size(), canvas.image.size()) << "倍比 " << ratio << " 下逻辑尺寸与物理像素没有互指同一块";
+        EXPECT_EQ(window->geometry(), QRect(130, 100, 170, 100));
+    }
+}
+
+/**
+ * @brief 钉住长图与超屏画布只平移、不裁剪：边界抓点不显形也不起步
+ */
+TEST_F(AnnotationWindowFixture, LongCanvasDoesNotShowOrStartCropGrips)
+{
+    auto window            = makeWindow();
+    auto captured          = makeCanvas(QSize(200, 2000));
+    captured.logicalRegion = QRect(100, 100, 200, 2000);
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 2000));
+    QApplication::processEvents();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_GT(view->canvasDisplayRectForTesting().height(), view->height()) << "长图没有溢出，用例前提不成立";
+
+    QSignalSpy  cropped{window.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped};
+    const QRect before = window->geometry();
+
+    dragOnView(*view, QPoint{0, 500}, QPoint{0, 400});
+    QApplication::processEvents();
+
+    EXPECT_EQ(window->geometry(), before) << "长图边缘被当成了裁剪抓点";
+    EXPECT_EQ(engine().canvas().logicalSize, QSize(200, 2000)) << "长图被裁了";
+    EXPECT_EQ(cropped.count(), 0);
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 100)) << "拖边缘没有平移长图";
+    EXPECT_TRUE(view->cropMagnifierRectForTesting().isEmpty()) << "长图不该出现裁剪放大镜";
+}
+
+/**
+ * @brief 钉住裁剪放大镜从当前画布取样，不再看整屏冻帧
+ * @details 冻帧铺洋红、画布灰：放大镜中心是灰才说明取样源已经换成引擎画布。
+ */
+TEST_F(AnnotationWindowFixture, CropMagnifierSamplesTheCurrentCanvas)
+{
+    auto window                  = makeWindow();
+    auto captured                = makeCanvas(QSize(400, 400));
+    captured.logicalRegion       = QRect(100, 100, 400, 400);
+    captured.frozenLogicalSize   = QSize(800, 600);
+    captured.frozenLogicalRegion = QRect(QPoint{0, 0}, QSize(800, 600));
+    captured.frozenImage         = QImage{QSize{800, 600}, QImage::Format_ARGB32};
+    captured.frozenImage.fill(QColor{255, 0, 255});
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 400, 400));
+    QApplication::processEvents();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    const QPoint  pressLocal{399, 150};
+    const QPoint  moveLocal{379, 150};
+    const QPointF pressGlobal{view->mapToGlobal(pressLocal)};
+    const QPointF moveGlobal{view->mapToGlobal(moveLocal)};
+    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{pressLocal}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    QMouseEvent move{QEvent::MouseMove, QPointF{moveLocal}, moveGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &move);
+    QApplication::processEvents();
+
+    const auto magnifier = view->cropMagnifierRectForTesting();
+    ASSERT_FALSE(magnifier.isEmpty()) << "拖右边框时没有出现放大镜";
+    EXPECT_TRUE(view->rect().contains(magnifier)) << "放大镜画到了控件外";
+    EXPECT_FALSE(view->cropMagnifierReadoutRectForTesting().isEmpty()) << "放大镜下沿没有读数条";
+
+    const auto shot = view->grab().toImage();
+    EXPECT_EQ(shot.pixelColor(magnifier.center()), QColor(180, 180, 180)) << "放大镜没有从当前画布取样";
+
+    QSignalSpy  cropped{window.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped};
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{moveLocal}, moveGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    QApplication::processEvents();
+
+    EXPECT_TRUE(view->cropMagnifierRectForTesting().isEmpty()) << "松手后放大镜还留在画面上";
+    ASSERT_EQ(cropped.count(), 1);
+    EXPECT_EQ(cropped.last().at(0).toRect(), QRect(0, 0, 380, 400));
+}
+
+/**
+ * @brief 钉住贴着画布边缘的图形身体先被选中，抓点排在图形命中之后
+ * @details 按下点在左边界 8 像素带内、又落在图形身上：这里要拖的是图形，
+ *          先问抓点会把这一趟变成缩小画布，图形一动不动。
+ */
+TEST_F(AnnotationWindowFixture, ShapeBodyNearTheEdgeIsSelectedBeforeCropGrip)
+{
+    auto window            = makeWindow();
+    auto captured          = makeCanvas(QSize(200, 100));
+    captured.logicalRegion = QRect(100, 100, 200, 100);
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+    QApplication::processEvents();
+    ASSERT_TRUE(drawAndSelect({2, 20}, {100, 80}).has_value());
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    const auto boundsBefore = engine().selectionBounds();
+    ASSERT_TRUE(boundsBefore.has_value());
+    const QRect windowBefore = window->geometry();
+    QSignalSpy  cropped{window.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped};
+
+    dragOnView(*view, QPoint{5, 60}, QPoint{15, 65});
+    QApplication::processEvents();
+
+    EXPECT_EQ(window->geometry(), windowBefore) << "贴着画布边缘的图形被当成了裁剪抓点";
+    EXPECT_EQ(engine().canvas().logicalSize, QSize(200, 100)) << "按下图形却裁了画布";
+    EXPECT_EQ(cropped.count(), 0);
+    const auto boundsAfter = engine().selectionBounds();
+    ASSERT_TRUE(boundsAfter.has_value());
+    EXPECT_EQ(boundsAfter->topLeft(), boundsBefore->topLeft() + QPoint(10, 5)) << "按在图形身上没有把它拖走";
+}
+
+/**
+ * @brief 钉住图内单击仍只是清选中：新的整体挪动不能把一次点击变成一次搬窗或裁剪
  */
 TEST_F(AnnotationWindowFixture, ClickInsideBlankWithoutMovingStillClearsSelection)
 {
@@ -2239,7 +2594,7 @@ TEST_F(AnnotationWindowFixture, ClickInsideBlankWithoutMovingStillClearsSelectio
     auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
     int crops = 0;
-    QObject::connect(window.get(), &GyanisScribe::Gui::AnnotationWindow::cropRequested, [&crops](const QString &, const QRect &) { ++crops; });
+    QObject::connect(window.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped, [&crops](const QRect &) { ++crops; });
 
     const auto    before = window->geometry();
     const QPointF global = view->mapToGlobal(QPoint{150, 25});
@@ -2250,7 +2605,7 @@ TEST_F(AnnotationWindowFixture, ClickInsideBlankWithoutMovingStillClearsSelectio
 
     EXPECT_EQ(window->geometry(), before) << "单击把窗口挪走了";
     EXPECT_TRUE(engine().selections().empty()) << "单击空白没有清掉图形的选中";
-    EXPECT_EQ(crops, 0) << "单击空白不该发起重抓";
+    EXPECT_EQ(crops, 0) << "单击空白不该裁剪画布";
 }
 
 /**
@@ -2423,284 +2778,6 @@ TEST_F(AnnotationWindowFixture, FullScreenWindowCanMovePartiallyOffScreen)
 
     EXPECT_EQ(window->geometry(), original.translated(50, 20)) << "整屏窗口被夹住，挪不动";
     EXPECT_GT(window->geometry().right(), 1920) << "窗口没能越出屏幕一部分";
-}
-
-/**
- * @brief 钉住重裁拖边时放大镜从整屏冻帧取样、松手即收
- * @details 抓点压在窗口边上，放大镜取样的是整屏冻帧而不是拉伸后的画布：
- *          这里把冻帧铺成洋红，放大镜中心就该是洋红；松手之后它不许留在画面上。
- */
-TEST_F(AnnotationWindowFixture, CropResizeShowsMagnifierSampledFromTheFrozenFrame)
-{
-    auto window                  = makeWindow();
-    auto captured                = makeCanvas(QSize(400, 400));
-    captured.screenName          = QStringLiteral("FakeScreen-9");
-    captured.logicalRegion       = QRect(100, 100, 400, 400);
-    captured.frozenLogicalSize   = QSize(800, 600);
-    captured.frozenLogicalRegion = QRect(QPoint{0, 0}, QSize(800, 600));
-    captured.frozenImage         = QImage{QSize{800, 600}, QImage::Format_ARGB32};
-    captured.frozenImage.fill(QColor{255, 0, 255});
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 400, 400));
-    QApplication::processEvents();
-    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
-
-    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
-    ASSERT_NE(view, nullptr);
-
-    const auto    pressLocal  = QPoint{399, 150};
-    const auto    moveLocal   = QPoint{379, 150};
-    const QPointF pressGlobal = view->mapToGlobal(pressLocal);
-    const QPointF moveGlobal  = view->mapToGlobal(moveLocal);
-    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{pressLocal}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &press);
-    QMouseEvent move{QEvent::MouseMove, QPointF{moveLocal}, moveGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &move);
-    QApplication::processEvents();
-
-    const auto magnifier = view->cropMagnifierRectForTesting();
-    ASSERT_FALSE(magnifier.isEmpty()) << "拖右边框时没有出现放大镜";
-    EXPECT_TRUE(view->rect().contains(magnifier)) << "放大镜画到了控件外";
-    EXPECT_FALSE(view->cropMagnifierReadoutRectForTesting().isEmpty()) << "放大镜下沿没有读数条";
-
-    const auto   shot         = view->grab().toImage();
-    const QColor frozenSample = QColor(255, 0, 255);
-    EXPECT_EQ(shot.pixelColor(magnifier.center()), frozenSample) << "放大镜没有从整屏冻帧取样";
-
-    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{moveLocal}, moveGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &release);
-
-    EXPECT_TRUE(view->cropMagnifierRectForTesting().isEmpty()) << "松手后放大镜还留在画面上";
-}
-
-/**
- * @brief 钉住放大镜视野档：关掉像素插图时读数条仍在
- * @details 设置里那一档写明「仅隐藏像素放大图，坐标读数保留」，重裁这一处也照同一口径办。
- */
-TEST_F(AnnotationWindowFixture, CropResizeMagnifierHonoursTheOffSettingButKeepsReadout)
-{
-    ASSERT_TRUE(settings().setValue(GyanisScribe::Core::kCaptureMagnifierView, QStringLiteral("off")).has_value());
-
-    auto window                  = makeWindow();
-    auto captured                = makeCanvas(QSize(400, 400));
-    captured.screenName          = QStringLiteral("FakeScreen-9");
-    captured.logicalRegion       = QRect(100, 100, 400, 400);
-    captured.frozenLogicalSize   = QSize(800, 600);
-    captured.frozenLogicalRegion = QRect(QPoint{0, 0}, QSize(800, 600));
-    captured.frozenImage         = QImage{QSize{800, 600}, QImage::Format_ARGB32};
-    captured.frozenImage.fill(QColor{0, 255, 0});
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 400, 400));
-    QApplication::processEvents();
-    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
-
-    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
-    ASSERT_NE(view, nullptr);
-
-    const QPointF pressGlobal = view->mapToGlobal(QPoint{399, 150});
-    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{399, 150}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &press);
-
-    EXPECT_TRUE(view->cropMagnifierRectForTesting().isEmpty()) << "视野档是「不显示」时还画出了像素插图";
-    EXPECT_FALSE(view->cropMagnifierReadoutRectForTesting().isEmpty()) << "关掉插图把坐标读数也一起收走了";
-
-    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{399, 150}, pressGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &release);
-}
-
-/**
- * @brief 钉住拖边途中工具栏就跟到新范围旁边，而不是等松手后的重抓回来
- * @details 窗口几何在拖动每一帧都改了，工具栏却只在 recropAnnotation 里重摆，
- *          于是全程停旧位置，松手后才跳过去。这条按「还没发 cropRequested」那一刻核对。
- */
-TEST_F(AnnotationWindowFixture, ToolbarFollowsTheResizeBeforeTheRecaptureBegins)
-{
-    auto window            = makeWindow();
-    auto captured          = makeCanvas(QSize(200, 100));
-    captured.screenName    = QStringLiteral("FakeScreen-9");
-    captured.logicalRegion = QRect(100, 100, 200, 100);
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
-    QApplication::processEvents();
-    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
-
-    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
-    ASSERT_NE(view, nullptr);
-    int crops = 0;
-    QObject::connect(window.get(), &GyanisScribe::Gui::AnnotationWindow::cropRequested, [&crops](const QString &, const QRect &) { ++crops; });
-
-    const auto before = window->toolbar().geometry();
-
-    const QPointF pressGlobal = view->mapToGlobal(QPoint{100, 99});
-    const QPointF moveGlobal  = view->mapToGlobal(QPoint{100, 129});
-    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{100, 99}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &press);
-    QMouseEvent move{QEvent::MouseMove, QPointF{100, 129}, moveGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &move);
-    QApplication::processEvents();
-
-    const auto expected = GyanisScribe::Gui::placeToolbar(QRect(0, 0, 1920, 1080), window->toolbar().sizeHint(), QRect(100, 100, 200, 130));
-    ASSERT_TRUE(expected.has_value());
-    EXPECT_EQ(window->toolbar().geometry(), expected->frame) << "拖边途中工具栏没有跟到新选区旁边";
-    EXPECT_NE(window->toolbar().geometry(), before) << "工具栏停在旧位置：没有实时联动";
-    EXPECT_EQ(crops, 0) << "还没松手就发起了重抓";
-
-    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{100, 129}, moveGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &release);
-}
-
-/**
- * @brief 钉住拖边的高频移动按一拍一帧落地，松手冲刷最后一帧
- * @details 高回报率鼠标一秒能发上千个移动事件；逐个 setGeometry 加重绘会把主线程占满。
- *          这里连发 20 个移动：第一个立即生效，其余只留最后一帧，下一拍落到终点，松手交出的也是终点。
- */
-TEST_F(AnnotationWindowFixture, CropResizeCoalescesBurstMovesAndFlushesOnRelease)
-{
-    auto window            = makeWindow();
-    auto captured          = makeCanvas(QSize(200, 100));
-    captured.screenName    = QStringLiteral("FakeScreen-9");
-    captured.logicalRegion = QRect(100, 100, 200, 100);
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
-    QApplication::processEvents();
-    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
-
-    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
-    ASSERT_NE(view, nullptr);
-
-    QSignalSpy moved{view, &GyanisScribe::Gui::AnnotationView::captureResizeMoved};
-    QSignalSpy cropped{window.get(), &GyanisScribe::Gui::AnnotationWindow::cropRequested};
-
-    const QPointF pressGlobal = view->mapToGlobal(QPoint{100, 99});
-    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{100, 99}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &press);
-
-    // 20 个移动事件一口气投完：全局点按初始窗口位置算，位移逐格加到 20 像素
-    for (int step = 1; step <= 20; ++step)
-    {
-        const QPointF global = view->mapToGlobal(QPoint{100, 99}) + QPointF{0.0, static_cast<qreal>(step)};
-        QMouseEvent   move{QEvent::MouseMove, QPointF{100.0, static_cast<qreal>(99 + step)}, global, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
-        QApplication::sendEvent(view, &move);
-    }
-
-    EXPECT_EQ(moved.count(), 1) << "第一个移动之后没有再发生同步落地才叫节流";
-    EXPECT_EQ(window->geometry(), QRect(100, 100, 200, 101)) << "第一个移动没有立即生效，窗口要等到下一拍才动";
-
-    ASSERT_TRUE(moved.wait(100)) << "节拍没有把最后一帧落下来";
-    EXPECT_EQ(window->geometry(), QRect(100, 100, 200, 120)) << "下一拍没有落到最后一帧的目标几何";
-    ASSERT_GE(moved.count(), 2);
-    EXPECT_EQ(moved.last().at(0).toRect(), QRect(100, 100, 200, 120)) << "节拍落下的不是最后那一帧";
-
-    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{100, 119}, pressGlobal + QPointF{0.0, 20.0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &release);
-
-    ASSERT_EQ(cropped.count(), 1);
-    EXPECT_EQ(cropped.last().at(1).toRect(), QRect(100, 100, 200, 120)) << "松手交出的不是光标停下的那一块";
-}
-
-/**
- * @brief 画过标注之后不再允许重裁：重抓会换掉整张画布，标注会一起没
- */
-TEST_F(AnnotationWindowFixture, SelectToolKeepsAnnotationsWhenResizing)
-{
-    auto window            = makeWindow();
-    auto captured          = makeCanvas(QSize(200, 100));
-    captured.screenName    = QStringLiteral("FakeScreen-9");
-    captured.logicalRegion = QRect(100, 100, 200, 100);
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
-    QApplication::processEvents();
-
-    ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
-    engine().beginStroke(QPoint{20, 20});
-    engine().moveStroke(QPoint{80, 60});
-    ASSERT_TRUE(engine().endStroke().has_value());
-    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
-
-    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
-    ASSERT_NE(view, nullptr);
-    int   crops = 0;
-    QRect cropRegion;
-    QObject::connect(window.get(), &GyanisScribe::Gui::AnnotationWindow::cropRequested,
-                     [&crops, &cropRegion](const QString &, const QRect &selection)
-                     {
-                         ++crops;
-                         cropRegion = selection;
-                     });
-
-    QMouseEvent press{QEvent::MouseButtonPress, QPointF{0, 50}, QPointF{view->mapToGlobal(QPoint{0, 50})}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &press);
-    QMouseEvent move{QEvent::MouseMove, QPointF{-10, 50}, QPointF{view->mapToGlobal(QPoint{-10, 50})}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &move);
-    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{-10, 50}, QPointF{view->mapToGlobal(QPoint{-10, 50})}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &release);
-    ASSERT_EQ(crops, 1);
-    EXPECT_EQ(cropRegion, QRect(90, 100, 210, 100));
-
-    auto fresh          = makeCanvas(QSize(210, 100));
-    fresh.screenName    = captured.screenName;
-    fresh.logicalRegion = QRect(90, 100, 210, 100);
-    window->recropAnnotation(fresh, QRect(0, 0, 1920, 1080), QRect(90, 100, 210, 100));
-
-    // 矩形原在逻辑 (20,20)-(80,60)；新画布原点左移 10，图形跟到 (30,20)-(90,60)
-    const auto baked = engine().exportImage();
-    EXPECT_EQ(baked.pixelColor(120, 40), GyanisScribe::Core::kAnnotationPaletteColors[0]) << "重裁之后标注没有跟着平移";
-    EXPECT_EQ(baked.pixelColor(40, 40), QColor(180, 180, 180)) << "旧位置还留着一条，图形被复制了一份";
-    EXPECT_EQ(window->geometry(), QRect(90, 100, 210, 100)) << "窗口没有按新范围摆好";
-}
-
-/**
- * @brief 钉住重裁途中新露出的区域来自整屏冻帧，不是拉伸的旧画布、也不留白边
- * @details 视图在拖边框时用冻帧裁出的预览填满整窗；没收到的冻帧才退回旧画布。
- */
-TEST_F(AnnotationWindowFixture, CropPreviewComesFromTheFrozenFrame)
-{
-    auto *screen = QGuiApplication::primaryScreen();
-    ASSERT_NE(screen, nullptr);
-
-    auto full = makeCanvas(QSize(400, 300));
-    full.image.fill(QColor(0, 255, 0));
-    full.frozenImage         = full.image;
-    full.frozenLogicalSize   = full.logicalSize;
-    full.frozenLogicalRegion = QRect(0, 0, 400, 300);
-    full.screenName          = screen->name();
-
-    auto initial = makeCanvas(QSize(200, 100));
-    initial.image.fill(QColor(0, 0, 255));
-    initial.logicalRegion       = QRect(100, 100, 200, 100);
-    initial.screenName          = screen->name();
-    initial.frozenImage         = full.frozenImage;
-    initial.frozenLogicalSize   = full.frozenLogicalSize;
-    initial.frozenLogicalRegion = full.frozenLogicalRegion;
-
-    auto window = makeWindow();
-    window->startAnnotation(initial, screen->geometry(), screen->availableGeometry(), QRect(100, 100, 200, 100));
-    QApplication::processEvents();
-    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
-
-    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
-    ASSERT_NE(view, nullptr);
-
-    QMouseEvent press{QEvent::MouseButtonPress, QPointF{0, 50}, QPointF{view->mapToGlobal(QPoint{0, 50})}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &press);
-    QMouseEvent move{QEvent::MouseMove, QPointF{-10, 50}, QPointF{view->mapToGlobal(QPoint{-10, 50})}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &move);
-    QApplication::processEvents();
-
-    const auto during = view->grab().toImage();
-    EXPECT_EQ(during.pixelColor(5, 50), QColor(0, 255, 0)) << "新露出的左边不是冻帧内容";
-    EXPECT_NE(during.pixelColor(5, 50), QColor(255, 255, 255)) << "重裁途中出现白边";
-
-    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{-10, 50}, QPointF{view->mapToGlobal(QPoint{-10, 50})}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &release);
-
-    auto fresh = makeCanvas(QSize(210, 100));
-    fresh.image.fill(QColor(0, 255, 0));
-    fresh.logicalRegion       = QRect(90, 100, 210, 100);
-    fresh.screenName          = screen->name();
-    fresh.frozenImage         = full.frozenImage;
-    fresh.frozenLogicalSize   = full.frozenLogicalSize;
-    fresh.frozenLogicalRegion = full.frozenLogicalRegion;
-    window->recropAnnotation(fresh, screen->availableGeometry(), QRect(90, 100, 210, 100));
-    QApplication::processEvents();
-
-    const auto after = view->grab().toImage();
-    EXPECT_EQ(after.pixelColor(5, 50), QColor(0, 255, 0)) << "重裁之后左边留了一条不是截图的底色";
 }
 
 /**
@@ -3044,162 +3121,6 @@ TEST_F(AnnotationWindowFixture, EdgeHandleBeatsWindowGrip)
     EXPECT_DOUBLE_EQ((*frameAfter)[4].y(), (*frameBefore)[4].y()) << "拉上沿把下沿也带走了：拖的不是上边手柄";
     EXPECT_DOUBLE_EQ((*frameAfter)[0].x(), (*frameBefore)[0].x()) << "拉上沿改了左边：拖的不是上边手柄";
     EXPECT_EQ(window->geometry(), windowBefore) << "按下图形手柄却挪走了窗口";
-}
-
-/**
- * @brief 钉住重裁预览按裁切片的原点与逻辑尺寸映射图形
- * @details 冻帧只盖住新窗口的一部分：预览图被裁掉右侧一截后拉伸到整个窗口宽度，
- *          图形必须按同一份「被裁原点 + 预览逻辑尺寸」缩放，而不是按老坐标平移。
- *          冻帧 400×300 物理像素、缩放因子 2，即 200×150 逻辑像素；
- *          初始画布 200×100，向左扩 10 后窗口 210×100，预览取到的是 200×100 的逻辑片。
- *          矩形右边逻辑 80，映射后应落在 (80 + 10) × 210 / 200 一带；老写法停在 90。
- */
-TEST_F(AnnotationWindowFixture, CropPreviewMapsShapesByClippedOriginAndScale)
-{
-    // 这条只测预览映射：放大镜像素插图会盖住要扫的那一行，按「不显示」档收掉它（读数条仍在，但不压 y=40）
-    ASSERT_TRUE(settings().setValue(GyanisScribe::Core::kCaptureMagnifierView, QStringLiteral("off")).has_value());
-
-    auto *screen = QGuiApplication::primaryScreen();
-    ASSERT_NE(screen, nullptr);
-
-    QImage frozen{QSize{400, 300}, QImage::Format_ARGB32};
-    frozen.fill(QColor(0, 255, 0));
-
-    auto initial = makeCanvas(QSize(200, 100));
-    initial.image.fill(QColor(0, 0, 255));
-    initial.logicalRegion       = QRect(100, 100, 200, 100);
-    initial.screenName          = screen->name();
-    initial.frozenImage         = frozen;
-    initial.frozenLogicalSize   = QSize(200, 150);
-    initial.frozenLogicalRegion = QRect(90, 100, 200, 150);
-
-    auto window = makeWindow();
-    window->startAnnotation(initial, screen->geometry(), screen->availableGeometry(), QRect{screen->geometry().topLeft() + QPoint(100, 100), QSize{200, 100}});
-    QApplication::processEvents();
-
-    ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
-    ASSERT_TRUE(engine().setPenParameters(PenParameters{.color = QColor(255, 0, 0), .lineWidth = 2, .fontSize = 16, .fillStyle = 0}).has_value());
-    engine().beginStroke(QPoint(20, 20));
-    engine().moveStroke(QPoint(80, 60));
-    ASSERT_TRUE(engine().endStroke().has_value()) << "参照矩形没画上";
-    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
-
-    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
-    ASSERT_NE(view, nullptr);
-    ASSERT_EQ(view->size(), QSize(200, 100)) << "开窗时视图不是 200×100，拖动前的坐标对不上";
-
-    const QPoint  pressLocal{0, 50};
-    const QPoint  moveLocal{-10, 50};
-    const QPointF pressGlobal{view->mapToGlobal(pressLocal)};
-    const QPointF moveGlobal{view->mapToGlobal(moveLocal)};
-    for (const auto &[type, local, global]: {std::tuple{QEvent::MouseButtonPress, pressLocal, pressGlobal}, std::tuple{QEvent::MouseMove, moveLocal, moveGlobal}})
-    {
-        QMouseEvent event{type, QPointF{local}, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
-        QApplication::sendEvent(view, &event);
-    }
-    QApplication::processEvents();
-    ASSERT_EQ(view->size(), QSize(210, 100)) << "拖左边框没有把视图扩到 210 宽，后面的映射判据不成立";
-
-    const QImage shot = view->grab().toImage();
-    // grab 出的是物理像素：探点都按抓屏倍比折回控件逻辑坐标，100% 与 150% 缩放共用同一套判据
-    const auto primaryColor = [](const QColor &pixel) { return pixel.red() > 180 && pixel.green() < 100 && pixel.blue() < 100; };
-    const auto shotScaleOf  = [](const QImage &frame) { return frame.devicePixelRatio() > 0.0 ? frame.devicePixelRatio() : 1.0; };
-    const auto rightMostInkOn = [&primaryColor, &shotScaleOf](const QImage &frame, const qreal logicalY)
-    {
-        const qreal scale     = shotScaleOf(frame);
-        const int   row       = static_cast<int>(std::lround(logicalY * scale));
-        int         rightMost = -1;
-        for (int x = 0; x < frame.width(); ++x)
-        {
-            if (primaryColor(frame.pixelColor(x, row)))
-            {
-                rightMost = x;
-            }
-        }
-        return rightMost < 0 ? -1.0 : static_cast<qreal>(rightMost) / scale;
-    };
-    const auto inkAt = [&primaryColor, &shotScaleOf](const QImage &frame, const qreal logicalX, const qreal logicalY)
-    {
-        const qreal scale = shotScaleOf(frame);
-        return primaryColor(frame.pixelColor(static_cast<int>(std::lround(logicalX * scale)), static_cast<int>(std::lround(logicalY * scale))));
-    };
-
-    const qreal rightMostInk = rightMostInkOn(shot, 40.0);
-    ASSERT_GE(rightMostInk, 0.0) << "预览里找不到矩形的右边，后面两处判据都没有基准";
-    EXPECT_NEAR(rightMostInk, (80.0 + 10.0) * 210.0 / 200.0, 2.0) << "矩形右边没按预览的裁切原点与缩放映射";
-    EXPECT_FALSE(inkAt(shot, 90.0, 40.0)) << "图形的旧位置还留着主色：这一趟只做了平移，没有按预览比例缩放";
-
-    // 预览逻辑尺寸为空时只平移不缩放：跳过 scale 分支，不会拿空宽去做除法
-    view->setCropPreview(frozen, frozen.rect(), QPointF{5.0, 5.0}, QSizeF{});
-    QApplication::processEvents();
-    const QImage fallback              = view->grab().toImage();
-    const qreal  rightMostWithoutScale = rightMostInkOn(fallback, 40.0);
-    ASSERT_GE(rightMostWithoutScale, 0.0) << "空预览尺寸那一档找不到矩形的右边";
-    EXPECT_NEAR(rightMostWithoutScale, 80.0 + 5.0, 2.0) << "空预览尺寸时图形没有按原点平移（或按别的比例缩放了）";
-    EXPECT_FALSE(inkAt(fallback, 20.0, 40.0)) << "空预览尺寸时矩形还停在原位：平移没生效";
-}
-
-/**
- * @brief 钉住重裁预览里的图形抗锯齿、选框与抓点边缘保持纯色
- * @details 预览分支与普通分支各设一次渲染提示：斜放的矩形边要在预览里落出中间色，
- *          否则预览与成品的边缘不是同一档；选框与抓点是界面辅助线，边缘必须仍是纯色。
- *          用 render 按 1:1 出图，抓屏会按设备倍比放大，1px 辅助线的纯色判据会被缩放糊掉。
- */
-TEST_F(AnnotationWindowFixture, CropPreviewAntialiasesShapeEdges)
-{
-    // 矩形转 45°，四条边都成为斜线：抗锯齿与否在像素上分得开
-    ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
-    ASSERT_TRUE(engine().setPenParameters(PenParameters{.color = QColor(255, 0, 0), .lineWidth = 3, .fontSize = 16, .fillStyle = 0}).has_value());
-    engine().beginStroke(QPoint(60, 35));
-    engine().moveStroke(QPoint(140, 65));
-    const auto settled = engine().endStroke();
-    ASSERT_TRUE(settled.has_value()) << settled.error().message;
-    ASSERT_TRUE(engine().select(*settled).has_value());
-    ASSERT_TRUE(engine().beginSelectionDrag(GyanisScribe::Core::SelectionHandle::Rotate, QPoint(100, 0)).has_value()) << "没抓住旋转手柄，矩形转不到斜放";
-    ASSERT_TRUE(engine().updateSelectionDrag(QPoint(150, 0), GyanisScribe::Core::SelectionDragModifiers{}).has_value()) << "旋转拖不动，矩形仍是横平竖直";
-    engine().endSelectionDrag();
-    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
-
-    GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(200, 100);
-    QImage preview{200, 100, QImage::Format_ARGB32};
-    preview.fill(QColor(0, 180, 0));
-    view.setCropPreview(preview, preview.rect(), QPointF{0.0, 0.0}, QSizeF{200.0, 100.0});
-    QApplication::processEvents();
-
-    QImage shot{200, 100, QImage::Format_ARGB32};
-    shot.fill(Qt::transparent);
-    {
-        QPainter painter{&shot};
-        view.render(&painter);
-    }
-
-    const QColor background{0, 180, 0};
-    const QColor ink{255, 0, 0};
-    int          intermediatePixels = 0;
-    for (int y = 8; y < 92; ++y)
-    {
-        for (int x = 8; x < 192; ++x)
-        {
-            const QColor pixel = shot.pixelColor(x, y);
-            // 红绿相混的像素既不是底色也不是笔色：只有开了抗锯齿的斜边会落在这一档
-            if (pixel != background && pixel != ink && pixel.red() > 0 && pixel.green() > 0)
-            {
-                ++intermediatePixels;
-            }
-        }
-    }
-    EXPECT_GT(intermediatePixels, 0) << "预览里的斜边没有中间色：图形那一层没开抗锯齿";
-
-    // 反向对照：顶边选框线与右侧中点抓点的左边缘都不该被抗锯齿糊开
-    for (const int x: {20, 40, 70, 120, 150, 180})
-    {
-        EXPECT_EQ(shot.pixelColor(x, 1), GyanisScribe::Gui::kAccentColor) << "预览顶边的选框线在 x=" << x << " 不是纯色";
-    }
-    for (const int y: {47, 49, 51})
-    {
-        EXPECT_EQ(shot.pixelColor(195, y), GyanisScribe::Gui::kAccentColor) << "右侧中点抓点的左边缘在 y=" << y << " 不是纯色";
-    }
 }
 
 /**

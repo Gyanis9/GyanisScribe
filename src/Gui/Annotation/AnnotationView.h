@@ -13,12 +13,10 @@
 #include "Core/Capture/ScreenUtils.h"
 #include "Core/Pick/PickGeometry.h"
 
-#include <QImage>
 #include <QPoint>
 #include <QPointF>
 #include <QRect>
 #include <QSize>
-#include <QSizeF>
 #include <QTimer>
 #include <QWidget>
 
@@ -40,17 +38,8 @@ namespace GyanisScribe::Gui
     /// 抓住手柄的判定半径，控件像素：手柄很小，不给余量就抓不住
     inline constexpr int kHandleHitRadiusWidget = 8;
 
-    /**
-     * @brief 重裁拖边时放大镜的取样源
-     * @details 冻帧是框选那一刻的整屏画面：只从当前画布取样的话，拖边新露出的区域恰好不在画布里，
-     *          放大镜边上会缺一圈正是用户要看的像素。
-     */
-    struct CropMagnifierSource
-    {
-        QImage frame;                  ///< 整屏冻帧；空表示这一轮没有取样源
-        QRect  frameGeometry;          ///< 冻帧在桌面上的全局矩形
-        qreal  devicePixelRatio = 1.0; ///< 冻帧物理像素与逻辑像素之比
-    };
+    /// 本地裁剪的最小宽高，逻辑像素：再小就看不清画布，也点不中下一枚抓点
+    inline constexpr int kMinimumCropSide = 8;
 
     /**
      * @brief 控件坐标换算到画布逻辑坐标
@@ -78,7 +67,8 @@ namespace GyanisScribe::Gui
      *          每帧都直接画底图 + 图形，不走 exportImage：导出只烘已落定的图形，
      *          屏显要立刻看到在途那一条，两条路分开才不会让预览改变最终产物。
      * @note 按下的优先顺序：选中框的手柄 → 命中已有图形（`Ctrl` 反选、`Shift` 加选、裸按单选并拖）
-     *        → 空白处起笔。点空白会先清掉选中：选框不该留着指向「刚才那条」。
+     *        → 画布边界抓点 → 空白处起笔。画布抓点排在图形命中之后：贴着画布边缘的图形仍可先选中。
+     *        点空白会先清掉选中：选框不该留着指向「刚才那条」。
      *        因此「在已有图形内部再画一个」做不到——需求列的那几件工具里没有独立的选择工具，
      *        真要给就得先补一档工具种类。
      */
@@ -163,14 +153,11 @@ namespace GyanisScribe::Gui
 
     signals:
         /**
-         * @brief 「选择」档拖完窗口边框，交出新的一圈全局几何
-         * @param globalGeometry 新的窗口几何（全局逻辑坐标）
-         * @details 视图只改窗口几何做预览；重抓与换画布由宿主动手。
+         * @brief 本地裁剪提交完成：画布已经缩小，已有标注按同一位移搬过
+         * @param localCanvasRect 裁剪后画布在旧画布里的局部逻辑矩形
+         * @details 视图只报这一块；宿主按自己的捕获区域换算并记账，不重抓。
          */
-        void captureResized(const QRect &globalGeometry);
-
-        /// 拖边框途中每次几何变化都报一次：宿主据此把冻帧裁成实时预览
-        void captureResizeMoved(const QRect &globalGeometry);
+        void canvasCropped(const QRect &localCanvasRect);
 
         /**
          * @brief 「选择」档按在图内空白、且手指已经挪过手抖阈值：开始整体挪窗
@@ -194,36 +181,15 @@ namespace GyanisScribe::Gui
         void cancelWindowMove();
 
         /**
-         * @brief 拖边框途中用冻帧里的一块顶替旧画布
-         * @param frame 整屏冻帧；QImage 隐式共享，这里不会再复制一份像素
-         * @param sourceRect 这次要画的那一块，冻帧的物理像素坐标
-         * @param shapeOrigin 旧画布原点在预览里的位置，预览逻辑坐标
-         * @param previewLogicalSize 预览图对应的逻辑尺寸；空尺寸表示不缩放，图形按逻辑坐标直接落
-         * @details 传整帧与源矩形而不是先裁成一张新图：拖动每一帧都复制一块 4K 面积，
-         *          在回报率高的鼠标上会把主线程压住，预览就会落后于光标。
-         */
-        void setCropPreview(const QImage &frame, const QRect &sourceRect, const QPointF &shapeOrigin, const QSizeF &previewLogicalSize);
-
-        /// 收起重裁预览，回到引擎画布
-        void clearCropPreview();
-
-        /**
-         * @brief 交给重裁放大镜一份整屏冻帧
-         * @param source 冻帧、它在桌面上的全局矩形与缩放比；空冻帧表示这一轮没有像素取样源
-         * @details 冻帧随本轮换画布一起换（开窗、刷新、重裁）；只换几何不换源会让放大镜停在上一张画面上。
-         */
-        void setCropMagnifierSource(const CropMagnifierSource &source);
-
-        /**
          * @brief 装上这一轮的放大镜视野档
          * @param view 视野档；off 只收像素插图，读数条仍在
          */
         void setMagnifierView(Core::MagnifierView view);
 
-        /// 重裁拖边时放大镜像素插图的矩形（控件坐标）；不画时为空
+        /// 本地裁剪拖动时放大镜像素插图的矩形（控件坐标）；不画时为空
         [[nodiscard]] QRect cropMagnifierRectForTesting() const;
 
-        /// 重裁拖边时放大镜读数条的矩形（控件坐标）；不画时为空
+        /// 本地裁剪拖动时放大镜读数条的矩形（控件坐标）；不画时为空
         [[nodiscard]] QRect cropMagnifierReadoutRectForTesting() const;
 
         /**
@@ -306,23 +272,21 @@ namespace GyanisScribe::Gui
         QPoint     m_lastCanvasPoint;           ///< 上一次事件换算到的画布坐标
         QTextEdit *m_textEditor = nullptr;      ///< 行内输入框（多行），用完即销毁
 
-        QImage  m_cropPreviewFrame;       ///< 重裁途中的整屏冻帧，隐式共享
-        QRect   m_cropPreviewSource;      ///< 预览要画的冻帧源矩形，物理像素
-        QPointF m_cropPreviewShapeOrigin; ///< 旧画布原点在预览里的位置，预览逻辑坐标
-        QSizeF  m_cropPreviewLogicalSize; ///< 预览图对应的逻辑尺寸
-        bool    m_hasCropPreview = false; ///< 是否正在显示预览
-
         /**
-         * @brief 画屏幕边框与选择档抓点：正常出图与重裁预览共用同一笔
+         * @brief 画屏幕边框与选择档抓点
          * @param painter 画笔
          * @param canvasRect 画布在控件里的矩形；提示线只画它露在视口里的那几条边
+         * @details 抓点沿画布边界摆，且只在光标靠近边界时显形；本地裁剪拖动期间改摆到窗口边缘。
          */
         void paintCaptureFrame(QPainter &painter, const QRect &canvasRect);
+
+        /// 画布此刻是否整块落在视口里：只有这种时候才允许本地裁剪
+        [[nodiscard]] bool canvasFullyVisible() const;
 
         /**
          * @brief 记下这一帧该落到的平移偏移，按显示节拍应用
          * @param offset 这一帧的目标偏移，逻辑像素
-         * @details 与拖窗口共用同一个节拍：第一次立即生效，之后一根节拍内只取最后一帧。
+         * @details 与本地裁剪共用同一个节拍：第一次立即生效，之后一根节拍内只取最后一帧。
          */
         void requestPanOffset(const QPoint &offset);
 
@@ -338,49 +302,51 @@ namespace GyanisScribe::Gui
          */
         struct CropMagnifierGeometry
         {
-            QRect view;           ///< 像素插图，控件坐标；视野档为 off 或没有冻帧时为空
+            QRect view;           ///< 像素插图，控件坐标；视野档为 off 时为空
             QRect readout;        ///< 读数条，控件坐标
             QRect source;         ///< 取样范围，全局坐标
             int   sampleEdge = 0; ///< 取样边长，逻辑像素
             int   cellSize   = 1; ///< 一格在插图里的边长
         };
 
-        /// 算重裁放大镜的几何；没在拖抓点时三个矩形都为空
+        /// 算本地裁剪放大镜的几何；没在拖抓点时三个矩形都为空
         [[nodiscard]] CropMagnifierGeometry cropMagnifierGeometry() const;
 
         /// 读数条上的文字：当前范围尺寸与光标全局坐标
         [[nodiscard]] QString cropReadoutText() const;
 
-        /// 画重裁放大镜与读数条
+        /// 画本地裁剪放大镜与读数条
         void paintCropMagnifier(QPainter &painter);
 
         /**
-         * @brief 记下这一帧该落到的窗口几何，按显示节拍应用
-         * @param geometry 这一帧算出的目标几何
-         * @details 高回报率鼠标一秒能发上千个移动事件，每个事件都 setGeometry + 整窗重绘 +
-         *          重摆工具栏会把主线程占满。第一次立即生效，之后按 16ms 一拍只取最后一帧。
+         * @brief 记下这一帧该落到的本地裁剪几何，按显示节拍应用
+         * @param geometry 这一帧算出的新窗口矩形（全局逻辑坐标）
+         * @details 每拍 setGeometry 窗口并更新平移偏移；第一次立即生效，之后按 16ms 一拍只取最后一帧。
          */
-        void requestDragGeometry(const QRect &geometry);
+        void requestCropGeometry(const QRect &geometry);
 
-        /// 应用待落的那一帧几何并通知宿主；没有待落帧时什么都不做
-        void applyPendingDragGeometry();
+        /// 应用待落的那一帧裁剪几何；没有待落帧时什么都不做
+        void applyPendingCropGeometry();
 
         /// 松手时把最后一帧冲刷掉并停表：不能让窗口停在节拍之间
-        void flushPendingDragGeometry();
+        void flushPendingCropGeometry();
 
-        bool                m_captureResizing   = false;                     ///< 「选择」档正在拖窗口边框
-        Core::SelectionGrip m_captureResizeGrip = Core::SelectionGrip::None; ///< 拖的是哪一条边或哪一个角
-        QPoint              m_captureResizeStartGlobal;                      ///< 按下时的全局坐标
-        QRect               m_captureResizeOriginalGeometry;                 ///< 按下前的窗口几何
-        bool                m_windowMovePending     = false;                 ///< 图内空白按住、还没超过手抖阈值
-        bool                m_windowMoving          = false;                 ///< 正在整体挪窗口
-        QPoint              m_windowMoveStartGlobal;                         ///< 整体挪窗按下时的全局坐标
-        QPoint              m_mousePointWidget;                              ///< 最近一次鼠标位置，控件坐标
-        CropMagnifierSource m_cropMagnifierSource;                           ///< 重裁放大镜的整屏冻帧
-        Core::MagnifierView m_magnifierView = Core::MagnifierView::Narrow;   ///< 这一轮的放大镜视野档
-        QTimer              m_dragUpdateTimer;                               ///< 拖动节拍：16ms 一拍，松手即停
-        QRect               m_pendingDragGeometry;                           ///< 待落的那一帧窗口几何
-        bool                m_hasPendingDragGeometry = false;                ///< 有没有一帧还没落
+        /// 提交本地裁剪：换画布、摆窗口、发 canvasCropped；失败时退回原几何
+        void commitLocalCrop();
+
+        bool                m_localCropping = false;                       ///< 「选择」档正在从画布边界本地裁剪
+        Core::SelectionGrip m_localCropGrip = Core::SelectionGrip::None;   ///< 拖的是哪一条边或哪一个角
+        QPoint              m_localCropStartGlobal;                        ///< 按下时的全局坐标
+        QRect               m_localCropOriginalGeometry;                   ///< 按下前的窗口几何（等于画布矩形）
+        QRect               m_localCropCurrentGeometry;                    ///< 这一趟裁剪当前落到的窗口矩形
+        bool                m_windowMovePending = false;                   ///< 图内空白按住、还没超过手抖阈值
+        bool                m_windowMoving      = false;                   ///< 正在整体挪窗口
+        QPoint              m_windowMoveStartGlobal;                       ///< 整体挪窗按下时的全局坐标
+        QPoint              m_mousePointWidget;                            ///< 最近一次鼠标位置，控件坐标
+        Core::MagnifierView m_magnifierView = Core::MagnifierView::Narrow; ///< 这一轮的放大镜视野档
+        QTimer              m_dragUpdateTimer;                             ///< 拖动节拍：16ms 一拍，松手即停
+        QRect               m_pendingCropGeometry;                         ///< 待落的那一帧裁剪几何
+        bool                m_hasPendingCropGeometry = false;              ///< 有没有一帧裁剪还没落
 
         bool                m_spacePanActive      = false;       ///< 空格此刻按着：左拖改成平移画布
         bool                m_panDragging         = false;       ///< 中键或空格加左键正拖着画布

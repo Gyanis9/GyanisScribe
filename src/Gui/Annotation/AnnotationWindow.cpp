@@ -169,12 +169,12 @@ namespace GyanisScribe::Gui
                          });
         // X 与 Esc 同一条路：用户不必记住「要关只能按键盘」
         QObject::connect(m_toolbar.get(), &AnnotationToolbar::closeClicked, this, &AnnotationWindow::closeAnnotation);
-        QObject::connect(m_view, &AnnotationView::captureResized, this,
-                         [this](const QRect &globalGeometry) { emit cropRequested(m_engine.canvas().screenName, globalGeometry); });
-        QObject::connect(m_view, &AnnotationView::captureResizeMoved, this,
-                         [this](const QRect &globalGeometry)
+        // 本地裁剪在视图里换完画布就把局部矩形报上来：窗口只把选区落到最终几何上，再转给宿主记账
+        QObject::connect(m_view, &AnnotationView::canvasCropped, this,
+                         [this](const QRect &localCanvasRect)
                          {
-                             updateCropPreview(globalGeometry);
+                             m_placedSelection = geometry();
+                             emit canvasCropped(localCanvasRect);
                          });
         // 挪窗的节拍只在这里：移动事件再多，落在窗口上的也只有每拍最后一帧
         m_windowMoveTimer.setTimerType(Qt::PreciseTimer);
@@ -222,11 +222,6 @@ namespace GyanisScribe::Gui
         m_sourceInfo = source;
         // 初摆几何：原位对齐截下来的那块区域；长图与超屏时窗口小于画布，多出来的靠平移看
         const QRect windowRect = Core::layoutAnnotationWindow(captured.logicalSize, captureRegion, screenGeometry, screenAvailable);
-        m_frozenImage          = captured.frozenImage;
-        m_frozenLogicalSize    = captured.frozenLogicalSize;
-        m_frozenLogicalRegion  = captured.frozenLogicalRegion;
-        // 冻帧在桌面上的全局矩形：窗口全局原点减掉本轮裁片的屏内原点，再加上冻帧自己的屏内偏移
-        m_frozenFrameGeometry  = QRect{windowRect.topLeft() - captured.logicalRegion.topLeft() + m_frozenLogicalRegion.topLeft(), m_frozenLogicalSize};
         // 放大镜视野档与截图遮罩共用同一格配置：每轮读一次，读坏只记一条日志并按窄档走
         std::string magnifierComplaint;
         m_view->setMagnifierView(Core::magnifierViewOrDefault(
@@ -235,7 +230,6 @@ namespace GyanisScribe::Gui
         {
             Base::Logger::warning(std::format("放大镜视野读不出：{}，标注窗按窄档走", magnifierComplaint));
         }
-        updateCropMagnifierSource();
         // 摆放依据也记下来：切工具会收放可见段、尺寸跟着变，重摆必须用同一份选区与可用区
         m_placedScreenAvailable = screenAvailable;
         m_placedSelection       = windowRect;
@@ -415,14 +409,6 @@ namespace GyanisScribe::Gui
         // 摆不出来的情况只在入参退化时出现，这里给一个不至于让工具栏消失的兜底位置
         Base::Logger::warning(std::format("工具栏摆放失败，改用窗口下沿兜底：{}", placed.error().message));
         m_toolbar->move(selection.left(), selection.bottom() + 1);
-    }
-
-    void AnnotationWindow::updateCropMagnifierSource()
-    {
-        // 缩放比按冻帧实测：成品那一路的 devicePixelRatio 不一定等于冻帧这一张的比例
-        const qreal dpr =
-                m_frozenImage.isNull() || m_frozenLogicalSize.isEmpty() ? 1.0 : static_cast<qreal>(m_frozenImage.width()) / static_cast<qreal>(m_frozenLogicalSize.width());
-        m_view->setCropMagnifierSource({m_frozenImage, m_frozenFrameGeometry, dpr});
     }
 
     void AnnotationWindow::updateInfoPanel()
@@ -622,96 +608,9 @@ namespace GyanisScribe::Gui
     {
         // 刷新的区域就是原来那块：尺寸该同形；真差了一点也不动窗口——用户的标注坐标还是老坐标系，
         // 挪窗口只会让画面与标注错开。引擎只换底图这一份，标注与撤销栈原地留着
-        // 刷新这一轮的记录一并换掉：之后拖边框重裁、拖动时那块预览都从新帧取，不能再回看旧帧
-        m_frozenImage         = captured.frozenImage;
-        m_frozenLogicalSize   = captured.frozenLogicalSize;
-        m_frozenLogicalRegion = captured.frozenLogicalRegion;
-        m_frozenFrameGeometry = QRect{m_placedSelection.topLeft() - captured.logicalRegion.topLeft() + m_frozenLogicalRegion.topLeft(), m_frozenLogicalSize};
-        updateCropMagnifierSource();
         m_engine.refreshCanvas(captured);
         // 换上的底图可能与旧的一样大，也可能小一点：视口先把平移量夹回可动范围
         m_view->clampPanOffset();
-    }
-
-    void AnnotationWindow::recropAnnotation(const Base::CapturedImage &captured, const QRect &screenAvailable, const QRect &selection)
-    {
-        // 旧画布左上在新画布里的位置：图形按这个位移搬过去，屏幕上看起来不动
-        const QPoint offset{m_placedSelection.topLeft() - selection.topLeft()};
-        m_placedScreenAvailable = screenAvailable;
-        m_placedSelection       = QRect{selection.topLeft(), captured.logicalSize};
-        m_frozenImage           = captured.frozenImage;
-        m_frozenLogicalSize     = captured.frozenLogicalSize;
-        m_frozenLogicalRegion   = captured.frozenLogicalRegion;
-        m_frozenFrameGeometry   = QRect{selection.topLeft() - captured.logicalRegion.topLeft() + m_frozenLogicalRegion.topLeft(), m_frozenLogicalSize};
-        updateCropMagnifierSource();
-        m_view->clearCropPreview();
-
-        m_engine.recropCanvas(captured, offset);
-        resize(captured.logicalSize);
-        move(selection.topLeft());
-        show();
-        raise();
-        activateWindow();
-
-        m_toolbar->adjustSize();
-        placeToolbarForSelection();
-        m_toolbar->show();
-        m_toolbar->raise();
-        // 重裁换了窗口与工具栏的位置：抓屏前收起的面板在这里按本轮策略恢复并重摆，
-        // 用户关掉的那一块由本轮记录挡住，不会被重新打开
-        updateInfoPanel();
-    }
-
-    void AnnotationWindow::restoreAfterCrop(const QRect &selection, const QRect &screenAvailable)
-    {
-        m_placedScreenAvailable = screenAvailable;
-        m_placedSelection       = QRect{selection.topLeft(), m_engine.canvas().logicalSize};
-        m_view->clearCropPreview();
-        resize(m_engine.canvas().logicalSize);
-        move(selection.topLeft());
-        show();
-        raise();
-        activateWindow();
-        m_toolbar->adjustSize();
-        placeToolbarForSelection();
-        m_toolbar->show();
-        m_toolbar->raise();
-        // 窗口摆回旧几何之后面板也要按本轮策略恢复并回到工具栏旁边
-        updateInfoPanel();
-    }
-
-    void AnnotationWindow::updateCropPreview(const QRect &globalSelection)
-    {
-        if (m_frozenImage.isNull() || m_frozenLogicalSize.isEmpty())
-        {
-            return;
-        }
-        auto *screen = GyanisScribe::Core::screenByName(m_engine.canvas().screenName);
-        if (screen == nullptr)
-        {
-            return;
-        }
-
-        const QPoint origin = screen->geometry().topLeft();
-        const QRect  oldLocal{m_placedSelection.topLeft() - origin, m_placedSelection.size()};
-        const QRect  newLocal{globalSelection.topLeft() - origin, globalSelection.size()};
-        const qreal  dpr           = static_cast<qreal>(m_frozenImage.width()) / static_cast<qreal>(m_frozenLogicalSize.width());
-        const QRect  sourceLogical = newLocal.translated(-m_frozenLogicalRegion.topLeft());
-        const QRect  sourcePhysical{QPoint{static_cast<int>(std::lround(sourceLogical.left() * dpr)), static_cast<int>(std::lround(sourceLogical.top() * dpr))},
-                                    QSize{static_cast<int>(std::lround(sourceLogical.width() * dpr)), static_cast<int>(std::lround(sourceLogical.height() * dpr))}};
-        const QRect  clipped = sourcePhysical.intersected(m_frozenImage.rect());
-        if (clipped.isEmpty())
-        {
-            return;
-        }
-
-        // 预览图被裁过之后可能盖不满新窗口：把裁切片的逻辑原点与逻辑尺寸一起交给视图，
-        // 图形才会跟着预览图同一份比例缩放，而不是按老坐标平移。
-        // 交给视图的是整帧与源矩形：QImage 隐式共享，拖动每一帧不再复制一块整屏面积
-        const QPointF clippedOrigin = QPointF{clipped.topLeft()} / dpr + QPointF{static_cast<qreal>(m_frozenLogicalRegion.left()), static_cast<qreal>(m_frozenLogicalRegion.top())};
-        const QPointF shapeOrigin   = QPointF{oldLocal.topLeft()} - clippedOrigin;
-        const QSizeF  previewLogicalSize = QSizeF{clipped.size()} / dpr;
-        m_view->setCropPreview(m_frozenImage, clipped, shapeOrigin, previewLogicalSize);
     }
 
     void AnnotationWindow::keyReleaseEvent(QKeyEvent *event)

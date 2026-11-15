@@ -88,6 +88,48 @@ namespace
     {
         return GyanisScribe::Core::SelectionDragModifiers{.fromCenter = modifiers.testFlag(Qt::ControlModifier), .proportional = modifiers.testFlag(Qt::ShiftModifier)};
     }
+
+    /**
+     * @brief 把本地裁剪的候选矩形夹到至少一个最小边长
+     * @param candidate 这一帧算出的候选矩形
+     * @param original 裁剪前的画布矩形，候选不会越过它
+     * @param grip 抓住的那条边或那个角
+     * @return 夹好后的矩形；动的是被拖的那条边，对边钉住不动
+     * @details 原画布本身某一轴就不足最小边长时，那一轴保持原尺寸而不是反向撑大。
+     */
+    [[nodiscard]] QRect clampToMinimumCrop(const QRect &candidate, const QRect &original, const GyanisScribe::Core::SelectionGrip grip)
+    {
+        using GyanisScribe::Core::SelectionGrip;
+        const auto pullsLeft   = grip == SelectionGrip::TopLeft || grip == SelectionGrip::Left || grip == SelectionGrip::BottomLeft;
+        const auto pullsRight  = grip == SelectionGrip::TopRight || grip == SelectionGrip::Right || grip == SelectionGrip::BottomRight;
+        const auto pullsTop    = grip == SelectionGrip::TopLeft || grip == SelectionGrip::Top || grip == SelectionGrip::TopRight;
+        const auto pullsBottom = grip == SelectionGrip::BottomLeft || grip == SelectionGrip::Bottom || grip == SelectionGrip::BottomRight;
+
+        QRect     rect         = candidate.intersected(original);
+        const int minimumWidth = std::min(GyanisScribe::Gui::kMinimumCropSide, original.width());
+        if (rect.width() < minimumWidth)
+        {
+            if (pullsLeft)
+            {
+                rect.setLeft(rect.right() - (minimumWidth - 1));
+            } else if (pullsRight)
+            {
+                rect.setRight(rect.left() + (minimumWidth - 1));
+            }
+        }
+        const int minimumHeight = std::min(GyanisScribe::Gui::kMinimumCropSide, original.height());
+        if (rect.height() < minimumHeight)
+        {
+            if (pullsTop)
+            {
+                rect.setTop(rect.bottom() - (minimumHeight - 1));
+            } else if (pullsBottom)
+            {
+                rect.setBottom(rect.top() + (minimumHeight - 1));
+            }
+        }
+        return rect;
+    }
 } // namespace
 
 namespace GyanisScribe::Gui
@@ -133,9 +175,9 @@ namespace GyanisScribe::Gui
         QObject::connect(&m_dragUpdateTimer, &QTimer::timeout, this,
                          [this]
                          {
-                             if (m_hasPendingDragGeometry)
+                             if (m_hasPendingCropGeometry)
                              {
-                                 applyPendingDragGeometry();
+                                 applyPendingCropGeometry();
                              }
                              if (m_hasPendingPanOffset)
                              {
@@ -172,28 +214,6 @@ namespace GyanisScribe::Gui
 
     void AnnotationView::paintEvent(QPaintEvent *)
     {
-        if (m_hasCropPreview)
-        {
-            QPainter painter{this};
-            // 直接从整屏冻帧的源矩形画到整窗：不先 copy 一块新图，拖动时没有逐帧分配与拷贝
-            painter.drawImage(QRect{QPoint{0, 0}, size()}, m_cropPreviewFrame, m_cropPreviewSource);
-            painter.save();
-            // 预览图先按控件铺满，图形跟着同一份逻辑尺寸缩放：裁掉一截的预览与图形才不会各按各的比例落
-            if (!m_cropPreviewLogicalSize.isEmpty())
-            {
-                painter.scale(size().width() / m_cropPreviewLogicalSize.width(), size().height() / m_cropPreviewLogicalSize.height());
-            }
-            painter.translate(m_cropPreviewShapeOrigin);
-            // 重裁预览里的图形也要抗锯齿：预览与成品画出的边缘是同一档
-            painter.setRenderHint(QPainter::Antialiasing, true);
-            m_engine.paintShapes(painter);
-            painter.restore();
-            // 预览一帧按整窗铺：这时候的窗口边就是画布边，提示线照旧贴窗口画
-            paintCaptureFrame(painter, QRect{QPoint{0, 0}, size()});
-            paintCropMagnifier(painter);
-            return;
-        }
-
         const auto &canvas = m_engine.canvas();
         const auto  rect   = currentDisplayRect();
 
@@ -274,7 +294,8 @@ namespace GyanisScribe::Gui
 
         // 截图窗与桌面内容逐像素相同：屏上必须有一圈提示线，用户才知道哪一块是这张截图。
         // 画在画布边缘、只走屏显这一条路——exportImage 从引擎取图，不会带上这一笔。
-        paintCaptureFrame(painter, rect);
+        // 本地裁剪拖动期间窗口边就是新画布边：提示线改贴窗口画，被拖的那条边才看得见
+        paintCaptureFrame(painter, m_localCropping ? QRect{QPoint{0, 0}, size()} : rect);
 
         // 拖边时的像素放大镜排在最后：它要盖住边框与画面，用户正要看的就是光标落点
         paintCropMagnifier(painter);
@@ -315,84 +336,126 @@ namespace GyanisScribe::Gui
             painter.drawLine(spanLeft, bottom, spanRight, bottom);
         }
 
-        // 选择档下四角与四边中点摆出重裁抓点；已有标注会随裁切平移，不丢
-        if (m_engine.activeTool() == Core::ToolKind::Select)
+        // 选择档下四角与四边中点摆出本地裁剪抓点：沿画布边界摆，只在光标靠近边界时显形；
+        // 拖动期间改摆到窗口边缘（也就是新画布边界），让用户看得到正在确定的框
+        if (m_engine.activeTool() != Core::ToolKind::Select)
         {
-            const auto                  frame   = QRect{QPoint{0, 0}, size()};
-            const int                   middleX = (frame.left() + frame.right()) / 2;
-            const int                   middleY = (frame.top() + frame.bottom()) / 2;
-            const int                   edge    = GyanisScribe::Gui::kSelectionGripEdge;
-            const std::array<QPoint, 8> centers{QPoint{frame.left(), frame.top()},    QPoint{middleX, frame.top()},          QPoint{frame.right(), frame.top()},
-                                                QPoint{frame.right(), middleY},       QPoint{frame.right(), frame.bottom()}, QPoint{middleX, frame.bottom()},
-                                                QPoint{frame.left(), frame.bottom()}, QPoint{frame.left(), middleY}};
-            painter.setPen(QPen{GyanisScribe::Gui::kAccentColor, 1});
-            painter.setBrush(GyanisScribe::Gui::kCaptureHintBackgroundColor);
-            for (const auto &center: centers)
+            return;
+        }
+        QRect gripRect;
+        if (m_localCropping)
+        {
+            gripRect = viewRect;
+        } else if (canvasFullyVisible())
+        {
+            const auto hoveredGrip = Core::gripAt(canvasRect, m_mousePointWidget, Core::kSelectionGripTolerance);
+            if (hoveredGrip != Core::SelectionGrip::None && hoveredGrip != Core::SelectionGrip::Inside)
             {
-                painter.drawRect(QRect{center - QPoint{edge / 2, edge / 2}, QSize{edge, edge}});
+                gripRect = canvasRect;
             }
         }
-    }
-
-    void AnnotationView::setCropPreview(const QImage &frame, const QRect &sourceRect, const QPointF &shapeOrigin, const QSizeF &previewLogicalSize)
-    {
-        m_cropPreviewFrame       = frame;
-        m_cropPreviewSource      = sourceRect;
-        m_cropPreviewShapeOrigin = shapeOrigin;
-        m_cropPreviewLogicalSize = previewLogicalSize;
-        m_hasCropPreview         = !frame.isNull() && !sourceRect.isEmpty();
-        update();
-    }
-
-    void AnnotationView::clearCropPreview()
-    {
-        if (!m_hasCropPreview)
+        if (gripRect.isEmpty())
         {
             return;
         }
-        m_hasCropPreview    = false;
-        m_cropPreviewFrame  = {};
-        m_cropPreviewSource = {};
-        update();
+
+        const int                   middleX = (gripRect.left() + gripRect.right()) / 2;
+        const int                   middleY = (gripRect.top() + gripRect.bottom()) / 2;
+        const int                   edge    = GyanisScribe::Gui::kSelectionGripEdge;
+        const std::array<QPoint, 8> centers{
+                QPoint{gripRect.left(), gripRect.top()},     QPoint{middleX, gripRect.top()},    QPoint{gripRect.right(), gripRect.top()},   QPoint{gripRect.right(), middleY},
+                QPoint{gripRect.right(), gripRect.bottom()}, QPoint{middleX, gripRect.bottom()}, QPoint{gripRect.left(), gripRect.bottom()}, QPoint{gripRect.left(), middleY}};
+        painter.setPen(QPen{GyanisScribe::Gui::kAccentColor, 1});
+        painter.setBrush(GyanisScribe::Gui::kCaptureHintBackgroundColor);
+        for (const auto &center: centers)
+        {
+            painter.drawRect(QRect{center - QPoint{edge / 2, edge / 2}, QSize{edge, edge}});
+        }
     }
 
-    void AnnotationView::requestDragGeometry(const QRect &geometry)
+    bool AnnotationView::canvasFullyVisible() const
     {
-        m_pendingDragGeometry    = geometry;
-        m_hasPendingDragGeometry = true;
+        const auto canvasSize = m_engine.canvas().logicalSize;
+        return !canvasSize.isEmpty() && canvasSize.width() <= width() && canvasSize.height() <= height();
+    }
+
+    void AnnotationView::requestCropGeometry(const QRect &geometry)
+    {
+        m_pendingCropGeometry    = geometry;
+        m_hasPendingCropGeometry = true;
         if (!m_dragUpdateTimer.isActive())
         {
-            // 第一次立即生效：按下后不该等到下一个 8ms 才看见窗口动
+            // 第一次立即生效：按下后不该等到下一个节拍才看见窗口动
             m_dragUpdateTimer.start();
-            applyPendingDragGeometry();
+            applyPendingCropGeometry();
         }
     }
 
-    void AnnotationView::applyPendingDragGeometry()
+    void AnnotationView::applyPendingCropGeometry()
     {
-        if (!m_hasPendingDragGeometry || window() == nullptr)
+        if (!m_hasPendingCropGeometry || window() == nullptr)
         {
             return;
         }
-        const QRect geometry     = m_pendingDragGeometry;
-        m_hasPendingDragGeometry = false;
+        const QRect geometry       = m_pendingCropGeometry;
+        m_hasPendingCropGeometry   = false;
+        m_localCropCurrentGeometry = geometry;
+        // 窗口左上跟着新边界走，画布按同一位移往左上滚：屏幕上的画面与标注一动都不动
+        m_panOffset = geometry.topLeft() - m_localCropOriginalGeometry.topLeft();
         // 贴到屏边时每帧算回同一个矩形：不重复 setGeometry，省掉一次窗口重排
         if (window()->geometry() != geometry)
         {
             window()->setGeometry(geometry);
         }
-        emit captureResizeMoved(geometry);
         // 放大镜随光标与窗口一起走；整窗重绘顺带把上一帧的放大镜从旧位置擦掉
         update();
     }
 
-    void AnnotationView::flushPendingDragGeometry()
+    void AnnotationView::flushPendingCropGeometry()
     {
-        if (m_hasPendingDragGeometry)
+        if (m_hasPendingCropGeometry)
         {
-            applyPendingDragGeometry();
+            applyPendingCropGeometry();
         }
         m_dragUpdateTimer.stop();
+    }
+
+    void AnnotationView::commitLocalCrop()
+    {
+        const QRect original = m_localCropOriginalGeometry;
+        m_localCropping      = false;
+        setCursor(Qt::ArrowCursor);
+        // 松手落在两个节拍之间时最后一帧还没落：先冲刷，交出去的才是光标停下的那一块
+        flushPendingCropGeometry();
+        const QRect finalRect = m_localCropCurrentGeometry;
+        update();
+        if (finalRect == original || window() == nullptr)
+        {
+            // 矩形没变：点一下抓点或往外拉，不算一次裁剪，也不清撤销栈
+            return;
+        }
+
+        const QRect localRect{finalRect.topLeft() - original.topLeft(), finalRect.size()};
+        auto        cropped = Core::cropToLogicalRect(m_engine.canvas(), localRect);
+        if (!cropped)
+        {
+            // 最终矩形始终在原画布内，失败只可能是逻辑/倍比状态已坏：退回原几何，画布不动
+            Base::Logger::warning(std::format("本地裁剪失败，窗口退回原几何：{}", cropped.error().message));
+            m_panOffset = {};
+            window()->setGeometry(original);
+            update();
+            return;
+        }
+
+        // 画布图像按物理像素交回，倍比只走 devicePixelRatio 字段：标在图上会让导出再乘一次倍比
+        cropped->image.setDevicePixelRatio(1.0);
+        m_engine.recropCanvas(*cropped, -localRect.topLeft());
+        window()->resize(finalRect.size());
+        window()->move(finalRect.topLeft());
+        // 新画布已经和窗口一样大：从左上角看起，不保留裁剪前的滚动量
+        m_panOffset = {};
+        update();
+        emit canvasCropped(localRect);
     }
 
     void AnnotationView::requestPanOffset(const QPoint &offset)
@@ -453,12 +516,6 @@ namespace GyanisScribe::Gui
         return currentDisplayRect();
     }
 
-    void AnnotationView::setCropMagnifierSource(const CropMagnifierSource &source)
-    {
-        m_cropMagnifierSource = source;
-        update();
-    }
-
     void AnnotationView::setMagnifierView(const Core::MagnifierView view)
     {
         m_magnifierView = view;
@@ -486,7 +543,7 @@ namespace GyanisScribe::Gui
     {
         CropMagnifierGeometry geometry;
         // 只有拖抓点时才摆：整体移动时鼠标在图内，放大镜挡住的正是用户要对齐的画面
-        if (!m_captureResizing || m_captureResizeGrip == Core::SelectionGrip::None || window() == nullptr)
+        if (!m_localCropping || m_localCropGrip == Core::SelectionGrip::None || window() == nullptr)
         {
             return geometry;
         }
@@ -494,8 +551,9 @@ namespace GyanisScribe::Gui
         const auto viewOrigin = mapToGlobal(QPoint{0, 0});
         const auto windowRect = window()->geometry();
         const auto bounds     = windowRect.isValid() && !windowRect.isEmpty() ? windowRect : QRect{viewOrigin, size()};
-        // 取样夹在整屏冻帧里、摆放夹在本窗内：光标在边框上时，放大镜两侧的像素都要看得到
-        const auto samplingBounds = m_cropMagnifierSource.frameGeometry.isValid() && !m_cropMagnifierSource.frameGeometry.isEmpty() ? m_cropMagnifierSource.frameGeometry : bounds;
+        // 取样源就是当前画布：它铺在窗口左上，边界随裁剪一起收，放大镜看到的都是画布里有的像素
+        const auto canvasRect     = currentDisplayRect();
+        const auto samplingBounds = QRect{mapToGlobal(canvasRect.topLeft()), canvasRect.size()};
         const auto sampleEdge     = Core::magnifierSampleEdgeFor(m_magnifierView);
         // 窗口比默认的 180 格还小时按短边缩一档：照原尺寸画会被裁成半张，格子就看不清了
         const int  viewEdge = std::max(Core::kMagnifierSampleEdge, std::min({Core::kMagnifierViewEdge, width(), height()}));
@@ -524,7 +582,7 @@ namespace GyanisScribe::Gui
         geometry.sampleEdge = sampleEdge > 0 ? sampleEdge : Core::kMagnifierSampleEdge;
         geometry.cellSize   = layout.cellSize;
         // 「不显示」只收像素插图；读数条照旧留在原位，与截图遮罩那一档同一口径
-        if (m_magnifierView != Core::MagnifierView::Off && !m_cropMagnifierSource.frame.isNull())
+        if (m_magnifierView != Core::MagnifierView::Off && !m_engine.canvas().image.isNull())
         {
             geometry.view = viewRect;
         }
@@ -541,10 +599,13 @@ namespace GyanisScribe::Gui
 
         if (!geometry.view.isEmpty())
         {
-            const auto &frame      = m_cropMagnifierSource.frame;
-            const auto  cropOrigin = Core::framePixelFor(geometry.source.topLeft(), m_cropMagnifierSource.frameGeometry, m_cropMagnifierSource.devicePixelRatio, frame.size());
-            const auto  cropSpan   = static_cast<int>(std::lround(geometry.sampleEdge * m_cropMagnifierSource.devicePixelRatio));
-            const auto  cropSize   = QSize{std::clamp(cropSpan, 1, frame.width() - cropOrigin.x()), std::clamp(cropSpan, 1, frame.height() - cropOrigin.y())};
+            const auto &canvas     = m_engine.canvas();
+            const auto  canvasRect = currentDisplayRect();
+            const auto  frameRect  = QRect{mapToGlobal(canvasRect.topLeft()), canvasRect.size()};
+            const qreal dpr        = canvas.logicalSize.isEmpty() ? 1.0 : static_cast<qreal>(canvas.image.width()) / static_cast<qreal>(canvas.logicalSize.width());
+            const auto  cropOrigin = Core::framePixelFor(geometry.source.topLeft(), frameRect, dpr, canvas.image.size());
+            const auto  cropSpan   = static_cast<int>(std::lround(geometry.sampleEdge * dpr));
+            const auto  cropSize   = QSize{std::clamp(cropSpan, 1, canvas.image.width() - cropOrigin.x()), std::clamp(cropSpan, 1, canvas.image.height() - cropOrigin.y())};
 
             // 像素格用最近邻放大：Smooth 会把格子糊成一片，放大镜就没有存在的意义了
             painter.save();
@@ -552,7 +613,7 @@ namespace GyanisScribe::Gui
             painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
             painter.setPen(Qt::NoPen);
             painter.setBrush(Qt::NoBrush);
-            painter.drawImage(geometry.view, frame.copy(QRect{cropOrigin, cropSize}));
+            painter.drawImage(geometry.view, canvas.image.copy(QRect{cropOrigin, cropSize}));
 
             painter.setPen(QPen{GyanisScribe::Gui::kAccentColor, kMagnifierPenWidth});
             painter.drawRect(geometry.view);
@@ -647,24 +708,6 @@ namespace GyanisScribe::Gui
             return;
         }
 
-        // 没抓住手柄才轮到窗口边缘：选择档下贴着窗口四边/四角按下＝重裁截图范围；重抓后图形会随裁切平移
-        if (m_engine.activeTool() == Core::ToolKind::Select)
-        {
-            const auto grip = Core::gripAt(QRect{QPoint{0, 0}, size()}, event->pos(), Core::kSelectionGripTolerance);
-            if (grip != Core::SelectionGrip::None && grip != Core::SelectionGrip::Inside)
-            {
-                m_captureResizing               = true;
-                m_captureResizeGrip             = grip;
-                m_captureResizeStartGlobal      = event->globalPosition().toPoint();
-                m_captureResizeOriginalGeometry = window()->geometry();
-                m_mousePointWidget              = event->pos();
-                // 按下就亮出放大镜：拖边最需要读数的是「压住边框那一刻」，不必等第一次移动
-                update();
-                event->accept();
-                return;
-            }
-        }
-
         // 再问命中：点中已有图形就选中并准备拖动，点空白才起笔画新的
         if (const auto hit = m_engine.selectionAt(point); hit)
         {
@@ -698,6 +741,27 @@ namespace GyanisScribe::Gui
             update();
             event->accept();
             return;
+        }
+
+        // 命中图形之后才轮到画布边界：贴着画布边缘的图形仍可先选中。
+        // 只有画布整块看得见时才给抓点；长图与超屏只平移，不裁剪。
+        if (m_engine.activeTool() == Core::ToolKind::Select && canvasFullyVisible() && window() != nullptr)
+        {
+            const auto grip = Core::gripAt(currentDisplayRect(), event->pos(), Core::kSelectionGripTolerance);
+            if (grip != Core::SelectionGrip::None && grip != Core::SelectionGrip::Inside)
+            {
+                m_localCropping             = true;
+                m_localCropGrip             = grip;
+                m_localCropStartGlobal      = event->globalPosition().toPoint();
+                m_localCropOriginalGeometry = window()->geometry();
+                m_localCropCurrentGeometry  = m_localCropOriginalGeometry;
+                m_mousePointWidget          = event->pos();
+                setCursor(Core::cursorForGrip(grip));
+                // 按下就亮出放大镜：拖边最需要读数的是「压住边框那一刻」，不必等第一次移动
+                update();
+                event->accept();
+                return;
+            }
         }
 
         // 点空白：先清掉选中再起笔——选框不该留着指向「刚才那条」
@@ -762,13 +826,12 @@ namespace GyanisScribe::Gui
         const auto rect  = currentDisplayRect();
         const auto point = toCanvasPoint(event->pos(), rect, m_engine.canvas().logicalSize);
 
-        if (m_captureResizing)
+        if (m_localCropping)
         {
-            const auto available = window()->screen() != nullptr ? window()->screen()->availableGeometry() : m_captureResizeOriginalGeometry;
-            const auto delta     = event->globalPosition().toPoint() - m_captureResizeStartGlobal;
-            const auto moved     = Core::dragRegionByGrip(m_captureResizeOriginalGeometry, m_captureResizeGrip, delta, available);
-            // 少于 8px 的窗口既放不下工具栏也点不中边框：几何不跟，但仍按拍刷新放大镜
-            requestDragGeometry(moved.width() >= 8 && moved.height() >= 8 ? moved : window()->geometry());
+            const auto delta = event->globalPosition().toPoint() - m_localCropStartGlobal;
+            // 只接受向内收缩：limit 就是原画布矩形，向外拖时就地夹回同一个矩形
+            const auto moved = Core::dragRegionByGrip(m_localCropOriginalGeometry, m_localCropGrip, delta, m_localCropOriginalGeometry);
+            requestCropGeometry(clampToMinimumCrop(moved, m_localCropOriginalGeometry, m_localCropGrip));
             event->accept();
             return;
         }
@@ -796,8 +859,8 @@ namespace GyanisScribe::Gui
 
         if (m_engine.activeTool() == Core::ToolKind::Select)
         {
-            const auto grip = Core::gripAt(QRect{QPoint{0, 0}, size()}, event->pos(), Core::kSelectionGripTolerance);
-            setCursor(Core::cursorForGrip(grip));
+            // 画布整块看得见时边界上给抓点；长图溢出时左拖是平移，光标提示成抓手
+            setCursor(canvasFullyVisible() ? Core::cursorForGrip(Core::gripAt(rect, event->pos(), Core::kSelectionGripTolerance)) : Qt::OpenHandCursor);
         } else
         {
             setCursor(Qt::CrossCursor);
@@ -863,16 +926,9 @@ namespace GyanisScribe::Gui
             return;
         }
 
-        if (m_captureResizing)
+        if (m_localCropping)
         {
-            m_captureResizing = false;
-            setCursor(Qt::ArrowCursor);
-            // 松手落在两个节拍之间时，最后一帧还没落：先冲刷，交出去的才是光标停下的那一块
-            flushPendingDragGeometry();
-            clearCropPreview();
-            emit captureResized(window()->geometry());
-            // 放大镜只属于拖动那一瞬：松手必须立刻收掉，别让它压在刚定下来的边框上
-            update();
+            commitLocalCrop();
             event->accept();
             return;
         }

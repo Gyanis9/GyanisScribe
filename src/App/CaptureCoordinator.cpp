@@ -130,7 +130,7 @@ namespace GyanisScribe::App
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::bugReportRequested, this, &CaptureCoordinator::openBugReport);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::printRequested, this, &CaptureCoordinator::printImage);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::refreshRequested, this, &CaptureCoordinator::refreshLastCapture);
-        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::cropRequested, this, &CaptureCoordinator::cropLastCapture);
+        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped, this, &CaptureCoordinator::onCanvasCropped);
         // 标注窗一关就是这一轮流程的终点：回溯协调器要在这里恢复抓帧
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::closed, this, &CaptureCoordinator::finishCaptureFlow);
     }
@@ -654,8 +654,7 @@ namespace GyanisScribe::App
         emit commandLineCaptureDelivered(m_dependencies.delivery.writtenFilePath());
     }
 
-    GyanisScribe::Base::Expected<GyanisScribe::Base::CapturedImage> CaptureCoordinator::grabWithAnnotationHidden(const QString &screenName, const QRect &region,
-                                                                                                                 const bool restoreVisibility)
+    GyanisScribe::Base::Expected<GyanisScribe::Base::CapturedImage> CaptureCoordinator::grabWithAnnotationHidden(const QString &screenName, const QRect &region)
     {
         // 窗、工具栏与信息面板都盖在要抓的那一块上：记下几何，三块一起收，抓完照原样摆回
         const QRect windowGeometry  = m_annotationWindow->geometry();
@@ -670,12 +669,6 @@ namespace GyanisScribe::App
         // 成败都摆回几何：抓失败时画布与标注原样留着，但窗口不许因为这一眼抓屏留在屏外
         m_annotationWindow->setGeometry(windowGeometry);
         m_annotationWindow->toolbar().setGeometry(toolbarGeometry);
-        if (!restoreVisibility)
-        {
-            // 重裁路径随后先换画布再显窗；这里显出来会先闪一帧旧底图。
-            // 信息面板也由随后的 recropAnnotation 或 restoreAfterCrop 按本轮策略恢复
-            return frame;
-        }
         // 恢复抓屏前露着的窗口、工具栏与信息面板；用户亲手收起的面板不会在这里复活
         m_annotationWindow->restoreOverlaysAfterCapture();
         return frame;
@@ -683,8 +676,10 @@ namespace GyanisScribe::App
 
     void CaptureCoordinator::refreshLastCapture()
     {
-        auto *const screen      = screenFor(m_lastCapture.screenName);
-        const auto  disposition = GyanisScribe::Core::refreshDispositionFor(m_captureKind, m_lastSelection, m_lastCapture.logicalSize);
+        auto *const screen = screenFor(m_lastCapture.screenName);
+        // 判的是区域与当前画布：本地裁剪会把两者一起缩小，开轮时那一帧的尺寸已经不作数
+        const auto canvasSize  = m_annotationWindow->canvas().logicalSize;
+        const auto disposition = GyanisScribe::Core::refreshDispositionFor(m_captureKind, m_lastSelection, canvasSize);
         // 长截图是拼接出来的：按一块区域重抓只会得到那一块屏，换上去就把长图截短了
         if (disposition == GyanisScribe::Core::RefreshDisposition::LongCapture)
         {
@@ -699,75 +694,43 @@ namespace GyanisScribe::App
             if (disposition == GyanisScribe::Core::RefreshDisposition::SizeMismatch)
             {
                 GyanisScribe::Base::Logger::warning(std::format("刷新截图的区域与画布尺寸不符：区域 {}×{}，画布 {}×{}，按不刷新处理", m_lastSelection.width(),
-                                                                m_lastSelection.height(), m_lastCapture.logicalSize.width(), m_lastCapture.logicalSize.height()));
+                                                                m_lastSelection.height(), canvasSize.width(), canvasSize.height()));
             }
             emit messageForUser(GyanisScribe::Base::uiText("本次截图未记录选区，无法刷新截图"), GyanisScribe::Gui::ToastKind::Information);
             return;
         }
 
         // 选区存的是全局逻辑坐标，抓屏要的是屏内坐标：只在传进去这一刻换算一次
-        const auto frame = grabWithAnnotationHidden(m_lastCapture.screenName, GyanisScribe::Core::screenLocalRegion(m_lastSelection, screen->geometry().topLeft()), true);
+        const auto frame = grabWithAnnotationHidden(m_lastCapture.screenName, GyanisScribe::Core::screenLocalRegion(m_lastSelection, screen->geometry().topLeft()));
         if (!frame)
         {
             emit messageForUser(QString::fromStdString(frame.error().message), GyanisScribe::Gui::ToastKind::Danger);
             return;
         }
-        // 这一轮抓到的就是最新那一帧：下一回拖边框重裁必须从它起算。只换画布不换记录的话，
-        // 冻帧还停在刷新之前，重裁会裁出 F5 之前那一张。
+        // 这一轮抓到的就是最新那一帧：只换画布不换记录的话，之后本地裁剪裁的仍是刷新之前那一张
         // 来源仍停在开轮时那一份：F5 只换底图，不重取应用与捕获时刻
         m_lastCapture = *frame;
         m_annotationWindow->refreshCapture(*frame);
     }
 
-    void CaptureCoordinator::cropLastCapture(const QString &screenName, const QRect &globalSelection)
+    void CaptureCoordinator::onCanvasCropped(const QRect &localCanvasRect)
     {
-        auto *screen = screenFor(screenName);
-        if (screen == nullptr || globalSelection.isEmpty())
+        // 没有记账区域（空白画布、没有区域的窗口截图）：裁剪只改画布，不凭空造一个区域，也不记历史
+        if (m_lastSelection.isEmpty())
         {
-            emit messageForUser(GyanisScribe::Base::uiText("本次截图未记录屏幕或选区，无法调整截图范围"), GyanisScribe::Gui::ToastKind::Information);
+            return;
+        }
+        auto *const screen = screenFor(m_lastCapture.screenName);
+        if (screen == nullptr)
+        {
+            // 屏拔掉了就不知道新区域落在哪块屏内：只记一条 warning，不动已有记账
+            GyanisScribe::Base::Logger::warning(std::format("本地裁剪时找不到捕获屏幕 {}，区域记账跳过", m_lastCapture.screenName.toStdString()));
             return;
         }
 
-        const QRect local{globalSelection.topLeft() - screen->geometry().topLeft(), globalSelection.size()};
-
-        // 交互截图带回了整屏冻帧：新范围直接从同一帧裁，画面与用户框选时一致，也不必藏窗再抓
-        if (!m_lastCapture.frozenImage.isNull() && !m_lastCapture.frozenLogicalSize.isEmpty())
-        {
-            Base::CapturedImage source;
-            source.image            = m_lastCapture.frozenImage;
-            source.logicalSize      = m_lastCapture.frozenLogicalSize;
-            source.devicePixelRatio = m_lastCapture.devicePixelRatio;
-            source.screenName       = m_lastCapture.screenName;
-            source.logicalRegion    = m_lastCapture.frozenLogicalRegion;
-            auto cropped            = Core::cropToLogicalRect(source, local);
-            if (cropped)
-            {
-                cropped->frozenImage         = source.image;
-                cropped->frozenLogicalSize   = source.logicalSize;
-                cropped->frozenLogicalRegion = source.logicalRegion;
-                m_lastCapture                = *cropped;
-                m_lastSelection              = globalSelection;
-                Core::rememberRegion(m_dependencies.settings, Core::RegionHistoryEntry{local, screenName});
-                m_annotationWindow->recropAnnotation(m_lastCapture, screen->availableGeometry(), m_lastSelection);
-                return;
-            }
-        }
-
-        // 来源没带冻帧（整屏抓的那几路）：退回重新抓屏；先藏窗，DXGI 抓到的是整块桌面
-        // 重露交给下面的 recropAnnotation 与失败时的 restoreAfterCrop：它们先换画布再显窗
-        const auto frame = grabWithAnnotationHidden(screenName, local, false);
-        if (!frame)
-        {
-            // 抓新范围失败就退回原来那一轮：画布与标注都没动，只把窗口摆回旧几何
-            m_annotationWindow->restoreAfterCrop(m_lastSelection, screen->availableGeometry());
-            emit messageForUser(QString::fromStdString(frame.error().message), GyanisScribe::Gui::ToastKind::Danger);
-            return;
-        }
-
-        m_lastCapture   = *frame;
-        m_lastSelection = globalSelection;
-        Core::rememberRegion(m_dependencies.settings, Core::RegionHistoryEntry{local, screenName});
-        m_annotationWindow->recropAnnotation(m_lastCapture, screen->availableGeometry(), m_lastSelection);
+        m_lastSelection  = GyanisScribe::Core::regionAfterCanvasCrop(m_lastSelection, localCanvasRect);
+        const auto local = GyanisScribe::Core::screenLocalRegion(m_lastSelection, screen->geometry().topLeft());
+        GyanisScribe::Core::rememberRegion(m_dependencies.settings, GyanisScribe::Core::RegionHistoryEntry{local, m_lastCapture.screenName});
     }
 
     void CaptureCoordinator::copyToClipboard(const QImage &image)
