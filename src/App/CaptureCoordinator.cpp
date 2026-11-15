@@ -123,7 +123,7 @@ namespace GyanisScribe::App
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::saveRequested, &m_dependencies.delivery,
                          &GyanisScribe::App::DeliveryCoordinator::saveAndReport);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::pinRequested, this,
-                         [this](const QImage &image) { m_dependencies.pins.pinAt(image, m_lastSelection.topLeft()); });
+                         [this](const QImage &image) { m_dependencies.pins.pinAt(image, m_annotationWindow->geometry().topLeft()); });
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::ocrRequested, &m_dependencies.ocr, &GyanisScribe::App::OcrCoordinator::requestRecognition);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::scanRequested, this, &CaptureCoordinator::scanImage);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::shareRequested, this, &CaptureCoordinator::shareImage);

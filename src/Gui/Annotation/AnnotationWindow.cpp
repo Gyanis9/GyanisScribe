@@ -20,6 +20,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMoveEvent>
+#include <QResizeEvent>
 #include <QScreen>
 #include <QStringList>
 #include <QVBoxLayout>
@@ -39,6 +40,9 @@ namespace
 
     /// 工具栏与信息面板都放不下时，面板从屏幕可用区左上角内缩这么多，逻辑像素
     constexpr int kInfoPanelInset = 12;
+
+    /// 挪窗节拍：16ms 一拍（约 60Hz），与拖边的节拍同档；再密只是把主线程烧在重复帧上
+    constexpr int kWindowMoveIntervalMs = 16;
 
     /**
      * @brief 这一轮来源是不是一项都没拿到
@@ -171,10 +175,19 @@ namespace GyanisScribe::Gui
                          [this](const QRect &globalGeometry)
                          {
                              updateCropPreview(globalGeometry);
-                             // 工具栏与信息面板按拖动中的新范围实时重摆；等松手后的 recrop 再摆，全程都停在旧位置
-                             placeToolbarNextTo(globalGeometry);
-                             placeInfoPanel();
                          });
+        // 挪窗的节拍只在这里：移动事件再多，落在窗口上的也只有每拍最后一帧
+        m_windowMoveTimer.setTimerType(Qt::PreciseTimer);
+        m_windowMoveTimer.setInterval(kWindowMoveIntervalMs);
+        m_windowMoveTimer.setSingleShot(false);
+        QObject::connect(&m_windowMoveTimer, &QTimer::timeout, this, &AnnotationWindow::applyPendingWindowMove);
+        // 图内空白与工具栏空白是搬窗口的两个入口：视图与工具栏只报手指位置，合并与重绘都在窗口这一层
+        QObject::connect(m_view, &AnnotationView::windowMoveStarted, this, &AnnotationWindow::beginWindowMove);
+        QObject::connect(m_view, &AnnotationView::windowMoveRequested, this, &AnnotationWindow::requestWindowMove);
+        QObject::connect(m_view, &AnnotationView::windowMoveFinished, this, &AnnotationWindow::finishWindowMove);
+        QObject::connect(m_toolbar.get(), &AnnotationToolbar::emptyAreaPressed, this, &AnnotationWindow::beginWindowMove);
+        QObject::connect(m_toolbar.get(), &AnnotationToolbar::emptyAreaMoved, this, &AnnotationWindow::requestWindowMove);
+        QObject::connect(m_toolbar.get(), &AnnotationToolbar::emptyAreaReleased, this, &AnnotationWindow::finishWindowMove);
 
         // 四个动作按钮与快捷键汇到同一个出口：谁按的都走 deliver，界面不需要知道来源
         QObject::connect(m_toolbarBridge.get(), &AnnotationToolbarBridge::copyRequested, this, [this] { deliver(ShortcutAction::Copy); });
@@ -256,6 +269,10 @@ namespace GyanisScribe::Gui
 
     void AnnotationWindow::closeAnnotation()
     {
+        // 拖动途中按 Esc：节拍与视图更新开关一起收回，否则下一轮视图会一直停在「不更新」
+        m_windowMoveTimer.stop();
+        m_hasPendingWindowMove = false;
+        m_view->setUpdatesEnabled(true);
         // 工具栏与信息面板都是独立顶层窗：藏这一边不会把它们一起带走
         m_toolbar->hide();
         hideInfoPanel();
@@ -276,8 +293,72 @@ namespace GyanisScribe::Gui
     void AnnotationWindow::moveEvent(QMoveEvent *event)
     {
         QWidget::moveEvent(event);
-        // 面板是独立顶层窗，不会跟着本窗口自动平移；窗口一挪就按工具栏的新位置重摆
+        relayoutAroundWindow();
+    }
+
+    void AnnotationWindow::resizeEvent(QResizeEvent *event)
+    {
+        QWidget::resizeEvent(event);
+        relayoutAroundWindow();
+    }
+
+    void AnnotationWindow::relayoutAroundWindow()
+    {
+        // 跨屏拖动：窗口中心离开了这一轮记下的可用区，就换到新屏那一份，工具栏才不会贴着上一块屏的边
+        if (!m_placedScreenAvailable.contains(geometry().center()))
+        {
+            if (const auto *target = screen(); target != nullptr)
+            {
+                m_placedScreenAvailable = target->availableGeometry();
+            }
+        }
+        // 两块浮层都是独立顶层窗，不会跟着本窗口走：窗口一挪一改尺寸就按新几何重摆一次
+        placeToolbarNextTo(geometry());
         placeInfoPanel();
+    }
+
+    void AnnotationWindow::beginWindowMove(const QPoint &globalPressPoint)
+    {
+        m_windowMoveStartGlobal      = globalPressPoint;
+        m_windowMoveOriginalGeometry = geometry();
+        m_hasPendingWindowMove       = false;
+        // 移动期间视图不重绘：底图与图形一格没变，画了也看不见，逐帧重绘只会把主线程占满
+        m_view->setUpdatesEnabled(false);
+    }
+
+    void AnnotationWindow::requestWindowMove(const QPoint &globalPoint)
+    {
+        m_pendingWindowMoveGlobal = globalPoint;
+        m_hasPendingWindowMove    = true;
+        if (!m_windowMoveTimer.isActive())
+        {
+            // 第一次立即生效：手一推窗口就要跟着走，不能等到下一个节拍
+            m_windowMoveTimer.start();
+            applyPendingWindowMove();
+        }
+    }
+
+    void AnnotationWindow::applyPendingWindowMove()
+    {
+        if (!m_hasPendingWindowMove)
+        {
+            return;
+        }
+        const auto global      = std::exchange(m_pendingWindowMoveGlobal, {});
+        m_hasPendingWindowMove = false;
+        // 只搬位置：尺寸与画布都不动。这里也不夹取，整屏窗口可以按指针拖出屏外
+        move(m_windowMoveOriginalGeometry.topLeft() + (global - m_windowMoveStartGlobal));
+    }
+
+    void AnnotationWindow::finishWindowMove()
+    {
+        m_windowMoveTimer.stop();
+        applyPendingWindowMove();
+        // 松手后窗口不再动，补上移动期间欠下的那一帧
+        m_view->setUpdatesEnabled(true);
+        m_view->update();
+        // 选区跟着窗口走：之后的重抓与预览都以这一刻的窗口为准
+        m_placedSelection = geometry();
     }
 
     void AnnotationWindow::reportClosedOnce()

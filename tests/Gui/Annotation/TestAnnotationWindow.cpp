@@ -101,6 +101,43 @@ namespace
         return captured;
     }
 
+    /**
+     * @brief 数视图上的绘制事件
+     * @details 只断言 updatesEnabled() 不够：它说的是开关，还要确认拖动期间真的一个绘制事件都没来。
+     *          跟着视图一起销毁并在析构里摘掉过滤器，断言中途返回也不会留下悬空指针。
+     */
+    class PaintWatcher final : public QObject
+    {
+    public:
+        explicit PaintWatcher(QWidget *view) : QObject(view), m_view(view)
+        {
+            m_view->installEventFilter(this);
+        }
+
+        ~PaintWatcher() override
+        {
+            m_view->removeEventFilter(this);
+        }
+
+        PaintWatcher(const PaintWatcher &)            = delete;
+        PaintWatcher &operator=(const PaintWatcher &) = delete;
+
+        int count = 0;
+
+    protected:
+        bool eventFilter(QObject *watched, QEvent *event) override
+        {
+            if (event->type() == QEvent::Paint)
+            {
+                ++count;
+            }
+            return QObject::eventFilter(watched, event);
+        }
+
+    private:
+        QWidget *m_view; ///< 被观察的视图，不拥有
+    };
+
     /// 取信息面板上某一项的文本：标签按对象名认，面板没建或找不到那一项时返回空串
     QString panelLabelText(const QWidget &panel, const char *objectName)
     {
@@ -1998,11 +2035,130 @@ TEST_F(AnnotationWindowFixture, SelectToolResizesTheCapturedRegionByDraggingAnEd
 }
 
 /**
- * @brief 钉住「选择」档按住图内空白能整体挪走截图范围
- * @details 内部空白过去只清选中、拖动没反应；现在超过手抖阈值后整窗跟着走，
- *          松手把新范围交给宿主重抓，标注随后按同一段位移平移。
+ * @brief 钉住「选择」档拖图内空白只搬窗口：第一帧立即跟手，节拍只取最后一帧，移动期间不重绘
+ * @details 窗口位置就是编辑器的位置，与截图范围无关：拖动不重抓、不换画布。
+ *          按帧重绘加逐帧搬窗会把主线程占满，所以第一次立即落、之后按 16ms 一拍取最后一帧，
+ *          移动期间连一次绘制事件都不该有——只关更新开关不够，还得确认真的没有绘制。
  */
-TEST_F(AnnotationWindowFixture, SelectToolMovesTheCapturedRegionByDraggingInside)
+TEST_F(AnnotationWindowFixture, WindowMoveIsImmediateThenCoalescedAndRepaintsOnlyOnRelease)
+{
+    auto window            = makeWindow();
+    auto captured          = makeCanvas(QSize(200, 100));
+    captured.logicalRegion = QRect(100, 100, 200, 100);
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+    QApplication::processEvents();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    PaintWatcher paints{view};
+    QApplication::processEvents();
+    paints.count = 0;
+
+    const QRect   original    = window->geometry();
+    const QPointF local       = QPointF{100, 50};
+    const QPointF pressGlobal = view->mapToGlobal(QPoint{100, 50});
+    QMouseEvent   press{QEvent::MouseButtonPress, local, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    QMouseEvent first{QEvent::MouseMove, local + QPointF{5, 0}, pressGlobal + QPointF{5, 0}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &first);
+
+    EXPECT_EQ(window->geometry(), original.translated(5, 0)) << "第一帧没有立即跟手";
+    EXPECT_FALSE(view->updatesEnabled()) << "移动期间视图还在更新";
+    QApplication::processEvents();
+    EXPECT_EQ(paints.count, 0) << "移动期间发生了重绘";
+
+    QMouseEvent second{QEvent::MouseMove, local + QPointF{20, 0}, pressGlobal + QPointF{20, 0}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &second);
+    QTest::qWait(40);
+    EXPECT_EQ(window->geometry(), original.translated(20, 0)) << "节拍上没有落到最后一帧";
+
+    QMouseEvent release{QEvent::MouseButtonRelease, local + QPointF{20, 0}, pressGlobal + QPointF{20, 0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+
+    EXPECT_TRUE(view->updatesEnabled()) << "松手后视图没有恢复更新";
+    EXPECT_EQ(window->geometry(), original.translated(20, 0)) << "松手把手的位置改了";
+    QApplication::processEvents();
+    EXPECT_EQ(paints.count, 1) << "松手后应当只重绘一次";
+}
+
+/**
+ * @brief 钉住一串移动只先落第一帧，节拍后落最后一帧，松手冲刷
+ */
+TEST_F(AnnotationWindowFixture, WindowMoveBurstKeepsOnlyTheLastFrameAndFlushesOnRelease)
+{
+    auto window            = makeWindow();
+    auto captured          = makeCanvas(QSize(200, 100));
+    captured.logicalRegion = QRect(100, 100, 200, 100);
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+    QApplication::processEvents();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    PaintWatcher paints{view};
+    QApplication::processEvents();
+    paints.count = 0;
+
+    const QRect   original    = window->geometry();
+    const QPointF local       = QPointF{100, 50};
+    const QPointF pressGlobal = view->mapToGlobal(QPoint{100, 50});
+    QMouseEvent   press{QEvent::MouseButtonPress, local, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    for (int step = 1; step <= 20; ++step)
+    {
+        const QPointF offset(step, step);
+        QMouseEvent   move{QEvent::MouseMove, local + offset, pressGlobal + offset, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &move);
+    }
+
+    EXPECT_EQ(window->geometry(), original.translated(2, 2)) << "一串移动没有只落第一帧";
+    EXPECT_EQ(paints.count, 0) << "拖动的节拍之间重绘了";
+
+    QTest::qWait(40);
+    EXPECT_EQ(window->geometry(), original.translated(20, 20)) << "节拍上没有落到最后一帧";
+    EXPECT_EQ(paints.count, 0) << "拖动途中重绘了";
+
+    const QPointF releaseOffset{20, 20};
+    QMouseEvent   release{QEvent::MouseButtonRelease, local + releaseOffset, pressGlobal + releaseOffset, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+
+    EXPECT_EQ(window->geometry(), original.translated(20, 20)) << "松手把手的位置改了";
+    EXPECT_TRUE(view->updatesEnabled()) << "松手后视图没有恢复更新";
+    QApplication::processEvents();
+    EXPECT_EQ(paints.count, 1) << "松手冲刷之后应当只重绘一次";
+}
+
+/**
+ * @brief 钉住拖动途中按 Esc 关窗时把视图更新开关一起收回
+ * @details 不收回的话，下一轮开窗视图一直停在「不更新」，画布看着是空的。
+ */
+TEST_F(AnnotationWindowFixture, EscapeDuringWindowMoveRestoresViewUpdates)
+{
+    auto window = makeWindow();
+    window->startAnnotation(makeCanvas(QSize(200, 100)), QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+    QApplication::processEvents();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    const QPointF local       = QPointF{100, 50};
+    const QPointF pressGlobal = view->mapToGlobal(QPoint{100, 50});
+    QMouseEvent   press{QEvent::MouseButtonPress, local, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    QMouseEvent move{QEvent::MouseMove, local + QPointF{10, 0}, pressGlobal + QPointF{10, 0}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &move);
+    ASSERT_FALSE(view->updatesEnabled()) << "拖动还没开始，用例前提不成立";
+
+    pressKeyOn(*window, Qt::Key_Escape);
+
+    EXPECT_TRUE(view->updatesEnabled()) << "拖到一半关窗，视图更新开关没有收回";
+}
+
+/**
+ * @brief 钉住纯挪窗不发起重抓：窗口位置与截图范围是两件事
+ */
+TEST_F(AnnotationWindowFixture, WindowMoveDoesNotRequestRecapture)
 {
     auto window            = makeWindow();
     auto captured          = makeCanvas(QSize(200, 100));
@@ -2011,45 +2167,29 @@ TEST_F(AnnotationWindowFixture, SelectToolMovesTheCapturedRegionByDraggingInside
     window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
     QApplication::processEvents();
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
-
     auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
 
-    int   crops = 0;
-    QRect cropRegion;
-    QObject::connect(window.get(), &GyanisScribe::Gui::AnnotationWindow::cropRequested,
-                     [&crops, &cropRegion](const QString &, const QRect &selection)
-                     {
-                         ++crops;
-                         cropRegion = selection;
-                     });
+    QSignalSpy crops{window.get(), &GyanisScribe::Gui::AnnotationWindow::cropRequested};
 
-    const QPointF pressGlobal = view->mapToGlobal(QPoint{100, 50});
-    const QPointF moveGlobal  = view->mapToGlobal(QPoint{120, 60});
-    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{100, 50}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    const QRect original = window->geometry();
+    QMouseEvent  press{QEvent::MouseButtonPress, QPointF{100, 50}, view->mapToGlobal(QPoint{100, 50}), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
     QApplication::sendEvent(view, &press);
-    QMouseEvent move{QEvent::MouseMove, QPointF{120, 60}, moveGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QMouseEvent move{QEvent::MouseMove, QPointF{120, 60}, view->mapToGlobal(QPoint{120, 60}), Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
     QApplication::sendEvent(view, &move);
+    QTest::qWait(40);
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{120, 60}, view->mapToGlobal(QPoint{120, 60}), Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
     QApplication::processEvents();
 
-    EXPECT_EQ(window->geometry(), QRect(120, 110, 200, 100)) << "拖图内空白没有把整块截图范围带走";
-    EXPECT_EQ(crops, 0) << "还没松手就交出了新范围";
-
-    const auto expectedToolbar = GyanisScribe::Gui::placeToolbar(QRect(0, 0, 1920, 1080), window->toolbar().sizeHint(), QRect(120, 110, 200, 100));
-    ASSERT_TRUE(expectedToolbar.has_value());
-    EXPECT_EQ(window->toolbar().geometry(), expectedToolbar->frame) << "整体移动途中工具栏没有跟着走";
-
-    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{120, 60}, moveGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
-    QApplication::sendEvent(view, &release);
-
-    EXPECT_EQ(crops, 1);
-    EXPECT_EQ(cropRegion, QRect(120, 110, 200, 100)) << "松手交出的新范围不是拖出来的那一块";
+    EXPECT_EQ(window->geometry(), original.translated(20, 10)) << "窗口没有被拖走";
+    EXPECT_EQ(crops.count(), 0) << "整体挪动发起了重抓";
 }
 
 /**
- * @brief 钉住图内单击仍只是清选中：新加的整块移动不能把一次点击变成一次重抓
+ * @brief 钉住图内单击仍只是清选中：新的整体挪动不能把一次点击变成一次搬窗或重抓
  */
-TEST_F(AnnotationWindowFixture, SelectToolClickingInsideOnlyClearsTheShapeSelection)
+TEST_F(AnnotationWindowFixture, ClickInsideBlankWithoutMovingStillClearsSelection)
 {
     auto window            = makeWindow();
     auto captured          = makeCanvas(QSize(200, 100));
@@ -2075,6 +2215,136 @@ TEST_F(AnnotationWindowFixture, SelectToolClickingInsideOnlyClearsTheShapeSelect
     EXPECT_EQ(window->geometry(), before) << "单击把窗口挪走了";
     EXPECT_TRUE(engine().selections().empty()) << "单击空白没有清掉图形的选中";
     EXPECT_EQ(crops, 0) << "单击空白不该发起重抓";
+}
+
+/**
+ * @brief 钉住工具栏空白处按住拖动也能整体搬窗
+ * @details 工具栏是独立浮窗，没有标题栏可拖；空白处是它唯一的拖动入口。
+ *          空白点按 childAt 实找，不假定某个坐标一定是空的。
+ */
+TEST_F(AnnotationWindowFixture, ToolbarBlankDragMovesWindow)
+{
+    auto window = makeWindow();
+    window->startAnnotation(makeCanvas(QSize(200, 100)), QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+    QApplication::processEvents();
+
+    auto &toolbar = window->toolbar();
+    ASSERT_TRUE(toolbar.isVisible());
+
+    QPoint blank{-1, -1};
+    for (int y = 0; y < toolbar.height() && blank.x() < 0; ++y)
+    {
+        for (int x = 0; x < toolbar.width(); ++x)
+        {
+            if (toolbar.childAt(QPoint{x, y}) == nullptr)
+            {
+                blank = QPoint{x, y};
+                break;
+            }
+        }
+    }
+    ASSERT_GE(blank.x(), 0) << "工具栏上找不到不属于任何子控件的空白点";
+
+    const QRect   original    = window->geometry();
+    const QPointF pressGlobal = toolbar.mapToGlobal(blank);
+    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{blank}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(&toolbar, &press);
+    const QPointF moveGlobal = pressGlobal + QPointF{10, 6};
+    QMouseEvent   move{QEvent::MouseMove, QPointF{blank} + QPointF{10, 6}, moveGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(&toolbar, &move);
+
+    EXPECT_EQ(window->geometry(), original.translated(10, 6)) << "拖工具栏空白没有搬动窗口";
+
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{blank} + QPointF{10, 6}, moveGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(&toolbar, &release);
+
+    EXPECT_EQ(window->geometry(), original.translated(10, 6)) << "松手把手的位置改了";
+}
+
+/**
+ * @brief 钉住按在工具栏按钮上不搬窗：按钮上的一拖属于按钮自己
+ */
+TEST_F(AnnotationWindowFixture, ToolbarButtonPressDoesNotMoveWindow)
+{
+    auto window = makeWindow();
+    window->startAnnotation(makeCanvas(QSize(200, 100)), QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+    QApplication::processEvents();
+
+    auto &toolbar = window->toolbar();
+    auto *button  = toolbar.findChild<QToolButton *>(QStringLiteral("annotationColorButton"));
+    ASSERT_NE(button, nullptr);
+
+    const QRect   original = window->geometry();
+    const QPoint  local    = button->mapTo(&toolbar, button->rect().center());
+    const QPointF pressGlobal = toolbar.mapToGlobal(local);
+    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{local}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(&toolbar, &press);
+    const QPointF moveGlobal = pressGlobal + QPointF{15, 9};
+    QMouseEvent   move{QEvent::MouseMove, QPointF{local} + QPointF{15, 9}, moveGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(&toolbar, &move);
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{local} + QPointF{15, 9}, moveGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(&toolbar, &release);
+
+    EXPECT_EQ(window->geometry(), original) << "按在按钮上把窗口拖走了";
+}
+
+/**
+ * @brief 钉住画布溢出时选择档拖空白是平移画布，不是搬窗
+ * @details 长图与超屏截图的本事在平移：这时窗口本身就是整块屏幕大，搬窗没有意义。
+ */
+TEST_F(AnnotationWindowFixture, SelectBlankDragOnOversizedCanvasPansInsteadOfMovingWindow)
+{
+    auto window            = makeWindow();
+    auto captured          = makeCanvas(QSize(600, 400));
+    captured.logicalRegion = QRect(0, 0, 600, 400);
+    window->startAnnotation(captured, QRect(0, 0, 300, 200), QRect(0, 0, 300, 200), QRect(0, 0, 600, 400));
+    QApplication::processEvents();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(view->canvasDisplayRectForTesting().height() > view->height()) << "这张画布没有溢出，用例前提不成立";
+
+    const QRect original = window->geometry();
+    QMouseEvent  press{QEvent::MouseButtonPress, QPointF{100, 50}, view->mapToGlobal(QPoint{100, 50}), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    QMouseEvent move{QEvent::MouseMove, QPointF{80, 40}, view->mapToGlobal(QPoint{80, 40}), Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &move);
+
+    EXPECT_EQ(window->geometry(), original) << "画布溢出时把窗口搬走了";
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(20, 10)) << "画布没有跟着拖动平移";
+
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{80, 40}, view->mapToGlobal(QPoint{80, 40}), Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(20, 10)) << "松手把手的位置改了";
+}
+
+/**
+ * @brief 钉住整屏画布也能把窗口挪出屏幕一部分
+ * @details 移动不做屏内夹取：边界由指针决定，用户可把整屏窗口拖到大半在屏外。
+ */
+TEST_F(AnnotationWindowFixture, FullScreenWindowCanMovePartiallyOffScreen)
+{
+    auto window            = makeWindow();
+    auto captured          = makeCanvas(QSize(1920, 1080));
+    captured.logicalRegion = QRect(0, 0, 1920, 1080);
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(0, 0, 1920, 1080));
+    QApplication::processEvents();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    const QRect original = window->geometry();
+    QMouseEvent  press{QEvent::MouseButtonPress, QPointF{900, 500}, view->mapToGlobal(QPoint{900, 500}), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    QMouseEvent move{QEvent::MouseMove, QPointF{950, 520}, view->mapToGlobal(QPoint{950, 520}), Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &move);
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{950, 520}, view->mapToGlobal(QPoint{950, 520}), Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+
+    EXPECT_EQ(window->geometry(), original.translated(50, 20)) << "整屏窗口被夹住，挪不动";
+    EXPECT_GT(window->geometry().right(), 1920) << "窗口没能越出屏幕一部分";
 }
 
 /**

@@ -27,6 +27,7 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPen>
@@ -1136,6 +1137,44 @@ namespace GyanisScribe::Gui
             const auto *entry = GyanisScribe::Gui::appShortcutEntry(std::get<3>(kToolTable[index]));
             m_toolButtons[index]->setToolTip(entry == nullptr ? text : text + QStringLiteral(" (") + GyanisScribe::Gui::appShortcutText(m_settings, *entry) + QStringLiteral(")"));
         }
+    }
+
+    void AnnotationToolbar::mousePressEvent(QMouseEvent *event)
+    {
+        // 空白的判据是落点不在任何子控件上：按钮、滑块与下拉框各有自己的手势，抢过来就点不动了
+        if (event->button() == Qt::LeftButton && childAt(event->pos()) == nullptr)
+        {
+            m_emptyAreaDragging = true;
+            setCursor(Qt::SizeAllCursor);
+            emit emptyAreaPressed(event->globalPosition().toPoint());
+            event->accept();
+            return;
+        }
+        QWidget::mousePressEvent(event);
+    }
+
+    void AnnotationToolbar::mouseMoveEvent(QMouseEvent *event)
+    {
+        if (m_emptyAreaDragging)
+        {
+            emit emptyAreaMoved(event->globalPosition().toPoint());
+            event->accept();
+            return;
+        }
+        QWidget::mouseMoveEvent(event);
+    }
+
+    void AnnotationToolbar::mouseReleaseEvent(QMouseEvent *event)
+    {
+        if (m_emptyAreaDragging && event->button() == Qt::LeftButton)
+        {
+            m_emptyAreaDragging = false;
+            unsetCursor();
+            emit emptyAreaReleased();
+            event->accept();
+            return;
+        }
+        QWidget::mouseReleaseEvent(event);
     }
 
     void AnnotationToolbar::wheelEvent(QWheelEvent *event)

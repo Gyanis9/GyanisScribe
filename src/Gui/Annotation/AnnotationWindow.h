@@ -14,6 +14,7 @@
 #include "Gui/Annotation/AnnotationToolbar.h"
 #include "Gui/Annotation/AnnotationView.h"
 
+#include <QTimer>
 #include <QWidget>
 
 #include <memory>
@@ -21,6 +22,7 @@
 
 class QCloseEvent;
 class QMoveEvent;
+class QResizeEvent;
 
 namespace GyanisScribe::Base
 {
@@ -142,6 +144,19 @@ namespace GyanisScribe::Gui
 
         /// 浮着的工具栏，测试与调试用它核对摆放
         [[nodiscard]] AnnotationToolbar &toolbar() const noexcept;
+
+        /**
+         * @brief 开始整体挪窗：记住起始全局点并先关掉视图更新
+         * @param globalPressPoint 按下时的全局坐标
+         * @details 挪窗时画面一格没变，每帧重绘是把主线程烧在看不见的工作上。
+         */
+        void beginWindowMove(const QPoint &globalPressPoint);
+
+        /// 收到一帧新的全局坐标：第一次立即落，之后每 16ms 只取最后一帧
+        void requestWindowMove(const QPoint &globalPoint);
+
+        /// 松手：冲刷最后一帧、恢复视图更新并重绘一次，把选区落到最终窗口几何上
+        void finishWindowMove();
 
         /**
          * @brief 引擎当前画布
@@ -335,6 +350,13 @@ namespace GyanisScribe::Gui
          */
         void moveEvent(QMoveEvent *event) override;
 
+        /**
+         * @brief 窗口尺寸变了：工具栏与信息面板按新几何重摆一次
+         * @param event 尺寸事件
+         * @details 拖边与首次摆放都改尺寸，两块浮层不会自己跟着走。
+         */
+        void resizeEvent(QResizeEvent *event) override;
+
     private:
         /// 把标注结果交出去：先收窗口与工具栏，再发对应信号，避免成品图里带上界面；交付完也报 closed()
         void deliver(ShortcutAction action);
@@ -348,8 +370,14 @@ namespace GyanisScribe::Gui
         /// 按记下的选区与屏幕可用区把工具栏摆一次；可见段收放（contextLayoutChanged）后也走这一处
         void placeToolbarForSelection();
 
-        /// 按给定选区摆工具栏：拖边/整体挪动途中每一帧都走这一处，不等重抓回来
+        /// 按给定选区摆工具栏：拖边与挪窗途中每一帧都走这一处，不等重抓回来
         void placeToolbarNextTo(const QRect &selection);
+
+        /// 窗口挪动或改尺寸之后重摆两块浮层；窗口中心换了屏就换一份可用区
+        void relayoutAroundWindow();
+
+        /// 应用待落的那一帧窗口位置；没有待落帧时什么都不做
+        void applyPendingWindowMove();
 
         /// 把当前冻帧与它在桌面上的全局矩形交给视图，重裁放大镜从这一份取样
         void updateCropMagnifierSource();
@@ -387,6 +415,11 @@ namespace GyanisScribe::Gui
         bool                    m_captureWindowWasVisible  = false; ///< 抓屏前标注窗是否露着：恢复时照这一份还回去
         bool                    m_captureToolbarWasVisible = false; ///< 抓屏前工具栏是否露着：恢复时照这一份还回去
         bool                    m_autoPrivacyOnLoad        = false; ///< 下一次载入后是否自动发起隐私打码
+        QPoint                  m_windowMoveStartGlobal;            ///< 按下时的全局坐标
+        QRect                   m_windowMoveOriginalGeometry;       ///< 按下前的窗口几何
+        QPoint                  m_pendingWindowMoveGlobal;          ///< 待落的那一帧全局坐标
+        bool                    m_hasPendingWindowMove = false;     ///< 有没有一帧还没落
+        QTimer                  m_windowMoveTimer;                  ///< 挪窗节拍：16ms 一拍，松手即停
     };
 
 } // namespace GyanisScribe::Gui

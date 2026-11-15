@@ -172,6 +172,19 @@ namespace GyanisScribe::Gui
         /// 拖边框途中每次几何变化都报一次：宿主据此把冻帧裁成实时预览
         void captureResizeMoved(const QRect &globalGeometry);
 
+        /**
+         * @brief 「选择」档按在图内空白、且手指已经挪过手抖阈值：开始整体挪窗
+         * @param globalPressPoint 按下时的全局坐标，宿主按它算位移
+         * @details 视图只报手指的位置；窗口怎么挪、什么时候重绘由宿主决定。
+         */
+        void windowMoveStarted(const QPoint &globalPressPoint);
+
+        /// 挪窗途中每次移动都报一次当前全局坐标：宿主按 16ms 一拍合并落几何
+        void windowMoveRequested(const QPoint &globalPoint);
+
+        /// 挪窗松手：宿主冲刷最后一帧，并把选区落到最终窗口几何上
+        void windowMoveFinished();
+
     public:
         /**
          * @brief 拖边框途中用冻帧里的一块顶替旧画布
@@ -352,10 +365,9 @@ namespace GyanisScribe::Gui
         Core::SelectionGrip m_captureResizeGrip = Core::SelectionGrip::None; ///< 拖的是哪一条边或哪一个角
         QPoint              m_captureResizeStartGlobal;                      ///< 按下时的全局坐标
         QRect               m_captureResizeOriginalGeometry;                 ///< 按下前的窗口几何
-        bool                m_captureMovePending = false;                    ///< 图内空白按住、还没超过手抖阈值
-        bool                m_captureMoving      = false;                    ///< 正在整体挪动截图范围
-        QPoint              m_captureMoveStartGlobal;                        ///< 整体挪动按下时的全局坐标
-        QRect               m_captureMoveOriginalGeometry;                   ///< 整体挪动按下前的窗口几何
+        bool                m_windowMovePending     = false;                 ///< 图内空白按住、还没超过手抖阈值
+        bool                m_windowMoving          = false;                 ///< 正在整体挪窗口
+        QPoint              m_windowMoveStartGlobal;                         ///< 整体挪窗按下时的全局坐标
         QPoint              m_mousePointWidget;                              ///< 最近一次鼠标位置，控件坐标
         CropMagnifierSource m_cropMagnifierSource;                           ///< 重裁放大镜的整屏冻帧
         Core::MagnifierView m_magnifierView = Core::MagnifierView::Narrow;   ///< 这一轮的放大镜视野档

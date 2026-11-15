@@ -371,7 +371,33 @@ namespace GyanisScribe::Gui
         /// 关闭标注窗（工具栏最右那枚 X，与 Esc 同一条收场路）
         void closeClicked();
 
+        /// 在工具栏空白处按下：宿主从这一刻起准备整体挪窗
+        void emptyAreaPressed(const QPoint &globalPoint);
+        /// 空白拖动途中每次移动都报一次当前全局坐标
+        void emptyAreaMoved(const QPoint &globalPoint);
+        /// 空白拖动松手：宿主冲刷最后一帧
+        void emptyAreaReleased();
+
     protected:
+        /**
+         * @brief 在工具栏空白处按下：交给宿主开始整体挪窗
+         * @param event 按下事件
+         * @details 只有落点不在任何子控件上才算空白；按在按钮、滑块或下拉框上时仍旧是它们自己的手势。
+         */
+        void mousePressEvent(QMouseEvent *event) override;
+
+        /**
+         * @brief 空白拖动的每一帧都报一次当前全局坐标
+         * @param event 移动事件
+         */
+        void mouseMoveEvent(QMouseEvent *event) override;
+
+        /**
+         * @brief 松手：结束这一趟空白拖动并恢复光标
+         * @param event 抬起事件
+         */
+        void mouseReleaseEvent(QMouseEvent *event) override;
+
         /**
          * @brief 在颜色按钮上滚滚轮：调当前形状那一格颜色的不透明度
          * @param event 滚轮事件
@@ -508,6 +534,7 @@ namespace GyanisScribe::Gui
         QHash<int, QColor> m_colorsByTool;          ///< 每种形状各记一格颜色（键是 Core::ToolKind 的底层值）；没挑过的形状不在表里
         bool               m_stateIsInitial = true; ///< 还在构造期：起点值不回写配置，坏值要留在文件里让人看得见
         Core::ToolKind     m_activeTool;            ///< 当前工具，用来挡住「重复点同一个工具」的二次信号
+        bool               m_emptyAreaDragging   = false; ///< 在工具栏空白处按着左键正拖窗口
     };
 
 } // namespace GyanisScribe::Gui

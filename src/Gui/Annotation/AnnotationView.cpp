@@ -59,7 +59,7 @@ namespace
     /// 重裁放大镜读数条的高度，逻辑像素
     constexpr int kMagnifierStripHeight = 24;
 
-    /// 图内按住后挪多远算「要整体挪」：几像素的手抖仍按单击清选中处理
+    /// 按住后挪多远算拖动：几像素的手抖仍按单击处理，不搬窗口也不清掉挪窗的机会
     constexpr int kCaptureMoveSlop = 3;
 
     /// 拖动节拍：16ms 一拍（约 60Hz），对齐常见显示器刷新率；再密只是把主线程烧在重复帧上
@@ -704,12 +704,23 @@ namespace GyanisScribe::Gui
         m_engine.clearSelection();
         if (m_engine.activeTool() == Core::ToolKind::Select)
         {
-            // 图内空白按住可整体挪动截图范围；到松手都没超过手抖阈值就仍按单击清选中
-            m_captureMovePending          = true;
-            m_captureMoving               = false;
-            m_captureMoveStartGlobal      = event->globalPosition().toPoint();
-            m_captureMoveOriginalGeometry = window()->geometry();
-            m_mousePointWidget            = event->pos();
+            m_mousePointWidget = event->pos();
+            const auto canvasSize = m_engine.canvas().logicalSize;
+            if (canvasSize.width() > width() || canvasSize.height() > height())
+            {
+                // 画布比视口长时窗口本身就是整屏大：这时拖空白是在长图上找位置，改成平移
+                m_panDragging        = true;
+                m_panDragMoved       = false;
+                m_panButton          = Qt::LeftButton;
+                m_panDragStartGlobal = event->globalPosition().toPoint();
+                m_panDragStartOffset = m_panOffset;
+            } else
+            {
+                // 画布整块看得见：拖空白是搬窗口；没挪过手抖阈值仍按单击清选中
+                m_windowMovePending     = true;
+                m_windowMoving          = false;
+                m_windowMoveStartGlobal = event->globalPosition().toPoint();
+            }
             event->accept();
             return;
         }
@@ -762,23 +773,22 @@ namespace GyanisScribe::Gui
             return;
         }
 
-        if (m_captureMovePending || m_captureMoving)
+        if (m_windowMovePending || m_windowMoving)
         {
-            const auto delta = event->globalPosition().toPoint() - m_captureMoveStartGlobal;
-            if (!m_captureMoving)
+            const auto global = event->globalPosition().toPoint();
+            if (!m_windowMoving)
             {
                 // 几像素的手抖仍是单击：清掉选中是原本的行为，不能顺手把窗口挪走
-                if (std::abs(delta.x()) + std::abs(delta.y()) <= kCaptureMoveSlop)
+                if (std::abs(global.x() - m_windowMoveStartGlobal.x()) + std::abs(global.y() - m_windowMoveStartGlobal.y()) <= kCaptureMoveSlop)
                 {
                     event->accept();
                     return;
                 }
-                m_captureMoving = true;
+                m_windowMoving = true;
+                setCursor(Qt::SizeAllCursor);
+                emit windowMoveStarted(m_windowMoveStartGlobal);
             }
-
-            const auto available = window()->screen() != nullptr ? window()->screen()->availableGeometry() : m_captureMoveOriginalGeometry;
-            const auto moved     = Core::dragRegionByGrip(m_captureMoveOriginalGeometry, Core::SelectionGrip::Inside, delta, available);
-            requestDragGeometry(moved);
+            emit windowMoveRequested(global);
             event->accept();
             return;
         }
@@ -855,16 +865,15 @@ namespace GyanisScribe::Gui
             return;
         }
 
-        if (m_captureMovePending || m_captureMoving)
+        if (m_windowMovePending || m_windowMoving)
         {
-            const bool moved     = m_captureMoving;
-            m_captureMovePending = false;
-            m_captureMoving      = false;
-            flushPendingDragGeometry();
-            update();
+            const bool moved    = m_windowMoving;
+            m_windowMovePending = false;
+            m_windowMoving      = false;
             if (moved)
             {
-                emit captureResized(window()->geometry());
+                setCursor(Qt::ArrowCursor);
+                emit windowMoveFinished();
             }
             event->accept();
             return;
