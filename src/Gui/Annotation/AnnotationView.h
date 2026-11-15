@@ -22,6 +22,7 @@
 
 #include <array>
 
+class QEvent;
 class QResizeEvent;
 class QTextEdit;
 class QWheelEvent;
@@ -136,8 +137,17 @@ namespace GyanisScribe::Gui
         /**
          * @brief 视口尺寸变了，把平移偏移夹回新的可动范围
          * @param event 尺寸事件
+         * @details 视口大小决定了画布还整不整块看得见，裁剪抓点的悬停判定要跟着重算。
          */
         void resizeEvent(QResizeEvent *event) override;
+
+        /**
+         * @brief 光标离开视图：把裁剪抓点收起来
+         * @param event 离开事件
+         * @details 离开之后「离哪条边最近」不再有意义，这里把记下的光标位置挪出抓点容差，
+         *          之后任何重绘触发都不会按旧位置把抓点亮回来。
+         */
+        void leaveEvent(QEvent *event) override;
 
         /**
          * @brief 拦行内输入框的 Esc、Ctrl+回车与失焦
@@ -204,6 +214,9 @@ namespace GyanisScribe::Gui
 
         /// 画布此刻的平移偏移，逻辑像素
         [[nodiscard]] QPoint panOffsetForTesting() const noexcept;
+
+        /// 裁剪抓点此刻是否显形：只在选择档、画布整块看得见、光标贴着画布边界时为真
+        [[nodiscard]] bool canvasGripsVisibleForTesting() const noexcept;
 
         /// 画布此刻在控件里的矩形
         [[nodiscard]] QRect canvasDisplayRectForTesting() const;
@@ -276,12 +289,16 @@ namespace GyanisScribe::Gui
          * @brief 画屏幕边框与选择档抓点
          * @param painter 画笔
          * @param canvasRect 画布在控件里的矩形；提示线只画它露在视口里的那几条边
-         * @details 抓点沿画布边界摆，且只在光标靠近边界时显形；本地裁剪拖动期间改摆到窗口边缘。
+         * @details 抓点沿画布边界摆，是否显形看 m_canvasGripsVisible（悬停时由 refreshCanvasGripHover 重算），
+         *          本地裁剪拖动期间改摆到窗口边缘。
          */
         void paintCaptureFrame(QPainter &painter, const QRect &canvasRect);
 
         /// 画布此刻是否整块落在视口里：只有这种时候才允许本地裁剪
         [[nodiscard]] bool canvasFullyVisible() const;
+
+        /// 按此刻的光标位置重算裁剪抓点该不该显形；状态变了才重绘，逐帧移动不重画
+        void refreshCanvasGripHover();
 
         /**
          * @brief 记下这一帧该落到的平移偏移，按显示节拍应用
@@ -297,7 +314,7 @@ namespace GyanisScribe::Gui
         void flushPendingPanOffset();
 
         /**
-         * @brief 重裁放大镜这一刻的几何
+         * @brief 本地裁剪放大镜这一刻的几何
          * @details 像素插图、读数条与取样范围出自同一次布局：画与判据各算一遍就会「看着在框里、实际缺一块」。
          */
         struct CropMagnifierGeometry
@@ -343,6 +360,7 @@ namespace GyanisScribe::Gui
         bool                m_windowMoving      = false;                   ///< 正在整体挪窗口
         QPoint              m_windowMoveStartGlobal;                       ///< 整体挪窗按下时的全局坐标
         QPoint              m_mousePointWidget;                            ///< 最近一次鼠标位置，控件坐标
+        bool                m_canvasGripsVisible = false;                  ///< 裁剪抓点此刻是否显形：绘制只读这一份，不再按光标现算
         Core::MagnifierView m_magnifierView = Core::MagnifierView::Narrow; ///< 这一轮的放大镜视野档
         QTimer              m_dragUpdateTimer;                             ///< 拖动节拍：16ms 一拍，松手即停
         QRect               m_pendingCropGeometry;                         ///< 待落的那一帧裁剪几何

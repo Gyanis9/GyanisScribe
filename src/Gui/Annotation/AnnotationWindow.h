@@ -378,7 +378,7 @@ namespace GyanisScribe::Gui
         /// 收起信息面板：收场、交付与开关关掉都走这一处，面板对象留着下一轮再用
         void hideInfoPanel() noexcept;
 
-        /// 用户亲手收起了信息面板：记下本轮不再自动复活，抓屏恢复与重裁都照这一条办
+        /// 用户亲手收起了信息面板：记下本轮不再自动复活，抓屏恢复与本地裁剪都照这一条办
         void handleInfoPanelClosed();
 
         Core::IAnnotationEngine                 &m_engine;              ///< 标注引擎，不拥有
@@ -392,7 +392,7 @@ namespace GyanisScribe::Gui
         Core::CaptureSourceInfo m_sourceInfo;                       ///< 本轮截图的来源：应用、窗口标题、屏幕与捕获时刻；没有来源的轮次留空
         bool                    m_closedReported           = false; ///< 这一轮开窗已经报过 closed：交付出口与 Esc/X 共用一个收场
         bool                    m_roundActive              = false; ///< 这一轮标注是否还在编辑：startAnnotation 置真，收场置假
-        bool                    m_infoPanelClosedByUser    = false; ///< 本轮用户亲手收起了信息面板：抓屏恢复与重裁都不把它带回来
+        bool                    m_infoPanelClosedByUser    = false; ///< 本轮用户亲手收起了信息面板：抓屏恢复与本地裁剪都不把它带回来
         bool                    m_captureWindowWasVisible  = false; ///< 抓屏前标注窗是否露着：恢复时照这一份还回去
         bool                    m_captureToolbarWasVisible = false; ///< 抓屏前工具栏是否露着：恢复时照这一份还回去
         bool                    m_autoPrivacyOnLoad        = false; ///< 下一次载入后是否自动发起隐私打码

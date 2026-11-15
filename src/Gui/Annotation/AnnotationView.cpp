@@ -53,10 +53,10 @@ namespace
     /// 输入框的高度下限，逻辑像素：至少装得下一行与光标
     constexpr int kTextEditorMinimumHeight = 24;
 
-    /// 重裁放大镜的边框线宽，逻辑像素：与截图遮罩那一枚同档
+    /// 本地裁剪放大镜的边框线宽，逻辑像素：与截图遮罩那一枚同档
     constexpr int kMagnifierPenWidth = 2;
 
-    /// 重裁放大镜读数条的高度，逻辑像素
+    /// 本地裁剪放大镜读数条的高度，逻辑像素
     constexpr int kMagnifierStripHeight = 24;
 
     /// 按住后挪多远算拖动：几像素的手抖仍按单击处理，不搬窗口也不清掉挪窗的机会
@@ -190,6 +190,8 @@ namespace GyanisScribe::Gui
                          [this]
                          {
                              clampPanOffset();
+                             // 换了画布尺寸，「整块看得见」可能跟着变，抓点要按新画布重算
+                             refreshCanvasGripHover();
                              update();
                          });
     }
@@ -346,13 +348,9 @@ namespace GyanisScribe::Gui
         if (m_localCropping)
         {
             gripRect = viewRect;
-        } else if (canvasFullyVisible())
+        } else if (m_canvasGripsVisible)
         {
-            const auto hoveredGrip = Core::gripAt(canvasRect, m_mousePointWidget, Core::kSelectionGripTolerance);
-            if (hoveredGrip != Core::SelectionGrip::None && hoveredGrip != Core::SelectionGrip::Inside)
-            {
-                gripRect = canvasRect;
-            }
+            gripRect = canvasRect;
         }
         if (gripRect.isEmpty())
         {
@@ -377,6 +375,23 @@ namespace GyanisScribe::Gui
     {
         const auto canvasSize = m_engine.canvas().logicalSize;
         return !canvasSize.isEmpty() && canvasSize.width() <= width() && canvasSize.height() <= height();
+    }
+
+    void AnnotationView::refreshCanvasGripHover()
+    {
+        bool visible = false;
+        if (m_engine.activeTool() == Core::ToolKind::Select && canvasFullyVisible())
+        {
+            const auto grip = Core::gripAt(currentDisplayRect(), m_mousePointWidget, Core::kSelectionGripTolerance);
+            visible         = grip != Core::SelectionGrip::None && grip != Core::SelectionGrip::Inside;
+        }
+        // 状态没变就不重绘：鼠标在画布上逐帧移动，抓点该不该显形大多时候是同一个答案
+        if (visible == m_canvasGripsVisible)
+        {
+            return;
+        }
+        m_canvasGripsVisible = visible;
+        update();
     }
 
     void AnnotationView::requestCropGeometry(const QRect &geometry)
@@ -509,6 +524,11 @@ namespace GyanisScribe::Gui
     QPoint AnnotationView::panOffsetForTesting() const noexcept
     {
         return m_panOffset;
+    }
+
+    bool AnnotationView::canvasGripsVisibleForTesting() const noexcept
+    {
+        return m_canvasGripsVisible;
     }
 
     QRect AnnotationView::canvasDisplayRectForTesting() const
@@ -667,7 +687,17 @@ namespace GyanisScribe::Gui
     {
         // 视口变了可动范围也跟着变：夹一次，免得停在越界的偏移上
         clampPanOffset();
+        // 视口大小决定画布还整不整块看得见，抓点的悬停判定要按新尺寸重算
+        refreshCanvasGripHover();
         QWidget::resizeEvent(event);
+    }
+
+    void AnnotationView::leaveEvent(QEvent *event)
+    {
+        // 光标走了，「离哪条边最近」不再有意义：挪到抓点容差之外，之后任何重绘都不会按旧位置把抓点亮回来
+        m_mousePointWidget = QPoint{-Core::kSelectionGripTolerance - 1, -Core::kSelectionGripTolerance - 1};
+        refreshCanvasGripHover();
+        QWidget::leaveEvent(event);
     }
 
     void AnnotationView::mousePressEvent(QMouseEvent *event)
@@ -694,7 +724,7 @@ namespace GyanisScribe::Gui
         const auto point  = toCanvasPoint(event->pos(), rect, m_engine.canvas().logicalSize);
         m_lastCanvasPoint = point;
 
-        // 手柄先于窗口抓点：图形手柄可能正落在窗口边缘的抓点带里，那一点用户要拉的是图形
+        // 手柄先于裁剪抓点：图形手柄可能正落在画布边缘的抓点带里，那一点用户要拉的是图形
         if (const auto handle = handleAt(event->pos()); handle != Core::SelectionHandle::None)
         {
             if (auto begun = m_engine.beginSelectionDrag(handle, point); begun)
@@ -803,6 +833,7 @@ namespace GyanisScribe::Gui
     void AnnotationView::mouseMoveEvent(QMouseEvent *event)
     {
         m_mousePointWidget = event->pos();
+        refreshCanvasGripHover();
 
         if (m_panDragging)
         {

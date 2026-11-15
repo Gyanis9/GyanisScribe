@@ -2498,6 +2498,65 @@ TEST_F(AnnotationWindowFixture, LongCanvasDoesNotShowOrStartCropGrips)
 }
 
 /**
+ * @brief 钉住裁剪抓点跟着悬停显形，且只在状态翻转时重绘
+ * @details 开窗时光标并不在画布边缘，抓点不该亮；贴到边界才亮并重绘一次；
+ *          停在同一片抓点带里继续移动不重绘；回到画布中央与离开视图都收起来并重绘。
+ *          抓点是不是真的画出来另取一小块窗口像素核对：只看状态位查不出绘制有没有读它。
+ */
+TEST_F(AnnotationWindowFixture, CropGripsFollowTheHoverAndRepaintOnlyOnChange)
+{
+    auto window            = makeWindow();
+    auto captured          = makeCanvas(QSize(200, 100));
+    captured.logicalRegion = QRect(100, 100, 200, 100);
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+    QApplication::processEvents();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_EQ(view->size(), QSize(200, 100)) << "视图没铺满窗口，控件坐标与画布坐标对不上";
+
+    // 左边中点那一枚抓点及其上下几行：整块比对，单个像素容易正压在提示线上
+    const auto leftGripPatch = [view] { return view->grab().toImage().copy(QRect{0, 45, 7, 9}); };
+
+    PaintWatcher paints{view};
+    QApplication::processEvents();
+    EXPECT_FALSE(view->canvasGripsVisibleForTesting()) << "开窗后光标还没进来，抓点就亮着了";
+    const auto idlePatch = leftGripPatch();
+
+    // 每次从投递前的计数起算：取像素的 grab() 自己也可能带出一次重绘，绝对计数会把它算进来
+    const auto hover = [&](const QPoint &point)
+    {
+        const int  before = paints.count;
+        QMouseEvent move{QEvent::MouseMove, QPointF{point}, view->mapToGlobal(point), Qt::NoButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &move);
+        QApplication::processEvents();
+        return paints.count - before;
+    };
+
+    EXPECT_EQ(hover(QPoint{100, 50}), 0) << "光标在画布中央也重绘了";
+    EXPECT_FALSE(view->canvasGripsVisibleForTesting()) << "光标在画布中央，抓点不该亮";
+
+    EXPECT_EQ(hover(QPoint{0, 50}), 1) << "抓点亮起来没有重绘一次";
+    EXPECT_TRUE(view->canvasGripsVisibleForTesting()) << "光标贴到画布左边界，抓点没亮";
+    EXPECT_NE(leftGripPatch(), idlePatch) << "状态位说抓点亮了，画面上却没画出来";
+
+    EXPECT_EQ(hover(QPoint{4, 52}), 0) << "状态没变却按帧重绘";
+    EXPECT_TRUE(view->canvasGripsVisibleForTesting()) << "同一条边上换了个点，抓点不该收起来";
+
+    EXPECT_EQ(hover(QPoint{100, 50}), 1) << "抓点收起来没有重绘一次";
+    EXPECT_FALSE(view->canvasGripsVisibleForTesting()) << "光标回到画布中央，抓点还亮着";
+
+    ASSERT_EQ(hover(QPoint{0, 50}), 1) << "抓点没有跟着再亮一次";
+    ASSERT_TRUE(view->canvasGripsVisibleForTesting()) << "光标又贴回边界，抓点没再亮";
+    const int beforeLeave = paints.count;
+    QEvent    leave{QEvent::Leave};
+    QApplication::sendEvent(view, &leave);
+    QApplication::processEvents();
+    EXPECT_EQ(paints.count - beforeLeave, 1) << "离开视图没有把抓点收起来重绘";
+    EXPECT_FALSE(view->canvasGripsVisibleForTesting()) << "光标离开视图，抓点还亮着";
+}
+
+/**
  * @brief 钉住裁剪放大镜从当前画布取样，不再看整屏冻帧
  * @details 冻帧铺洋红、画布灰：放大镜中心是灰才说明取样源已经换成引擎画布。
  */
@@ -3077,9 +3136,9 @@ TEST_F(AnnotationWindowFixture, BorderlessInlineEditorResizesToItsContent)
 }
 
 /**
- * @brief 钉住贴着窗口边缘的图形手柄优先于窗口抓点
- * @details 上边中点手柄落在窗口上边八格抓点带里：按下这一点时用户要拉的是图形。
- *          先问窗口抓点会把这一趟变成重裁截图范围，图形一动不动而窗口整体挪走。
+ * @brief 钉住贴着窗口边缘的图形手柄优先于裁剪抓点
+ * @details 上边中点手柄落在画布上边八格抓点带里：按下这一点时用户要拉的是图形。
+ *          先问裁剪抓点会把这一趟变成缩小画布，图形一动不动而窗口整体挪走。
  *          按下点取两者命中区的交集（手柄圆心在 y=10，窗口上边带在 y<=8），
  *          拖动方向朝窗口左上，两条路的产物一眼分得开。
  */
@@ -3117,7 +3176,7 @@ TEST_F(AnnotationWindowFixture, EdgeHandleBeatsWindowGrip)
     const auto frameAfter = engine().selectionFrame();
     ASSERT_TRUE(frameAfter.has_value());
     // 上边手柄只动上沿：上沿往上走，下沿与左右两边留在原处
-    EXPECT_LT((*frameAfter)[0].y(), (*frameBefore)[0].y() - 5.0) << "拖上边中点手柄没把上沿拉上去：这一按被当成了重裁窗口";
+    EXPECT_LT((*frameAfter)[0].y(), (*frameBefore)[0].y() - 5.0) << "拖上边中点手柄没把上沿拉上去：这一按被当成了本地裁剪";
     EXPECT_DOUBLE_EQ((*frameAfter)[4].y(), (*frameBefore)[4].y()) << "拉上沿把下沿也带走了：拖的不是上边手柄";
     EXPECT_DOUBLE_EQ((*frameAfter)[0].x(), (*frameBefore)[0].x()) << "拉上沿改了左边：拖的不是上边手柄";
     EXPECT_EQ(window->geometry(), windowBefore) << "按下图形手柄却挪走了窗口";
