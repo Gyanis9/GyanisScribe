@@ -28,6 +28,7 @@
 #include "Main/AppController.h"
 
 #include "App/CaptureIntent.h"
+#include "Base/Logger.h"
 #include "Base/Text.h"
 #include "Core/Capture/IScreenCaptureSource.h"
 #include "Core/Capture/RegionHistory.h"
@@ -78,7 +79,9 @@
 #include <chrono>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -454,10 +457,10 @@ namespace GyanisScribe
                 return frame;
             }
 
-            /// 造一帧铺满整块屏的假屏：整屏这一路按屏几何记区域，刷新要求画布与屏同形
+            /// 造一帧铺满整块屏的假屏：帧里的区域按屏内坐标记，刷新按屏几何比对
             [[nodiscard]] static Base::CapturedImage makeFullScreenFrame(const QScreen &screen)
             {
-                Base::CapturedImage frame = makeFrame(screen.name(), screen.geometry());
+                Base::CapturedImage frame = makeFrame(screen.name(), QRect{QPoint{0, 0}, screen.geometry().size()});
                 frame.logicalSize         = screen.geometry().size();
                 frame.image               = QImage(screen.geometry().size(), QImage::Format_ARGB32_Premultiplied);
                 frame.image.fill(QColor(36, 87, 166));
@@ -1979,6 +1982,124 @@ namespace GyanisScribe
         EXPECT_EQ(window.geometry(), geometry) << "F5 抓失败后标注窗换了位置";
         EXPECT_EQ(messages, 1) << "F5 抓失败的原因没有说给用户";
         EXPECT_TRUE(said.contains(QStringLiteral("这一帧没抓到"))) << said.toStdString();
+    }
+
+    /**
+     * @brief 钉住长截图那一轮的 F5 只提示重新截取，不按区域重抓
+     * @details 长图是拼接出来的：按一块区域重抓只会得到那块屏，换上去就把长图截短了。
+     *          种类由生产入口 startLong 摆进去（拼接帧要用户滚屏才交得出来），判据落在抓帧计数与提示文案上。
+     */
+    TEST_F(AppControllerFixture, RefreshOnALongCapturePointsToRecapture)
+    {
+        m_frameScreenName = m_realScreenName;
+        makeController();
+
+        auto *screen = QGuiApplication::primaryScreen();
+        ASSERT_NE(screen, nullptr);
+        auto &window = m_controller->capture().annotationWindow();
+        m_controller->capture().startFullScreen(App::CaptureIntent::Annotate);
+        ASSERT_TRUE(window.isVisible()) << "标注窗没开起来，后面的判据无从谈起";
+
+        m_controller->capture().startLong();
+        ASSERT_NE(visibleCaptureOverlay(), nullptr) << "长截图入口没铺出遮罩，这一轮的种类多半也没写进去";
+
+        int     messages = 0;
+        QString said;
+        QObject::connect(&m_controller->capture(), &GyanisScribe::App::CaptureCoordinator::messageForUser, &m_controller->capture(),
+                         [&messages, &said](const QString &text, GyanisScribe::Gui::ToastKind)
+                         {
+                             ++messages;
+                             said = text;
+                         });
+
+        const auto callsBefore = m_source->screenCalls;
+        window.refreshRequested();
+
+        EXPECT_EQ(m_source->screenCalls, callsBefore) << "长截图的 F5 还是重抓了一块屏：换上去的长图会被截短";
+        EXPECT_EQ(messages, 1) << "长截图的 F5 没说明为什么不能刷新";
+        EXPECT_EQ(said, Base::uiText("滚动长截图无法刷新截图，请重新截取")) << said.toStdString();
+
+        // 收掉遮罩：本格只借入口把种类摆成长图，不真的滚屏
+        QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(visibleCaptureOverlay(), &escape);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+
+    /**
+     * @brief 钉住画布与记账区域尺寸对不上时 F5 不抓帧、给出提示并在日志里留一条 warning
+     * @details 整屏种类把区域记成整块屏，而这一轮的假帧只有 64×48：两者对不上说明画布已经换过，
+     *          按旧区域重抓只会把画面贴到别处。提示文案与「没记选区」那条相同，日志里的 warning 是两条路的分界。
+     */
+    TEST_F(AppControllerFixture, RefreshRefusesWhenTheCanvasSizeNoLongerMatchesTheRegion)
+    {
+        m_frameScreenName = m_realScreenName;
+        makeController();
+
+        auto *screen = QGuiApplication::primaryScreen();
+        ASSERT_NE(screen, nullptr);
+        ASSERT_NE(screen->geometry().size(), QSize(kFrameWidth, kFrameHeight)) << "这块屏恰好就是假帧的尺寸，本格摆不出尺寸不符";
+
+        auto &window = m_controller->capture().annotationWindow();
+        m_controller->capture().startFullScreen(App::CaptureIntent::Annotate);
+        ASSERT_TRUE(window.isVisible()) << "标注窗没开起来，后面的判据无从谈起";
+        ASSERT_EQ(window.canvas().logicalSize, QSize(kFrameWidth, kFrameHeight)) << "画布不是假帧的尺寸，本格摆不出尺寸不符";
+
+        const auto      logDirectory = std::filesystem::temp_directory_path() / "GyanisScribe-TestAppController-RefreshSizeMismatch-logs";
+        std::error_code ignored;
+        std::filesystem::remove_all(logDirectory, ignored);
+        ASSERT_TRUE(Base::Logger::initialize(logDirectory).has_value()) << "用例自带的日志目录建不出来";
+
+        int     messages = 0;
+        QString said;
+        QObject::connect(&m_controller->capture(), &GyanisScribe::App::CaptureCoordinator::messageForUser, &m_controller->capture(),
+                         [&messages, &said](const QString &text, GyanisScribe::Gui::ToastKind)
+                         {
+                             ++messages;
+                             said = text;
+                         });
+
+        const auto callsBefore = m_source->screenCalls;
+        window.refreshRequested();
+        // 先把 logger 收掉再去读文件：sink 是带缓冲的，边写边读会把「这行到没到盘上」交给了调度
+        Base::Logger::shutdown();
+
+        std::ifstream     input(logDirectory / "GyanisScribe.log", std::ios::binary);
+        const std::string logText{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+
+        EXPECT_EQ(m_source->screenCalls, callsBefore) << "尺寸不符的 F5 还是抓了一帧：新画面会贴到别处";
+        EXPECT_EQ(messages, 1) << "尺寸不符的 F5 没给用户一句";
+        EXPECT_EQ(said, Base::uiText("本次截图未记录选区，无法刷新截图")) << said.toStdString();
+        EXPECT_NE(logText.find("刷新截图的区域与画布尺寸不符"), std::string::npos) << "尺寸不符没有留 warning：事后分不清这句提示是没选区还是尺寸变了";
+    }
+
+    /**
+     * @brief 钉住空白画布的 F5 直接说「本次截图未记录选区」，不抓帧
+     * @details 空白画布不是桌面上的任何一块：没有区域可重抓，抓一帧反而把桌面一角贴到白板上。
+     */
+    TEST_F(AppControllerFixture, RefreshOnABlankCanvasSaysNoRegionWasRecorded)
+    {
+        makeController();
+
+        auto &capture = m_controller->capture();
+        auto &window  = capture.annotationWindow();
+        capture.startBlankCanvas();
+        ASSERT_TRUE(window.isVisible()) << "空白画布没开起来，后面的判据无从谈起";
+
+        int     messages = 0;
+        QString said;
+        QObject::connect(&capture, &App::CaptureCoordinator::messageForUser, &capture,
+                         [&messages, &said](const QString &text, GyanisScribe::Gui::ToastKind)
+                         {
+                             ++messages;
+                             said = text;
+                         });
+
+        const auto callsBefore = m_source->screenCalls;
+        window.refreshRequested();
+
+        EXPECT_EQ(m_source->screenCalls, callsBefore) << "空白画布的 F5 抓了屏：白板会被换成桌面一角";
+        EXPECT_EQ(messages, 1) << "空白画布的 F5 没说明为什么不能刷新";
+        EXPECT_EQ(said, Base::uiText("本次截图未记录选区，无法刷新截图")) << said.toStdString();
     }
 
     /**
