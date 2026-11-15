@@ -85,3 +85,14 @@ TEST(AnnotationWindowLayout, RegionThatCannotFitStillCenters)
                                                 QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040});
     EXPECT_EQ(window, QRect(860, 470, 200, 100)) << "区域跨出屏边后没退回居中";
 }
+
+/**
+ * @brief 钉住超尺寸画布没有区域时贴屏左边
+ * @details 没有区域可对齐，横向只能取屏左边；取屏左下角或居中都会把条子摆到意外位置。
+ */
+TEST(AnnotationWindowLayout, OversizedCanvasWithNoRegionAnchorsToScreenLeft)
+{
+    const QRect window = layoutAnnotationWindow(QSize{600, 5000}, QRect{}, QRect{0, 0, 1920, 1080},
+                                                QRect{0, 0, 1920, 1040});
+    EXPECT_EQ(window, QRect(0, 0, 600, 1080)) << "超尺寸画布没贴屏左边与屏顶";
+}
