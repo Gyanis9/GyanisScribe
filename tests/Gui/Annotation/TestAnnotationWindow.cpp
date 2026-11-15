@@ -2499,21 +2499,25 @@ TEST_F(AnnotationWindowFixture, LongCanvasDoesNotShowOrStartCropGrips)
 
 /**
  * @brief 钉住裁剪抓点跟着悬停显形，且只在状态翻转时重绘
- * @details 开窗时光标并不在画布边缘，抓点不该亮；贴到边界才亮并重绘一次；
- *          停在同一片抓点带里继续移动不重绘；回到画布中央与离开视图都收起来并重绘。
+ * @details 按生产默认的选择档开窗：载入画布与改窗口尺寸都会算一次抓点，那时指针还没进来，
+ *          抓点不能按默认的 (0,0) 亮在第一帧上；贴到边界才亮并重绘一次；
+ *          停在同一片抓点带里继续移动不重绘；回到画布中央与离开视图都收起来并重绘；
+ *          重开一轮也不沿用上一轮的悬停状态。
  *          抓点是不是真的画出来另取一小块窗口像素核对：只看状态位查不出绘制有没有读它。
  */
 TEST_F(AnnotationWindowFixture, CropGripsFollowTheHoverAndRepaintOnlyOnChange)
 {
+    // 工具要在开窗之前就切好：生产默认就是选择档，开窗路径上那两次重算都按它走
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
     auto window            = makeWindow();
     auto captured          = makeCanvas(QSize(200, 100));
     captured.logicalRegion = QRect(100, 100, 200, 100);
     window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
     QApplication::processEvents();
-    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
     auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
     ASSERT_EQ(view->size(), QSize(200, 100)) << "视图没铺满窗口，控件坐标与画布坐标对不上";
+    ASSERT_EQ(engine().activeTool(), ToolKind::Select) << "开窗后的工具不是选择档，用例前提不成立";
 
     // 左边中点那一枚抓点及其上下几行：整块比对，单个像素容易正压在提示线上
     const auto leftGripPatch = [view] { return view->grab().toImage().copy(QRect{0, 45, 7, 9}); };
@@ -2521,7 +2525,7 @@ TEST_F(AnnotationWindowFixture, CropGripsFollowTheHoverAndRepaintOnlyOnChange)
     PaintWatcher paints{view};
     QApplication::processEvents();
     EXPECT_FALSE(view->canvasGripsVisibleForTesting()) << "开窗后光标还没进来，抓点就亮着了";
-    const auto idlePatch = leftGripPatch();
+    const auto openPatch = leftGripPatch();
 
     // 每次从投递前的计数起算：取像素的 grab() 自己也可能带出一次重绘，绝对计数会把它算进来
     const auto hover = [&](const QPoint &point)
@@ -2538,13 +2542,14 @@ TEST_F(AnnotationWindowFixture, CropGripsFollowTheHoverAndRepaintOnlyOnChange)
 
     EXPECT_EQ(hover(QPoint{0, 50}), 1) << "抓点亮起来没有重绘一次";
     EXPECT_TRUE(view->canvasGripsVisibleForTesting()) << "光标贴到画布左边界，抓点没亮";
-    EXPECT_NE(leftGripPatch(), idlePatch) << "状态位说抓点亮了，画面上却没画出来";
+    EXPECT_NE(leftGripPatch(), openPatch) << "状态位说抓点亮了，画面上却没画出来";
 
     EXPECT_EQ(hover(QPoint{4, 52}), 0) << "状态没变却按帧重绘";
     EXPECT_TRUE(view->canvasGripsVisibleForTesting()) << "同一条边上换了个点，抓点不该收起来";
 
     EXPECT_EQ(hover(QPoint{100, 50}), 1) << "抓点收起来没有重绘一次";
     EXPECT_FALSE(view->canvasGripsVisibleForTesting()) << "光标回到画布中央，抓点还亮着";
+    EXPECT_EQ(leftGripPatch(), openPatch) << "开窗那一帧已经画着抓点：悬停判定没管住绘制";
 
     ASSERT_EQ(hover(QPoint{0, 50}), 1) << "抓点没有跟着再亮一次";
     ASSERT_TRUE(view->canvasGripsVisibleForTesting()) << "光标又贴回边界，抓点没再亮";
@@ -2554,6 +2559,14 @@ TEST_F(AnnotationWindowFixture, CropGripsFollowTheHoverAndRepaintOnlyOnChange)
     QApplication::processEvents();
     EXPECT_EQ(paints.count - beforeLeave, 1) << "离开视图没有把抓点收起来重绘";
     EXPECT_FALSE(view->canvasGripsVisibleForTesting()) << "光标离开视图，抓点还亮着";
+
+    // 再贴回边界把状态置成「指针在视图里、抓点正亮着」，然后重开一轮：这套状态不能跟着过来
+    ASSERT_EQ(hover(QPoint{0, 50}), 1) << "抓点没有为下一轮的准备再亮一次";
+    auto nextCanvas          = makeCanvas(QSize(160, 90));
+    nextCanvas.logicalRegion = QRect(200, 200, 160, 90);
+    window->startAnnotation(nextCanvas, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(200, 200, 160, 90));
+    QApplication::processEvents();
+    EXPECT_FALSE(view->canvasGripsVisibleForTesting()) << "新一轮开窗沿用了上一轮的悬停状态";
 }
 
 /**

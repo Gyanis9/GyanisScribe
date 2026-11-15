@@ -6,6 +6,7 @@
 #include "Base/Text.h"
 #include "Gui/Theme/DesignTokens.h"
 
+#include <QEnterEvent>
 #include <QFontMetrics>
 #include <QFontMetricsF>
 #include <QMouseEvent>
@@ -380,7 +381,9 @@ namespace GyanisScribe::Gui
     void AnnotationView::refreshCanvasGripHover()
     {
         bool visible = false;
-        if (m_engine.activeTool() == Core::ToolKind::Select && canvasFullyVisible())
+        // 指针没进过视图就不判：开窗时视图会在载入与改尺寸里各算一次，
+        // 那时记下的位置只是默认值，按它判会把抓点亮在第一帧上
+        if (m_pointerInside && m_engine.activeTool() == Core::ToolKind::Select && canvasFullyVisible())
         {
             const auto grip = Core::gripAt(currentDisplayRect(), m_mousePointWidget, Core::kSelectionGripTolerance);
             visible         = grip != Core::SelectionGrip::None && grip != Core::SelectionGrip::Inside;
@@ -392,6 +395,14 @@ namespace GyanisScribe::Gui
         }
         m_canvasGripsVisible = visible;
         update();
+    }
+
+    void AnnotationView::resetCanvasGripHover()
+    {
+        m_pointerInside = false;
+        // 位置也挪到抓点容差之外：进入事件先于第一次移动，不清位置的话进窗时会按上一轮的点判
+        m_mousePointWidget = QPoint{-Core::kSelectionGripTolerance - 1, -Core::kSelectionGripTolerance - 1};
+        refreshCanvasGripHover();
     }
 
     void AnnotationView::requestCropGeometry(const QRect &geometry)
@@ -692,16 +703,25 @@ namespace GyanisScribe::Gui
         QWidget::resizeEvent(event);
     }
 
+    void AnnotationView::enterEvent(QEnterEvent *event)
+    {
+        // 指针进来了才允许判抓点：窗口正好开在光标底下时，先到的是这一声
+        m_pointerInside = true;
+        refreshCanvasGripHover();
+        QWidget::enterEvent(event);
+    }
+
     void AnnotationView::leaveEvent(QEvent *event)
     {
-        // 光标走了，「离哪条边最近」不再有意义：挪到抓点容差之外，之后任何重绘都不会按旧位置把抓点亮回来
-        m_mousePointWidget = QPoint{-Core::kSelectionGripTolerance - 1, -Core::kSelectionGripTolerance - 1};
-        refreshCanvasGripHover();
+        // 光标走了，「离哪条边最近」不再有意义：按「不在视图内」收起来，之后任何重绘都不会把抓点亮回来
+        resetCanvasGripHover();
         QWidget::leaveEvent(event);
     }
 
     void AnnotationView::mousePressEvent(QMouseEvent *event)
     {
+        // 按得着就说明指针在视图里：单击不带移动时也要把悬停判定放行
+        m_pointerInside = true;
         // 中键或空格加左键是临时抓手：任何工具档下都只平移画布，不落笔、不清选中、不挪窗口
         if (event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && m_spacePanActive))
         {
@@ -832,6 +852,8 @@ namespace GyanisScribe::Gui
 
     void AnnotationView::mouseMoveEvent(QMouseEvent *event)
     {
+        // 收得到移动就说明指针在视图里：抓点的悬停判定从这一帧起才有意义
+        m_pointerInside    = true;
         m_mousePointWidget = event->pos();
         refreshCanvasGripHover();
 

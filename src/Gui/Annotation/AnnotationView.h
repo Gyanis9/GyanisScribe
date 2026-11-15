@@ -22,6 +22,7 @@
 
 #include <array>
 
+class QEnterEvent;
 class QEvent;
 class QResizeEvent;
 class QTextEdit;
@@ -142,9 +143,16 @@ namespace GyanisScribe::Gui
         void resizeEvent(QResizeEvent *event) override;
 
         /**
+         * @brief 光标进入视图：放行裁剪抓点的悬停判定
+         * @param event 进入事件
+         * @details 指针没进过视图时任何重绘都不该摆出抓点，进来才允许按位置判。
+         */
+        void enterEvent(QEnterEvent *event) override;
+
+        /**
          * @brief 光标离开视图：把裁剪抓点收起来
          * @param event 离开事件
-         * @details 离开之后「离哪条边最近」不再有意义，这里把记下的光标位置挪出抓点容差，
+         * @details 离开之后「离哪条边最近」不再有意义，这里按「不在视图内」重算一次，
          *          之后任何重绘触发都不会按旧位置把抓点亮回来。
          */
         void leaveEvent(QEvent *event) override;
@@ -211,6 +219,13 @@ namespace GyanisScribe::Gui
 
         /// 把平移偏移夹回可动范围；画布换了尺寸时先清零，免得新画布一开窗就停在旧位置上
         void clampPanOffset();
+
+        /**
+         * @brief 按「指针不在视图内」收起裁剪抓点
+         * @details 离场与新一轮开窗都走这里。只清显形位而不清位置的话，下一次重绘还会按
+         *          上一轮留下的坐标把抓点亮回来。
+         */
+        void resetCanvasGripHover();
 
         /// 画布此刻的平移偏移，逻辑像素
         [[nodiscard]] QPoint panOffsetForTesting() const noexcept;
@@ -359,7 +374,8 @@ namespace GyanisScribe::Gui
         bool                m_windowMovePending = false;                   ///< 图内空白按住、还没超过手抖阈值
         bool                m_windowMoving      = false;                   ///< 正在整体挪窗口
         QPoint              m_windowMoveStartGlobal;                       ///< 整体挪窗按下时的全局坐标
-        QPoint              m_mousePointWidget;                            ///< 最近一次鼠标位置，控件坐标
+        QPoint              m_mousePointWidget;                            ///< 抓点与放大镜用的最近指针位置，控件坐标；离开视图时挪到抓点容差外，表示不在视图内
+        bool                m_pointerInside      = false;                  ///< 指针是否进过视图：没进来过就不摆抓点，免得开窗时按默认的 (0,0) 误判
         bool                m_canvasGripsVisible = false;                  ///< 裁剪抓点此刻是否显形：绘制只读这一份，不再按光标现算
         Core::MagnifierView m_magnifierView = Core::MagnifierView::Narrow; ///< 这一轮的放大镜视野档
         QTimer              m_dragUpdateTimer;                             ///< 拖动节拍：16ms 一拍，松手即停

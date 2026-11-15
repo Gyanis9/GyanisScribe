@@ -214,6 +214,8 @@ namespace GyanisScribe::Gui
         m_closedReported = false;
         // 上一轮若停在挪窗途中，这里再收一次作为兜底：节拍、视图更新与两处标志都不该跨轮次
         resetWindowMoveState();
+        // 裁剪抓点同样不跨轮次：新一轮的指针还没进来，不能按上一轮的位置先亮出来
+        m_view->resetCanvasGripHover();
         // 面板也重新评估：上一轮用户亲手收起的那一块不该继续压着这一轮
         m_infoPanelClosedByUser = false;
         // 轮次守卫跟着开窗重新立起来：上一轮关窗后留下的画布还在引擎里，不能拿它当「还在编辑」
