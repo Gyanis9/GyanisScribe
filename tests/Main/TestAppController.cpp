@@ -454,6 +454,16 @@ namespace GyanisScribe
                 return frame;
             }
 
+            /// 造一帧铺满整块屏的假屏：整屏这一路按屏几何记区域，刷新要求画布与屏同形
+            [[nodiscard]] static Base::CapturedImage makeFullScreenFrame(const QScreen &screen)
+            {
+                Base::CapturedImage frame = makeFrame(screen.name(), screen.geometry());
+                frame.logicalSize         = screen.geometry().size();
+                frame.image               = QImage(screen.geometry().size(), QImage::Format_ARGB32_Premultiplied);
+                frame.image.fill(QColor(36, 87, 166));
+                return frame;
+            }
+
             /// 用替身把控制器支起来：延时、去向与「未保存也进历史」都从上面那几格字段读
             /// @param restorePins 这一档要不要把上次的贴图摆回来；默认与常驻启动一致
             void makeController(const bool restorePins = true)
@@ -1843,7 +1853,7 @@ namespace GyanisScribe
         ASSERT_EQ(window.canvas().image.pixelColor(kFrameWidth / 2, kFrameHeight / 2), red) << "起始帧不是那一张红的";
 
         m_source->setFrame(makeFrame(m_frameScreenName, region, green));
-        window.refreshRequested(screen->name(), region);
+        window.refreshRequested();
         EXPECT_EQ(window.canvas().image.pixelColor(kFrameWidth / 2, kFrameHeight / 2), green) << "F5 之后画布没换成新帧";
 
         const QRect newLocal    = QRect{4, 4, 20, 16};
@@ -1870,6 +1880,7 @@ namespace GyanisScribe
         auto *screen = QGuiApplication::primaryScreen();
         ASSERT_NE(screen, nullptr);
         auto &window = m_controller->capture().annotationWindow();
+        m_source->setFrame(makeFullScreenFrame(*screen));
         m_controller->capture().startFullScreen(App::CaptureIntent::Annotate);
         ASSERT_TRUE(window.isVisible()) << "标注窗没开起来，后面的判据无从谈起";
         ASSERT_TRUE(window.toolbar().isVisible()) << "工具栏没跟着摆出来，后面的判据无从谈起";
@@ -1883,7 +1894,7 @@ namespace GyanisScribe
         };
 
         const auto callsBefore = m_source->screenCalls;
-        window.refreshRequested(screen->name(), m_frameRegion);
+        window.refreshRequested();
 
         EXPECT_EQ(m_source->screenCalls, callsBefore + 1) << "F5 没有重抓这一块";
         EXPECT_TRUE(sawWindowHidden) << "抓帧时标注窗还在屏上：新底图会把它自己拍进去";
@@ -1925,7 +1936,7 @@ namespace GyanisScribe
         EXPECT_TRUE(sawPanelHidden) << "重裁抓帧时信息面板还在屏上";
         EXPECT_TRUE(window.isInfoPanelVisible()) << "重裁抓完没把信息面板放回来";
 
-        window.refreshRequested(screen->name(), m_frameRegion);
+        window.refreshRequested();
         EXPECT_EQ(grabs, 2) << "F5 没有重抓这一块";
         EXPECT_TRUE(sawPanelHidden) << "F5 抓帧时信息面板还在屏上：选区铺满时会把它烘进底图";
         EXPECT_TRUE(window.isInfoPanelVisible()) << "F5 抓完没把信息面板放回来";
@@ -1945,6 +1956,7 @@ namespace GyanisScribe
         auto *screen = QGuiApplication::primaryScreen();
         ASSERT_NE(screen, nullptr);
         auto &window = m_controller->capture().annotationWindow();
+        m_source->setFrame(makeFullScreenFrame(*screen));
         m_controller->capture().startFullScreen(App::CaptureIntent::Annotate);
         ASSERT_TRUE(window.isVisible()) << "标注窗没开起来，后面的判据无从谈起";
         ASSERT_TRUE(window.toolbar().isVisible()) << "工具栏没跟着摆出来，后面的判据无从谈起";
@@ -1960,7 +1972,7 @@ namespace GyanisScribe
                          });
 
         m_source->failNextScreenGrab(Base::Error{Base::ErrorCode::ScreenUnavailable, "替身：这一帧没抓到"});
-        window.refreshRequested(screen->name(), m_frameRegion);
+        window.refreshRequested();
 
         EXPECT_TRUE(window.isVisible()) << "F5 抓失败后标注窗消失了";
         EXPECT_TRUE(window.toolbar().isVisible()) << "F5 抓失败后工具栏没回来";

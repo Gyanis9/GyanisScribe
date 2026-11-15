@@ -460,7 +460,7 @@ int main(int argc, char *argv[])
         captured.devicePixelRatio = 1.0;
         captured.screenName       = QStringLiteral("UiShot");
         captured.logicalRegion    = kMockupWindow;
-        annotationWindow.startAnnotation(captured, QRect{0, 0, kDesktopSize.width(), 760}, kMockupWindow);
+        annotationWindow.startAnnotation(captured, QRect{QPoint{0, 0}, kDesktopSize}, QRect{0, 0, kDesktopSize.width(), 760}, kMockupWindow);
         if (!drawSampleAnnotations(engine))
         {
             std::fprintf(stderr, "sample annotations rejected by the engine\n");
