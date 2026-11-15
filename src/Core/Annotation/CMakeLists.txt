@@ -8,6 +8,8 @@ set_property(GLOBAL APPEND PROPERTY GyanisScribeCoreSources
         ${CMAKE_CURRENT_LIST_DIR}/AnnotationShape.h
         ${CMAKE_CURRENT_LIST_DIR}/AnnotationTool.cpp
         ${CMAKE_CURRENT_LIST_DIR}/AnnotationTool.h
+        ${CMAKE_CURRENT_LIST_DIR}/AnnotationWindowLayout.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/AnnotationWindowLayout.h
         ${CMAKE_CURRENT_LIST_DIR}/ArrowTool.cpp
         ${CMAKE_CURRENT_LIST_DIR}/ArrowTool.h
         ${CMAKE_CURRENT_LIST_DIR}/BlankCanvas.cpp

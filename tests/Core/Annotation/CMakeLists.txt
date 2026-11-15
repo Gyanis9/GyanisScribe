@@ -3,6 +3,7 @@ add_executable(TestCoreAnnotation
         TestAnnotationTools.cpp
         TestAnnotationPalette.cpp
         TestAnnotationTransform.cpp
+        TestAnnotationWindowLayout.cpp
         TestBlankCanvas.cpp)
 
 target_link_libraries(TestCoreAnnotation PRIVATE
