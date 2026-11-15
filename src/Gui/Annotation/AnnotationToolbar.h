@@ -378,6 +378,14 @@ namespace GyanisScribe::Gui
         /// 空白拖动松手：宿主冲刷最后一帧
         void emptyAreaReleased();
 
+    public:
+        /**
+         * @brief 放弃这一趟空白拖动：清掉拖动标志并把光标交回默认
+         * @details 宿主在松手冲刷之后与收场时各调一次。标志留着的话，下一次按在按钮上
+         *          仍会被当成还在拖空白，整条工具栏会一直跟着指针走。
+         */
+        void cancelEmptyAreaDrag();
+
     protected:
         /**
          * @brief 在工具栏空白处按下：交给宿主开始整体挪窗
@@ -462,6 +470,15 @@ namespace GyanisScribe::Gui
 
         /// 这个窗口内落点是否在颜色按钮上（滚轮调不透明度的唯一入口）
         [[nodiscard]] bool overColorRow(const QPoint &localPoint) const;
+
+        /**
+         * @brief 这个落点是不是工具栏上的空白
+         * @param localPoint 工具栏内坐标
+         * @return 落点不属于按钮、滑块、下拉框与分组竖线时为真
+         * @details 分组竖线设了鼠标穿透，childAt 会跳过它，几何上按在线上其实仍按在控件上：
+         *          不单独判它，按在竖线上一拖就把整扇窗口搬走了。
+         */
+        [[nodiscard]] bool isEmptyArea(const QPoint &localPoint) const;
 
         /// 把当前不透明度写进自定义按钮的提示：读数要有出口，不然「滚了一下到底改没改」只能靠画一笔去看
         void updateOpacityHint();

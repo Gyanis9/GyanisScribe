@@ -773,7 +773,8 @@ namespace GyanisScribe::Gui
             return;
         }
 
-        if (m_windowMovePending || m_windowMoving)
+        // 左键按着才算搬窗：悬停只换光标，不搬窗口
+        if ((m_windowMovePending || m_windowMoving) && event->buttons().testFlag(Qt::LeftButton))
         {
             const auto global = event->globalPosition().toPoint();
             if (!m_windowMoving)
@@ -832,6 +833,17 @@ namespace GyanisScribe::Gui
             return;
         }
         QWidget::mouseMoveEvent(event);
+    }
+
+    void AnnotationView::cancelWindowMove()
+    {
+        if (!m_windowMovePending && !m_windowMoving)
+        {
+            return;
+        }
+        m_windowMovePending = false;
+        m_windowMoving      = false;
+        setCursor(Qt::ArrowCursor);
     }
 
     void AnnotationView::mouseReleaseEvent(QMouseEvent *event)

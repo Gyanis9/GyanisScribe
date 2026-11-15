@@ -212,6 +212,8 @@ namespace GyanisScribe::Gui
     {
         // 新一轮开窗重新计收场：上一轮报过的 closed 不该压住这一轮
         m_closedReported = false;
+        // 上一轮若停在挪窗途中，这里再收一次作为兜底：节拍、视图更新与两处标志都不该跨轮次
+        resetWindowMoveState();
         // 面板也重新评估：上一轮用户亲手收起的那一块不该继续压着这一轮
         m_infoPanelClosedByUser = false;
         // 轮次守卫跟着开窗重新立起来：上一轮关窗后留下的画布还在引擎里，不能拿它当「还在编辑」
@@ -269,10 +271,6 @@ namespace GyanisScribe::Gui
 
     void AnnotationWindow::closeAnnotation()
     {
-        // 拖动途中按 Esc：节拍与视图更新开关一起收回，否则下一轮视图会一直停在「不更新」
-        m_windowMoveTimer.stop();
-        m_hasPendingWindowMove = false;
-        m_view->setUpdatesEnabled(true);
         // 工具栏与信息面板都是独立顶层窗：藏这一边不会把它们一起带走
         m_toolbar->hide();
         hideInfoPanel();
@@ -352,13 +350,26 @@ namespace GyanisScribe::Gui
 
     void AnnotationWindow::finishWindowMove()
     {
-        m_windowMoveTimer.stop();
+        // 松手落在两个节拍之间时最后一帧还没落：先冲刷，停下来的才是光标停下的那个位置
         applyPendingWindowMove();
+        // 松手之后这一轮挪窗到此为止：节拍、视图更新与两处标志一起收回
+        resetWindowMoveState();
         // 松手后窗口不再动，补上移动期间欠下的那一帧
-        m_view->setUpdatesEnabled(true);
         m_view->update();
         // 选区跟着窗口走：之后的重抓与预览都以这一刻的窗口为准
         m_placedSelection = geometry();
+    }
+
+    void AnnotationWindow::resetWindowMoveState()
+    {
+        // 停表并丢掉待落的那一帧：收场之后不该再有一次 move() 把窗口搬回去
+        m_windowMoveTimer.stop();
+        m_hasPendingWindowMove = false;
+        // 视图与工具栏各自清掉挪窗标志与光标：留着的话下一轮鼠标一划进视图就会按旧起点搬窗
+        m_view->cancelWindowMove();
+        m_toolbar->cancelEmptyAreaDrag();
+        // 移动期间关掉的视图更新要在这里打开，否则下一轮画布会一直不绘制
+        m_view->setUpdatesEnabled(true);
     }
 
     void AnnotationWindow::reportClosedOnce()
@@ -371,6 +382,9 @@ namespace GyanisScribe::Gui
         m_closedReported = true;
         // 收场之后这一轮不再可编辑：迟到的异步结果靠它认出窗已经关了
         m_roundActive = false;
+        // 拖到一半就收场（交付、Esc/X、系统关窗）：挪窗留下的状态全在这里收回，
+        // 交付与关闭两条路都经过这一处，不必各收一半
+        resetWindowMoveState();
         // 面板是独立顶层窗，收场时一并藏起：交付、Esc/X 与系统关窗都汇到这一处
         hideInfoPanel();
         emit closed();

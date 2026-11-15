@@ -187,6 +187,13 @@ namespace GyanisScribe::Gui
 
     public:
         /**
+         * @brief 放弃这一趟挪窗：清掉图内空白按下的两个标志并把光标交回箭头
+         * @details 宿主在松手冲刷之后与收场时各调一次。标志留着的话，下一次鼠标划进视图
+         *          会按上一轮记下的起点接着搬窗，看起来像窗口自己跟着指针跑。
+         */
+        void cancelWindowMove();
+
+        /**
          * @brief 拖边框途中用冻帧里的一块顶替旧画布
          * @param frame 整屏冻帧；QImage 隐式共享，这里不会再复制一份像素
          * @param sourceRect 这次要画的那一块，冻帧的物理像素坐标

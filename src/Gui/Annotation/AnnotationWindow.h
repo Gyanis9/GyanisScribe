@@ -379,6 +379,14 @@ namespace GyanisScribe::Gui
         /// 应用待落的那一帧窗口位置；没有待落帧时什么都不做
         void applyPendingWindowMove();
 
+        /**
+         * @brief 收回一轮挪窗留下的全部状态
+         * @details 停节拍、丢掉待落的那一帧，把视图的更新开关重新打开，并让视图与工具栏各自清掉
+         *          挪窗标志与光标。松手、交付与收场都经过这里：只藏窗口的话，视图会停在「不更新」，
+         *          下一个鼠标移动还会按上一轮的起点把窗口拖到指针下。
+         */
+        void resetWindowMoveState();
+
         /// 把当前冻帧与它在桌面上的全局矩形交给视图，重裁放大镜从这一份取样
         void updateCropMagnifierSource();
 

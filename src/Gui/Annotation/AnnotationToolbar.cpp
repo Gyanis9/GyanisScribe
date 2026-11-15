@@ -1139,10 +1139,37 @@ namespace GyanisScribe::Gui
         }
     }
 
+    bool AnnotationToolbar::isEmptyArea(const QPoint &localPoint) const
+    {
+        // 按钮、滑块与下拉框各有自己的手势，抢过来就点不动了
+        if (childAt(localPoint) != nullptr)
+        {
+            return false;
+        }
+        // 分组竖线设了鼠标穿透，上面那次 childAt 会跳过它：几何上按在线上仍按在控件上
+        for (const auto *child: findChildren<QWidget *>(QString{}, Qt::FindDirectChildrenOnly))
+        {
+            if (!child->isHidden() && child->testAttribute(Qt::WA_TransparentForMouseEvents) && child->geometry().contains(localPoint))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void AnnotationToolbar::cancelEmptyAreaDrag()
+    {
+        if (!m_emptyAreaDragging)
+        {
+            return;
+        }
+        m_emptyAreaDragging = false;
+        unsetCursor();
+    }
+
     void AnnotationToolbar::mousePressEvent(QMouseEvent *event)
     {
-        // 空白的判据是落点不在任何子控件上：按钮、滑块与下拉框各有自己的手势，抢过来就点不动了
-        if (event->button() == Qt::LeftButton && childAt(event->pos()) == nullptr)
+        if (event->button() == Qt::LeftButton && isEmptyArea(event->pos()))
         {
             m_emptyAreaDragging = true;
             setCursor(Qt::SizeAllCursor);
