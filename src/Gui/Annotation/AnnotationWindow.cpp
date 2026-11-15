@@ -14,6 +14,7 @@
 #include "Base/Types.h"
 
 #include <QCloseEvent>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QLabel>
@@ -618,8 +619,38 @@ namespace GyanisScribe::Gui
         m_view->setCropPreview(m_frozenImage, clipped, shapeOrigin, previewLogicalSize);
     }
 
+    void AnnotationWindow::keyReleaseEvent(QKeyEvent *event)
+    {
+        if (event->key() == Qt::Key_Space && !event->isAutoRepeat() && m_view != nullptr)
+        {
+            m_view->setSpacePanActive(false);
+        }
+        QWidget::keyReleaseEvent(event);
+    }
+
+    void AnnotationWindow::changeEvent(QEvent *event)
+    {
+        // 手松开在别的窗口上时收不到抬起键：本窗一失去激活就当作松开，免得回来一拖就成了平移
+        if (event->type() == QEvent::WindowDeactivate && m_view != nullptr)
+        {
+            m_view->setSpacePanActive(false);
+        }
+        QWidget::changeEvent(event);
+    }
+
     void AnnotationWindow::keyPressEvent(QKeyEvent *event)
     {
+        // 空格是临时抓手：按住时左拖平移画布，与当前工具无关。自动重复的按键不算新的一次按下
+        if (event->key() == Qt::Key_Space && event->modifiers() == Qt::NoModifier)
+        {
+            if (!event->isAutoRepeat() && m_view != nullptr)
+            {
+                m_view->setSpacePanActive(true);
+            }
+            event->accept();
+            return;
+        }
+
         // 序号工具在用的时候：`+`/`-` 改下一个号、`0` 回到自动编号。改号本身不动画布，
         // 点一下就能看见新号落在牌子上；别的工具在用时不认，把键交回 Qt
         if (m_engine.activeTool() == Core::ToolKind::Number && event->modifiers() == Qt::NoModifier)

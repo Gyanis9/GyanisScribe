@@ -24,7 +24,9 @@
 
 #include <array>
 
+class QResizeEvent;
 class QTextEdit;
+class QWheelEvent;
 
 namespace GyanisScribe::Gui
 {
@@ -135,6 +137,19 @@ namespace GyanisScribe::Gui
         void mouseDoubleClickEvent(QMouseEvent *event) override;
 
         /**
+         * @brief 滚轮平移画布
+         * @param event 滚轮事件
+         * @details 一格走固定逻辑像素，`Shift` 把纵向滚轮切成横滚；只有画布比视口长的那个轴会动。
+         */
+        void wheelEvent(QWheelEvent *event) override;
+
+        /**
+         * @brief 视口尺寸变了，把平移偏移夹回新的可动范围
+         * @param event 尺寸事件
+         */
+        void resizeEvent(QResizeEvent *event) override;
+
+        /**
          * @brief 拦行内输入框的 Esc、Ctrl+回车与失焦
          * @param watched 被观察对象
          * @param event 事件
@@ -190,6 +205,22 @@ namespace GyanisScribe::Gui
 
         /// 重裁拖边时放大镜读数条的矩形（控件坐标）；不画时为空
         [[nodiscard]] QRect cropMagnifierReadoutRectForTesting() const;
+
+        /**
+         * @brief 空格此刻是否按着
+         * @param active true 表示按住空格：任何工具档下的左拖都改成平移画布
+         * @details 空格由窗口转发进来：焦点在行内输入框时按键先被输入框吃掉，这里就不会被置起。
+         */
+        void setSpacePanActive(bool active);
+
+        /// 把平移偏移夹回可动范围；画布换了尺寸时先清零，免得新画布一开窗就停在旧位置上
+        void clampPanOffset();
+
+        /// 画布此刻的平移偏移，逻辑像素
+        [[nodiscard]] QPoint panOffsetForTesting() const noexcept;
+
+        /// 画布此刻在控件里的矩形
+        [[nodiscard]] QRect canvasDisplayRectForTesting() const;
 
     private:
         /**
@@ -261,8 +292,25 @@ namespace GyanisScribe::Gui
         QSizeF  m_cropPreviewLogicalSize; ///< 预览图对应的逻辑尺寸
         bool    m_hasCropPreview = false; ///< 是否正在显示预览
 
-        /// 画屏幕边框与选择档抓点：正常出图与重裁预览共用同一笔
-        void paintCaptureFrame(QPainter &painter);
+        /**
+         * @brief 画屏幕边框与选择档抓点：正常出图与重裁预览共用同一笔
+         * @param painter 画笔
+         * @param canvasRect 画布在控件里的矩形；提示线只画它露在视口里的那几条边
+         */
+        void paintCaptureFrame(QPainter &painter, const QRect &canvasRect);
+
+        /**
+         * @brief 记下这一帧该落到的平移偏移，按显示节拍应用
+         * @param offset 这一帧的目标偏移，逻辑像素
+         * @details 与拖窗口共用同一个节拍：第一次立即生效，之后一根节拍内只取最后一帧。
+         */
+        void requestPanOffset(const QPoint &offset);
+
+        /// 应用待落的那一帧偏移并重绘；没有待落帧时什么都不做
+        void applyPendingPanOffset();
+
+        /// 松手时把最后一帧冲刷掉：不能让画布停在节拍之间
+        void flushPendingPanOffset();
 
         /**
          * @brief 重裁放大镜这一刻的几何
@@ -290,7 +338,7 @@ namespace GyanisScribe::Gui
          * @brief 记下这一帧该落到的窗口几何，按显示节拍应用
          * @param geometry 这一帧算出的目标几何
          * @details 高回报率鼠标一秒能发上千个移动事件，每个事件都 setGeometry + 整窗重绘 +
-         *          重摆工具栏会把主线程占满。第一次立即生效，之后按 8ms 一拍只取最后一帧。
+         *          重摆工具栏会把主线程占满。第一次立即生效，之后按 16ms 一拍只取最后一帧。
          */
         void requestDragGeometry(const QRect &geometry);
 
@@ -311,9 +359,20 @@ namespace GyanisScribe::Gui
         QPoint              m_mousePointWidget;                              ///< 最近一次鼠标位置，控件坐标
         CropMagnifierSource m_cropMagnifierSource;                           ///< 重裁放大镜的整屏冻帧
         Core::MagnifierView m_magnifierView = Core::MagnifierView::Narrow;   ///< 这一轮的放大镜视野档
-        QTimer              m_dragUpdateTimer;                               ///< 拖动节拍：8ms 一拍，松手即停
+        QTimer              m_dragUpdateTimer;                               ///< 拖动节拍：16ms 一拍，松手即停
         QRect               m_pendingDragGeometry;                           ///< 待落的那一帧窗口几何
         bool                m_hasPendingDragGeometry = false;                ///< 有没有一帧还没落
+
+        bool                m_spacePanActive      = false;       ///< 空格此刻按着：左拖改成平移画布
+        bool                m_panDragging         = false;       ///< 中键或空格加左键正拖着画布
+        bool                m_panDragMoved        = false;       ///< 这一趟拖动已经超过手抖阈值
+        Qt::MouseButton     m_panButton           = Qt::NoButton; ///< 这一趟平移按的是哪个键
+        QPoint              m_panDragStartGlobal;                ///< 平移按下时的全局坐标
+        QPoint              m_panDragStartOffset;                ///< 平移按下前的偏移
+        QPoint              m_panOffset;                         ///< 画布往左上方滚出的距离，逻辑像素
+        QSize               m_panCanvasSize;                     ///< 上一张画布的尺寸：换了尺寸就把偏移清零
+        QPoint              m_pendingPanOffset;                  ///< 待落的那一帧平移偏移
+        bool                m_hasPendingPanOffset = false;       ///< 有没有一帧偏移还没落
     };
 
 } // namespace GyanisScribe::Gui

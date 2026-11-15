@@ -306,6 +306,20 @@ namespace GyanisScribe::Gui
         void keyPressEvent(QKeyEvent *event) override;
 
         /**
+         * @brief 键盘松开：松开空格就把临时抓手交回去
+         * @param event 按键事件
+         * @details 与按下同一条路：焦点在行内输入框时空格被它吃掉，这里也就收不到抬起。
+         */
+        void keyReleaseEvent(QKeyEvent *event) override;
+
+        /**
+         * @brief 窗口状态变了：失去激活时当空格已经松开
+         * @param event 状态事件
+         * @details 松开在别的窗口上时收不到抬起键，不在这里复位的话，回到本窗一拖就成了平移。
+         */
+        void changeEvent(QEvent *event) override;
+
+        /**
          * @brief 系统关窗（Alt+F4、任务栏关闭）也走与 Esc/X 同一条收场路
          * @param event 关闭事件
          * @details 只 hide 的话轮次守卫还立着，迟到的隐私识别结果仍可能开审核并往看不见的画布上落笔；

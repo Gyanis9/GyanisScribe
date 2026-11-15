@@ -13,11 +13,13 @@
 #include <QPen>
 #include <QPolygonF>
 #include <QRectF>
+#include <QResizeEvent>
 #include <QTextCursor>
 #include <QTextDocument>
 #include "Gui/Controls/TextEdit.h"
 
 #include <QTextEdit>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -60,8 +62,11 @@ namespace
     /// 图内按住后挪多远算「要整体挪」：几像素的手抖仍按单击清选中处理
     constexpr int kCaptureMoveSlop = 3;
 
-    /// 拖动节拍：8ms 一拍（约 125Hz），高于多数显示器刷新率；再密只是把主线程烧在重复帧上
-    constexpr int kDragUpdateIntervalMs = 8;
+    /// 拖动节拍：16ms 一拍（约 60Hz），对齐常见显示器刷新率；再密只是把主线程烧在重复帧上
+    constexpr int kDragUpdateIntervalMs = 16;
+
+    /// 滚轮一格的平移距离，逻辑像素：与多数的看图工具同档，一屏长图滚十来格就走完
+    constexpr int kWheelPanStep = 48;
 
     /// 提交前削掉尾巴上的空行：多半是「敲完回车就提交」带出来的，留着会在图形里多出一行空白
     QString textWithoutTrailingBlankLines(const QString &text)
@@ -119,7 +124,10 @@ namespace GyanisScribe::Gui
     {
         setMouseTracking(true);
         setCursor(Qt::ArrowCursor);
+        // 整窗自己铺底：画布比视口小时四周要露主题底色，不该让系统先刷一遍窗口白
+        setAttribute(Qt::WA_OpaquePaintEvent);
         // 拖动节拍常开：移动事件只记最后一帧，落几何与重绘都排在拍上；松手时冲刷并停表
+        m_dragUpdateTimer.setTimerType(Qt::PreciseTimer);
         m_dragUpdateTimer.setInterval(kDragUpdateIntervalMs);
         m_dragUpdateTimer.setSingleShot(false);
         QObject::connect(&m_dragUpdateTimer, &QTimer::timeout, this,
@@ -129,9 +137,19 @@ namespace GyanisScribe::Gui
                              {
                                  applyPendingDragGeometry();
                              }
+                             if (m_hasPendingPanOffset)
+                             {
+                                 applyPendingPanOffset();
+                             }
                          });
-        // 引擎的图形变了就重绘：这里不缓存合成图，在途的那一条也要立刻看得见
-        QObject::connect(&engine, &Core::IAnnotationEngine::canvasChanged, this, [this] { update(); });
+        // 引擎的图形变了就重绘：这里不缓存合成图，在途的那一条也要立刻看得见。
+        // 顺带夹一次平移偏移：换了画布（尺寸变了）就从左上角看起，图形编辑不影响偏移
+        QObject::connect(&engine, &Core::IAnnotationEngine::canvasChanged, this,
+                         [this]
+                         {
+                             clampPanOffset();
+                             update();
+                         });
     }
 
     QSize AnnotationView::sizeHint() const
@@ -141,7 +159,15 @@ namespace GyanisScribe::Gui
 
     QRect AnnotationView::currentDisplayRect() const
     {
-        return Core::displayRectFor(size(), m_engine.canvas().logicalSize);
+        const auto canvasSize = m_engine.canvas().logicalSize;
+        if (canvasSize.isEmpty())
+        {
+            return {};
+        }
+        // 画布按 1:1 摆：比视口大的那一轴跟着平移偏移走，比视口小的那一轴居中
+        const int x = canvasSize.width() >= width() ? -m_panOffset.x() : (width() - canvasSize.width()) / 2;
+        const int y = canvasSize.height() >= height() ? -m_panOffset.y() : (height() - canvasSize.height()) / 2;
+        return {QPoint{x, y}, canvasSize};
     }
 
     void AnnotationView::paintEvent(QPaintEvent *)
@@ -162,20 +188,25 @@ namespace GyanisScribe::Gui
             painter.setRenderHint(QPainter::Antialiasing, true);
             m_engine.paintShapes(painter);
             painter.restore();
-            paintCaptureFrame(painter);
+            // 预览一帧按整窗铺：这时候的窗口边就是画布边，提示线照旧贴窗口画
+            paintCaptureFrame(painter, QRect{QPoint{0, 0}, size()});
             paintCropMagnifier(painter);
             return;
         }
 
         const auto &canvas = m_engine.canvas();
         const auto  rect   = currentDisplayRect();
+
+        QPainter painter{this};
+        // 画布之外先铺主题窗口色：1:1 摆放下画布往往比视口小，露出的那圈不能是系统白底
+        painter.fillRect(QRect{QPoint{0, 0}, size()}, palette().color(QPalette::Window));
         if (canvas.image.isNull() || rect.isEmpty())
         {
             return;
         }
 
-        QPainter painter{this};
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        // 底图按原尺寸落：一个画布像素对着一个逻辑像素，平滑插值只会把边缘糊掉
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
         // 图形边缘与导出用同一档抗锯齿：斜线、箭头与椭圆的屏上样子要与成品逐像素对得上
         painter.setRenderHint(QPainter::Antialiasing);
 
@@ -188,11 +219,9 @@ namespace GyanisScribe::Gui
         // 底图按物理像素给源矩形、按逻辑矩形给目标：这样高 DPI 下两者对齐，不需要再乘一遍倍比
         painter.drawImage(QRectF{rect}, canvas.image, QRectF{{0.0, 0.0}, QSizeF{canvas.image.size()}});
 
-        // 图形画在「显示区 + 逻辑坐标」这一层：工具的坐标记的就是逻辑值
-        const auto shapeScale = static_cast<qreal>(rect.width()) / canvas.logicalSize.width();
+        // 图形画在「显示区 + 逻辑坐标」这一层：工具的坐标记的就是逻辑值，1:1 下不再缩放
         painter.save();
         painter.translate(rect.topLeft());
-        painter.scale(shapeScale, shapeScale);
         m_engine.paintShapes(painter);
         painter.restore();
 
@@ -244,19 +273,47 @@ namespace GyanisScribe::Gui
         }
 
         // 截图窗与桌面内容逐像素相同：屏上必须有一圈提示线，用户才知道哪一块是这张截图。
-        // 画在控件边缘、只走屏显这一条路——exportImage 从引擎取图，不会带上这一笔。
-        paintCaptureFrame(painter);
+        // 画在画布边缘、只走屏显这一条路——exportImage 从引擎取图，不会带上这一笔。
+        paintCaptureFrame(painter, rect);
 
         // 拖边时的像素放大镜排在最后：它要盖住边框与画面，用户正要看的就是光标落点
         paintCropMagnifier(painter);
     }
 
-    void AnnotationView::paintCaptureFrame(QPainter &painter)
+    void AnnotationView::paintCaptureFrame(QPainter &painter, const QRect &canvasRect)
     {
         painter.setRenderHint(QPainter::Antialiasing, false);
         painter.setPen(QPen{GyanisScribe::Gui::kAccentColor, 2});
         painter.setBrush(Qt::NoBrush);
-        painter.drawRect(QRect{QPoint{0, 0}, size()}.adjusted(1, 1, -1, -1));
+
+        // 只画露在视口里的那几条画布边：画布滚出窗口之后，窗口边不再是画布边。
+        // 贴着窗口左/上沿那两条往里让一像素：2px 的笔有一半会画到窗口外面，让开才有一整条
+        const auto viewRect = QRect{QPoint{0, 0}, size()};
+        const int  left     = canvasRect.left() == viewRect.left() ? viewRect.left() + 1 : canvasRect.left();
+        const int  top      = canvasRect.top() == viewRect.top() ? viewRect.top() + 1 : canvasRect.top();
+        const int  right    = canvasRect.right();
+        const int  bottom   = canvasRect.bottom();
+
+        const auto spanTop    = std::max(viewRect.top(), top);
+        const auto spanBottom = std::min(viewRect.bottom(), bottom);
+        const auto spanLeft   = std::max(viewRect.left(), left);
+        const auto spanRight  = std::min(viewRect.right(), right);
+        if (left >= viewRect.left() && left <= viewRect.right())
+        {
+            painter.drawLine(left, spanTop, left, spanBottom);
+        }
+        if (right >= viewRect.left() && right <= viewRect.right())
+        {
+            painter.drawLine(right, spanTop, right, spanBottom);
+        }
+        if (top >= viewRect.top() && top <= viewRect.bottom())
+        {
+            painter.drawLine(spanLeft, top, spanRight, top);
+        }
+        if (bottom >= viewRect.top() && bottom <= viewRect.bottom())
+        {
+            painter.drawLine(spanLeft, bottom, spanRight, bottom);
+        }
 
         // 选择档下四角与四边中点摆出重裁抓点；已有标注会随裁切平移，不丢
         if (m_engine.activeTool() == Core::ToolKind::Select)
@@ -336,6 +393,64 @@ namespace GyanisScribe::Gui
             applyPendingDragGeometry();
         }
         m_dragUpdateTimer.stop();
+    }
+
+    void AnnotationView::requestPanOffset(const QPoint &offset)
+    {
+        m_pendingPanOffset    = offset;
+        m_hasPendingPanOffset = true;
+        if (!m_dragUpdateTimer.isActive())
+        {
+            // 第一次立即生效：按下后不该等到下一个节拍才看见画布动
+            m_dragUpdateTimer.start();
+            applyPendingPanOffset();
+        }
+    }
+
+    void AnnotationView::applyPendingPanOffset()
+    {
+        m_hasPendingPanOffset = false;
+        m_panOffset           = m_pendingPanOffset;
+        clampPanOffset();
+        update();
+    }
+
+    void AnnotationView::flushPendingPanOffset()
+    {
+        if (m_hasPendingPanOffset)
+        {
+            applyPendingPanOffset();
+        }
+        m_dragUpdateTimer.stop();
+    }
+
+    void AnnotationView::setSpacePanActive(const bool active)
+    {
+        m_spacePanActive = active;
+    }
+
+    void AnnotationView::clampPanOffset()
+    {
+        const auto canvasSize = m_engine.canvas().logicalSize;
+        // 换了一张画布就从左上角看起：上一张滚到哪里与这一张无关
+        if (canvasSize != m_panCanvasSize)
+        {
+            m_panCanvasSize = canvasSize;
+            m_panOffset     = {};
+        }
+        // 可动范围是画布比视口大出来的那一段：画布更小的轴没有可动范围，固定为零
+        m_panOffset.setX(std::clamp(m_panOffset.x(), 0, std::max(0, canvasSize.width() - width())));
+        m_panOffset.setY(std::clamp(m_panOffset.y(), 0, std::max(0, canvasSize.height() - height())));
+    }
+
+    QPoint AnnotationView::panOffsetForTesting() const noexcept
+    {
+        return m_panOffset;
+    }
+
+    QRect AnnotationView::canvasDisplayRectForTesting() const
+    {
+        return currentDisplayRect();
     }
 
     void AnnotationView::setCropMagnifierSource(const CropMagnifierSource &source)
@@ -465,8 +580,49 @@ namespace GyanisScribe::Gui
         painter.restore();
     }
 
+    void AnnotationView::wheelEvent(QWheelEvent *event)
+    {
+        auto delta = event->angleDelta();
+        // Shift 把纵向滚轮切成横滚：与多数看图工具同一套键位
+        if (delta.x() == 0 && event->modifiers().testFlag(Qt::ShiftModifier))
+        {
+            delta = QPoint{delta.y(), 0};
+        }
+        if (delta.isNull())
+        {
+            QWidget::wheelEvent(event);
+            return;
+        }
+
+        // 往下滚是往下看：内容跟着滚轮方向走，偏移往反方向加
+        const auto steps = QPointF{delta} / 120.0;
+        m_panOffset -= QPoint{qRound(steps.x() * kWheelPanStep), qRound(steps.y() * kWheelPanStep)};
+        clampPanOffset();
+        update();
+        event->accept();
+    }
+
+    void AnnotationView::resizeEvent(QResizeEvent *event)
+    {
+        // 视口变了可动范围也跟着变：夹一次，免得停在越界的偏移上
+        clampPanOffset();
+        QWidget::resizeEvent(event);
+    }
+
     void AnnotationView::mousePressEvent(QMouseEvent *event)
     {
+        // 中键或空格加左键是临时抓手：任何工具档下都只平移画布，不落笔、不清选中、不挪窗口
+        if (event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && m_spacePanActive))
+        {
+            m_panDragging        = true;
+            m_panDragMoved       = false;
+            m_panButton          = event->button();
+            m_panDragStartGlobal = event->globalPosition().toPoint();
+            m_panDragStartOffset = m_panOffset;
+            event->accept();
+            return;
+        }
+
         if (event->button() != Qt::LeftButton)
         {
             QWidget::mousePressEvent(event);
@@ -573,6 +729,25 @@ namespace GyanisScribe::Gui
     {
         m_mousePointWidget = event->pos();
 
+        if (m_panDragging)
+        {
+            const auto delta = event->globalPosition().toPoint() - m_panDragStartGlobal;
+            if (!m_panDragMoved)
+            {
+                // 几像素的手抖不算拖：按一下中键不该把画布挪走
+                if (std::abs(delta.x()) + std::abs(delta.y()) <= kCaptureMoveSlop)
+                {
+                    event->accept();
+                    return;
+                }
+                m_panDragMoved = true;
+            }
+            // 光标往哪儿拖，画面就跟着往哪儿走：偏移与拖动方向相反
+            requestPanOffset(m_panDragStartOffset - delta);
+            event->accept();
+            return;
+        }
+
         const auto rect  = currentDisplayRect();
         const auto point = toCanvasPoint(event->pos(), rect, m_engine.canvas().logicalSize);
 
@@ -651,6 +826,15 @@ namespace GyanisScribe::Gui
 
     void AnnotationView::mouseReleaseEvent(QMouseEvent *event)
     {
+        if (m_panDragging && event->button() == m_panButton)
+        {
+            m_panDragging = false;
+            // 松手落在两个节拍之间时最后一帧还没落：先冲刷，停下来的才是光标停下的那个位置
+            flushPendingPanOffset();
+            event->accept();
+            return;
+        }
+
         if (event->button() != Qt::LeftButton)
         {
             QWidget::mouseReleaseEvent(event);

@@ -35,13 +35,16 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPalette>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QSignalSpy>
+#include <QTest>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextEdit>
 #include <QToolButton>
+#include <QWheelEvent>
 #include <QPoint>
 #include <QRect>
 #include <QSize>
@@ -407,12 +410,12 @@ TEST_F(AnnotationWindowFixture, SelectionBoundsFollowTheSelectedShape)
 TEST_F(AnnotationWindowFixture, ViewDragsOutARectangleAndSelectsIt)
 {
     GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(400, 200);
-    // 画布逻辑 200x100 放进 400x200 的视图：比例 2.0、无留白，控件坐标就是逻辑坐标乘 2
-    const auto press   = QPoint{20, 20};
-    const auto release = QPoint{120, 100};
+    view.resize(200, 100);
+    // 画布逻辑 200x100 放进 200x100 的视图：按 1:1 摆，控件坐标就是逻辑坐标
+    const auto press   = QPoint{10, 10};
+    const auto release = QPoint{60, 50};
 
-    for (const auto &[type, position]: {std::pair{QEvent::MouseButtonPress, press}, std::pair{QEvent::MouseMove, QPoint{70, 60}}, std::pair{QEvent::MouseButtonRelease, release}})
+    for (const auto &[type, position]: {std::pair{QEvent::MouseButtonPress, press}, std::pair{QEvent::MouseMove, QPoint{35, 30}}, std::pair{QEvent::MouseButtonRelease, release}})
     {
         QMouseEvent event{type, QPointF{position}, QPointF{position}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
         QApplication::sendEvent(&view, &event);
@@ -421,7 +424,7 @@ TEST_F(AnnotationWindowFixture, ViewDragsOutARectangleAndSelectsIt)
     EXPECT_TRUE(engine().selectionBounds().has_value()) << "拖完一条矩形却没有选中项，坐标换算或三拍顺序至少有一段没接对";
     EXPECT_TRUE(engine().canUndo()) << "这一笔没进撤销栈";
     const auto bounds = engine().selectionBounds();
-    // 控件 (20,20) → 逻辑 (10,10)，(120,100) → 逻辑 (60,50)
+    // 控件 (10,10) 与 (60,50) 就是画布上的同一点
     EXPECT_EQ(bounds->topLeft(), QPoint(10, 10));
     EXPECT_GE(bounds->bottomRight().y(), 50);
 }
@@ -491,8 +494,8 @@ TEST_F(AnnotationWindowFixture, ArrowKeysWithoutASelectionMoveNothing)
 TEST_F(AnnotationWindowFixture, DoubleClickReEditsPlacedText)
 {
     GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(400, 200);
-    // 画布逻辑 200×100 放进 400×200 的视图：比例 2.0，控件坐标 = 逻辑坐标乘 2
+    view.resize(200, 100);
+    // 画布逻辑 200×100 放进 200×100 的视图：1:1 摆，控件坐标就是逻辑坐标
     ASSERT_TRUE(engine().setActiveTool(GyanisScribe::Core::ToolKind::Text).has_value());
     engine().beginStroke(QPoint(20, 20));
     ASSERT_TRUE(engine().setPendingText(QStringLiteral("AB")).has_value());
@@ -502,7 +505,7 @@ TEST_F(AnnotationWindowFixture, DoubleClickReEditsPlacedText)
 
     const auto bounds = engine().selectionBounds();
     ASSERT_TRUE(bounds.has_value());
-    const QPoint widgetCenter{(bounds->center().x() + 1) * 2, (bounds->center().y() + 1) * 2};
+    const QPoint widgetCenter{bounds->center().x() + 1, bounds->center().y() + 1};
 
     QMouseEvent doubleClick{QEvent::MouseButtonDblClick, QPointF{widgetCenter}, QPointF{widgetCenter}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
     QApplication::sendEvent(&view, &doubleClick);
@@ -528,7 +531,7 @@ TEST_F(AnnotationWindowFixture, DoubleClickReEditsPlacedText)
 TEST_F(AnnotationWindowFixture, EnterInsertsALineAndControlEnterCommits)
 {
     GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(400, 200);
+    view.resize(200, 100);
     ASSERT_TRUE(engine().setActiveTool(GyanisScribe::Core::ToolKind::Text).has_value());
     engine().beginStroke(QPoint(20, 20));
     ASSERT_TRUE(engine().setPendingText(QStringLiteral("AB")).has_value());
@@ -538,7 +541,7 @@ TEST_F(AnnotationWindowFixture, EnterInsertsALineAndControlEnterCommits)
 
     const auto bounds = engine().selectionBounds();
     ASSERT_TRUE(bounds.has_value());
-    const QPoint widgetCenter{(bounds->center().x() + 1) * 2, (bounds->center().y() + 1) * 2};
+    const QPoint widgetCenter{bounds->center().x() + 1, bounds->center().y() + 1};
 
     QMouseEvent doubleClick{QEvent::MouseButtonDblClick, QPointF{widgetCenter}, QPointF{widgetCenter}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
     QApplication::sendEvent(&view, &doubleClick);
@@ -569,7 +572,7 @@ TEST_F(AnnotationWindowFixture, EnterInsertsALineAndControlEnterCommits)
 TEST_F(AnnotationWindowFixture, TrailingBlankLinesAreTrimmedButInnerOnesKept)
 {
     GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(400, 200);
+    view.resize(200, 100);
     ASSERT_TRUE(engine().setActiveTool(GyanisScribe::Core::ToolKind::Text).has_value());
     engine().beginStroke(QPoint(20, 20));
     ASSERT_TRUE(engine().setPendingText(QStringLiteral("AB")).has_value());
@@ -588,7 +591,7 @@ TEST_F(AnnotationWindowFixture, TrailingBlankLinesAreTrimmedButInnerOnesKept)
         {
             return static_cast<QTextEdit *>(nullptr);
         }
-        const QPoint widgetCenter{(bounds->center().x() + 1) * 2, (bounds->center().y() + 1) * 2};
+        const QPoint widgetCenter{bounds->center().x() + 1, bounds->center().y() + 1};
         QMouseEvent  doubleClick{QEvent::MouseButtonDblClick, QPointF{widgetCenter}, QPointF{widgetCenter}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
         QApplication::sendEvent(&view, &doubleClick);
         EXPECT_EQ(view.findChildren<QTextEdit *>().size(), 1) << "视图里同时活着的输入框不止一只，下面的判据可能打在僵尸身上";
@@ -616,11 +619,11 @@ TEST_F(AnnotationWindowFixture, TrailingBlankLinesAreTrimmedButInnerOnesKept)
 TEST_F(AnnotationWindowFixture, EscCancelsTheEditorWithoutLeavingAShape)
 {
     GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(400, 200);
+    view.resize(200, 100);
     ASSERT_TRUE(engine().setActiveTool(GyanisScribe::Core::ToolKind::Text).has_value());
 
-    // 画布逻辑 200×100 放进 400×200 的视图：控件 (40, 40) 落在空白处的画布 (20, 20)
-    QMouseEvent press{QEvent::MouseButtonPress, QPointF{40, 40}, QPointF{40, 40}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    // 画布逻辑 200×100 铺满 200×100 的视图：控件 (20, 20) 落在空白处的画布 (20, 20)
+    QMouseEvent press{QEvent::MouseButtonPress, QPointF{20, 20}, QPointF{20, 20}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
     QApplication::sendEvent(&view, &press);
 
     auto *editor = view.findChild<QTextEdit *>();
@@ -1162,13 +1165,13 @@ TEST_F(AnnotationWindowFixture, ArrowHeadButtonsFromToolbarReachTheEngine)
 /**
  * @brief 钉住从视图拖缩放手柄：一趟手势把选中项拉大，抬笔后一次撤销退回
  * @details 手柄判定要压过普通命中：按点就落在右边线上，不先问手柄的话这一按会被当成「拖图形」。
- *          视图 400x200、画布逻辑 200x100：控件坐标 = 逻辑坐标乘 2。
- *          画的矩形是 QRect(10,10,51,41)，转成外接框后右中手柄在逻辑 (61,30.5)、控件 (122,61)。
+ *          视图 200x100、画布逻辑 200x100：按 1:1 摆，控件坐标就是逻辑坐标。
+ *          画的矩形是 QRect(10,10,51,41)，转成外接框后右中手柄在逻辑 (61,30.5)、控件 (61,30)。
  */
 TEST_F(AnnotationWindowFixture, ViewHandleDragResizesTheSelectedShape)
 {
     GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(400, 200);
+    view.resize(200, 100);
 
     engine().beginStroke({10, 10});
     engine().moveStroke({60, 50});
@@ -1177,7 +1180,7 @@ TEST_F(AnnotationWindowFixture, ViewHandleDragResizesTheSelectedShape)
     ASSERT_TRUE(engine().select(*settled).has_value());
 
     for (const auto &[type, position]:
-         {std::pair{QEvent::MouseButtonPress, QPoint{122, 61}}, std::pair{QEvent::MouseMove, QPoint{162, 61}}, std::pair{QEvent::MouseButtonRelease, QPoint{162, 61}}})
+         {std::pair{QEvent::MouseButtonPress, QPoint{61, 30}}, std::pair{QEvent::MouseMove, QPoint{81, 30}}, std::pair{QEvent::MouseButtonRelease, QPoint{81, 30}}})
     {
         QMouseEvent event{type, QPointF{position}, QPointF{position}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
         QApplication::sendEvent(&view, &event);
@@ -1185,7 +1188,7 @@ TEST_F(AnnotationWindowFixture, ViewHandleDragResizesTheSelectedShape)
 
     const auto grown = engine().selectionBounds();
     ASSERT_TRUE(grown.has_value());
-    EXPECT_NEAR(grown->right(), 80, 2.5) << "手柄没把右边拖到逻辑 81 一带（控件 162 的一半）";
+    EXPECT_NEAR(grown->right(), 80, 2.5) << "手柄没把右边拖到逻辑 81 一带";
     // 图形的左边界原位还在（物理坐标：逻辑 10 乘 2，正落在描边中线上）：这趟是缩放，不是整条挪走
     EXPECT_EQ(engine().exportImage().pixelColor(20, 60), QColor(255, 0, 0)) << "左边界不在了：这不像缩放";
 
@@ -1204,7 +1207,7 @@ TEST_F(AnnotationWindowFixture, ViewHandleDragResizesTheSelectedShape)
 TEST_F(AnnotationWindowFixture, ViewKeepsTheAspectRatioWhenShiftIsHeld)
 {
     GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(400, 200);
+    view.resize(200, 100);
 
     engine().beginStroke({10, 10});
     engine().moveStroke({60, 60});
@@ -1212,9 +1215,9 @@ TEST_F(AnnotationWindowFixture, ViewKeepsTheAspectRatioWhenShiftIsHeld)
     ASSERT_TRUE(settled.has_value()) << settled.error().message;
     ASSERT_TRUE(engine().select(*settled).has_value());
 
-    // 右下角手柄在逻辑 (61,61)：视图 400x200、画布逻辑 200x100，控件坐标是逻辑坐标的两倍
+    // 右下角手柄在逻辑 (61,61)：视图 200x100、画布逻辑 200x100，按 1:1 摆，控件坐标就是逻辑坐标
     for (const auto &[type, position]:
-         {std::pair{QEvent::MouseButtonPress, QPoint{122, 122}}, std::pair{QEvent::MouseMove, QPoint{162, 140}}, std::pair{QEvent::MouseButtonRelease, QPoint{162, 140}}})
+         {std::pair{QEvent::MouseButtonPress, QPoint{61, 61}}, std::pair{QEvent::MouseMove, QPoint{81, 70}}, std::pair{QEvent::MouseButtonRelease, QPoint{81, 70}}})
     {
         QMouseEvent event{type, QPointF{position}, QPointF{position}, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier};
         QApplication::sendEvent(&view, &event);
@@ -1236,7 +1239,7 @@ TEST_F(AnnotationWindowFixture, ViewKeepsTheAspectRatioWhenShiftIsHeld)
 TEST_F(AnnotationWindowFixture, ViewMultiSelectsWithModifiersAndDragsTheWholeGroup)
 {
     GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(400, 200);
+    view.resize(200, 100);
 
     // 两条矩形：A 逻辑 (10,10)-(40,40)，B 逻辑 (100,10)-(130,40)
     engine().beginStroke({10, 10});
@@ -1255,16 +1258,16 @@ TEST_F(AnnotationWindowFixture, ViewMultiSelectsWithModifiersAndDragsTheWholeGro
         }
     };
 
-    click(QPoint{50, 50}, Qt::NoModifier); // A 中心：逻辑 (25,25)
+    click(QPoint{25, 25}, Qt::NoModifier); // A 中心：1:1 视口下控件坐标就是逻辑坐标
     EXPECT_EQ(engine().selections().size(), 1U) << "裸点没有单选上那一条";
-    click(QPoint{230, 50}, Qt::ControlModifier); // B 中心：逻辑 (115,25)
+    click(QPoint{115, 25}, Qt::ControlModifier); // B 中心
     EXPECT_EQ(engine().selections().size(), 2U) << "Ctrl 点选没把第二条并进选中集";
-    click(QPoint{230, 50}, Qt::ShiftModifier);
+    click(QPoint{115, 25}, Qt::ShiftModifier);
     EXPECT_EQ(engine().selections().size(), 2U) << "Shift 加选已选中的一条造出了重复项";
 
     // 拖 A（已在选中集里）：整组一起挪逻辑 (10,10)
     for (const auto &[type, position]:
-         {std::pair{QEvent::MouseButtonPress, QPoint{50, 50}}, std::pair{QEvent::MouseMove, QPoint{70, 70}}, std::pair{QEvent::MouseButtonRelease, QPoint{70, 70}}})
+         {std::pair{QEvent::MouseButtonPress, QPoint{25, 25}}, std::pair{QEvent::MouseMove, QPoint{35, 35}}, std::pair{QEvent::MouseButtonRelease, QPoint{35, 35}}})
     {
         QMouseEvent event{type, QPointF{position}, QPointF{position}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
         QApplication::sendEvent(&view, &event);
@@ -1288,13 +1291,13 @@ TEST_F(AnnotationWindowFixture, ViewMultiSelectsWithModifiersAndDragsTheWholeGro
 TEST_F(AnnotationWindowFixture, ViewClickingBlankClearsTheSelection)
 {
     GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(400, 200);
+    view.resize(200, 100);
 
     const auto settled = drawAndSelect({10, 10}, {60, 40});
     ASSERT_TRUE(settled.has_value());
     ASSERT_EQ(engine().selections().size(), 1U);
 
-    for (const auto &[type, position]: {std::pair{QEvent::MouseButtonPress, QPoint{380, 180}}, std::pair{QEvent::MouseButtonRelease, QPoint{380, 180}}})
+    for (const auto &[type, position]: {std::pair{QEvent::MouseButtonPress, QPoint{190, 90}}, std::pair{QEvent::MouseButtonRelease, QPoint{190, 90}}})
     {
         QMouseEvent event{type, QPointF{position}, QPointF{position}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
         QApplication::sendEvent(&view, &event);
@@ -1314,19 +1317,19 @@ TEST_F(AnnotationWindowFixture, ViewClickingBlankClearsTheSelection)
 TEST_F(AnnotationWindowFixture, ViewRotateHandleTurnsTheSelectedShape)
 {
     GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(400, 200);
+    view.resize(200, 100);
 
-    // 逻辑 (40,40)-(120,60) 的矩形；控件坐标 = 逻辑乘 2
+    // 逻辑 (40,40)-(120,60) 的矩形；1:1 视口下控件坐标就是逻辑坐标
     engine().beginStroke({40, 40});
     engine().moveStroke({120, 60});
     const auto settled = engine().endStroke();
     ASSERT_TRUE(settled.has_value()) << settled.error().message;
     ASSERT_TRUE(engine().select(*settled).has_value());
 
-    // 上边中点逻辑 (80.5,40)（QRect 含右边界，框心落在 80.5）→ 控件 (161,80)；
-    // 旋转柄再往上 24 控件像素 → (161,56)。终点取正右方：增量正好 +90°
+    // 上边中点逻辑 (80.5,40)（QRect 含右边界，框心落在 80.5）→ 控件 (81,40)；
+    // 旋转柄再往上 24 控件像素 → (81,16)。起点在正上方、终点取正右方：增量正好 +90°
     for (const auto &[type, position]:
-         {std::pair{QEvent::MouseButtonPress, QPoint{161, 56}}, std::pair{QEvent::MouseMove, QPoint{261, 101}}, std::pair{QEvent::MouseButtonRelease, QPoint{261, 101}}})
+         {std::pair{QEvent::MouseButtonPress, QPoint{80, 16}}, std::pair{QEvent::MouseMove, QPoint{115, 50}}, std::pair{QEvent::MouseButtonRelease, QPoint{115, 50}}})
     {
         QMouseEvent event{type, QPointF{position}, QPointF{position}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
         QApplication::sendEvent(&view, &event);
@@ -1411,8 +1414,8 @@ TEST_F(AnnotationWindowFixture, PrintShortcutEmitsTheBakedExportAndKeepsTheWindo
 TEST_F(AnnotationWindowFixture, TwoSeparateViewDragsUndoIndependently)
 {
     GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(400, 200);
-    // 画布逻辑 200x100 放进 400x200 的视图：控件坐标是逻辑坐标的两倍
+    view.resize(200, 100);
+    // 画布逻辑 200x100 铺满 200x100 的视图：控件坐标就是逻辑坐标
     engine().beginStroke({10, 10});
     engine().moveStroke({60, 40});
     const auto settled = engine().endStroke();
@@ -1428,9 +1431,9 @@ TEST_F(AnnotationWindowFixture, TwoSeparateViewDragsUndoIndependently)
         }
     };
 
-    // 两趟各挪逻辑 (10,10)：控件坐标是逻辑坐标的两倍
-    drag(QPoint{60, 60}, QPoint{80, 80});
-    drag(QPoint{100, 80}, QPoint{120, 100});
+    // 两趟各挪逻辑 (10,10)
+    drag(QPoint{30, 30}, QPoint{40, 40});
+    drag(QPoint{50, 40}, QPoint{60, 50});
 
     const auto moved = engine().selectionBounds();
     ASSERT_TRUE(moved.has_value());
@@ -1450,17 +1453,17 @@ TEST_F(AnnotationWindowFixture, TwoSeparateViewDragsUndoIndependently)
 TEST_F(AnnotationWindowFixture, DragThenNudgeUndoIndependently)
 {
     GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(400, 200);
-    // 画布逻辑 200x100 放进 400x200 的视图：控件坐标是逻辑坐标的两倍
+    view.resize(200, 100);
+    // 画布逻辑 200x100 铺满 200x100 的视图：控件坐标就是逻辑坐标
     engine().beginStroke({10, 10});
     engine().moveStroke({60, 40});
     const auto settled = engine().endStroke();
     ASSERT_TRUE(settled.has_value()) << settled.error().message;
     ASSERT_TRUE(engine().select(*settled).has_value());
 
-    // 拖一趟：控件 (70,50) 按下、(90,70) 松手，逻辑位移 (10,10)
-    for (const auto &[type, position]: {std::pair{QEvent::MouseButtonPress, QPoint{70, 50}}, std::pair{QEvent::MouseMove, QPoint{90, 70}},
-                                       std::pair{QEvent::MouseButtonRelease, QPoint{90, 70}}})
+    // 拖一趟：控件 (35,25) 按下、(45,35) 松手，逻辑位移 (10,10)
+    for (const auto &[type, position]: {std::pair{QEvent::MouseButtonPress, QPoint{35, 25}}, std::pair{QEvent::MouseMove, QPoint{45, 35}},
+                                       std::pair{QEvent::MouseButtonRelease, QPoint{45, 35}}})
     {
         QMouseEvent event{type, QPointF{position}, QPointF{position}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
         QApplication::sendEvent(&view, &event);
@@ -1813,6 +1816,8 @@ TEST_F(AnnotationWindowFixture, ReportsTheCostOfRepaintingAWindowFullOfShapes)
  */
 TEST_F(AnnotationWindowFixture, ScreenAndExportUseTheSameAntialiasing)
 {
+    // 画布按逻辑像素出图（倍比 1）：屏显是 1:1，导出也按 1 倍烘，两边逐像素才可比
+    engine().loadCanvas(makeCanvas(QSize{200, 100}, 1.0));
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Pen).has_value());
     ASSERT_TRUE(engine().setPenParameters(PenParameters{.color = QColor{255, 0, 0}, .lineWidth = 3, .fontSize = 16, .fillStyle = 0}).has_value());
 
@@ -1823,11 +1828,11 @@ TEST_F(AnnotationWindowFixture, ScreenAndExportUseTheSameAntialiasing)
     ASSERT_TRUE(settled.has_value()) << settled.error().message;
 
     GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(400, 200);
-    ASSERT_EQ(view.size(), QSize(400, 200)) << "控件没按 400x200 摆，下面的坐标对不上";
+    view.resize(200, 100);
+    ASSERT_EQ(view.size(), QSize(200, 100)) << "控件没按 200x100 摆，下面的坐标对不上";
 
-    // 用 render 而不是 grab：抓屏按控件自己的倍比出图，离屏窗口的倍比不一定是 1，图就不是 400x200 了
-    QImage screen{400, 200, QImage::Format_ARGB32};
+    // 用 render 而不是 grab：抓屏按控件自己的倍比出图，离屏窗口的倍比不一定是 1，图就不是 200x100 了
+    QImage screen{200, 100, QImage::Format_ARGB32};
     screen.fill(Qt::transparent);
     {
         QPainter painter{&screen};
@@ -1835,8 +1840,8 @@ TEST_F(AnnotationWindowFixture, ScreenAndExportUseTheSameAntialiasing)
     }
 
     const auto exported = engine().exportImage();
-    ASSERT_EQ(screen.size(), QSize(400, 200)) << "屏显那一路的图不是 400x200，后面的坐标对不上";
-    ASSERT_EQ(exported.size(), QSize(400, 200)) << "导出图不是 400x200，后面的坐标对不上";
+    ASSERT_EQ(screen.size(), QSize(200, 100)) << "屏显那一路的图不是 200x100，后面的坐标对不上";
+    ASSERT_EQ(exported.size(), QSize(200, 100)) << "导出图不是 200x100，后面的坐标对不上";
 
     // 阳性对照：屏显上真有一笔红色笔迹，逐像素对照才是在比「同一笔的两条渲染路径」，
     // 两边都空白时差异恒为 0，抗锯齿去掉也照样绿
@@ -2326,6 +2331,206 @@ TEST_F(AnnotationWindowFixture, TheAnnotationWindowShowsAScreenOnlyFrame)
 }
 
 /**
+ * @brief 钉住比视口小的画布按 1:1 居中摆放，画布之外铺主题窗口色
+ * @details 画布不再放大填满视口：屏幕上的一个逻辑像素就是一个画布像素。视口比画布大时
+ *          画布居中，四周留出的位置必须填主题窗口色，否则无边框窗会露出系统白底。
+ */
+TEST_F(AnnotationWindowFixture, ViewportDrawsCanvasAtOneToOneOverThemeBackground)
+{
+    auto window   = makeWindow();
+    auto captured = makeCanvas(QSize(200, 100));
+    captured.logicalRegion = QRect(100, 100, 200, 100);
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+    QApplication::processEvents();
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    window->resize(400, 300);
+    QApplication::processEvents();
+    EXPECT_EQ(view->canvasDisplayRectForTesting(), QRect(100, 100, 200, 100)) << "画布被缩放了";
+
+    const QImage image = view->grab().toImage();
+    EXPECT_EQ(image.pixelColor(2, 2), view->palette().color(QPalette::Window)) << "画布外不是主题底";
+    EXPECT_EQ(image.pixelColor(4, 4), view->palette().color(QPalette::Window));
+}
+
+/**
+ * @brief 钉住滚轮平移：一格走 48 逻辑像素，滚到底夹在溢出量上，无溢出的轴不动
+ * @details 画布 400 高、视口 100 高，纵向可动范围是 300。滚轮向下一格应当下移 48 像素；
+ *          再滚很多格只能停在 300；横向没有溢出，Shift 把滚轮切成横滚也不该改偏移。
+ */
+TEST_F(AnnotationWindowFixture, WheelPansLongCanvasAndClampsToOverflow)
+{
+    auto window   = makeWindow();
+    auto captured = makeCanvas(QSize(200, 400));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 400));
+    QApplication::processEvents();
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    window->resize(200, 100);
+    QApplication::processEvents();
+
+    const auto wheel = [view](const int notches, const Qt::KeyboardModifiers modifiers)
+    {
+        const QPointF local{100.0, 50.0};
+        QWheelEvent event{local,
+                          QPointF{view->mapToGlobal(local.toPoint())},
+                          QPoint{},
+                          QPoint{0, -120 * notches},
+                          Qt::NoButton,
+                          modifiers,
+                          Qt::NoScrollPhase,
+                          false};
+        QApplication::sendEvent(view, &event);
+    };
+
+    wheel(1, Qt::NoModifier);
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 48)) << "滚轮一格没走 48 逻辑像素";
+    wheel(100, Qt::NoModifier);
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 300)) << "滚到底没有夹在画布与视口的高度差上";
+    wheel(1, Qt::ShiftModifier);
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 300)) << "横向没有溢出，Shift 滚轮却改了偏移";
+}
+
+/**
+ * @brief 钉住中键拖动平移：第一个移动立即生效，其后的连发按节拍只落最后一帧
+ * @details 拖动时鼠标每次移动都重画整窗会卡；第一帧必须立刻跟手，同一节拍内的后续帧
+ *          合成一次。中键平移只改画布偏移，窗口本身不动。
+ */
+TEST_F(AnnotationWindowFixture, MiddleDragPansImmediatelyAndCoalescesBurst)
+{
+    auto window   = makeWindow();
+    auto captured = makeCanvas(QSize(200, 400));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 400));
+    QApplication::processEvents();
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    window->resize(200, 100);
+    QApplication::processEvents();
+
+    const auto before      = window->geometry();
+    const auto pressLocal  = QPointF{100.0, 50.0};
+    const auto pressGlobal = QPointF{view->mapToGlobal(pressLocal.toPoint())};
+
+    QMouseEvent press{QEvent::MouseButtonPress, pressLocal, pressGlobal, Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    for (int step = 1; step <= 20; ++step)
+    {
+        const auto offset = QPointF{0.0, -5.0 * step};
+        QMouseEvent move{QEvent::MouseMove,
+                         pressLocal + offset,
+                         pressGlobal + offset,
+                         Qt::NoButton,
+                         Qt::MiddleButton,
+                         Qt::NoModifier};
+        QApplication::sendEvent(view, &move);
+        if (step == 1)
+        {
+            EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 5)) << "第一个移动没有立即生效";
+        }
+    }
+
+    QTest::qWait(60);
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 100)) << "同一节拍内的连发没有落到最后一帧";
+
+    QMouseEvent release{QEvent::MouseButtonRelease,
+                        pressLocal + QPointF{0.0, -100.0},
+                        pressGlobal + QPointF{0.0, -100.0},
+                        Qt::MiddleButton,
+                        Qt::NoButton,
+                        Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 100));
+    EXPECT_EQ(window->geometry(), before) << "中键平移把窗口挪了";
+}
+
+/**
+ * @brief 钉住空格加左拖在任何工具档都能平移画布，且不落笔
+ * @details 空格是临时抓手：矩形档下按下空格再左拖仍是平移，不能画出选框，
+ *          也不能落到选择档的空白拖窗分支上去移动窗口。
+ */
+TEST_F(AnnotationWindowFixture, SpaceDragPansInAnyTool)
+{
+    auto window   = makeWindow();
+    auto captured = makeCanvas(QSize(200, 400));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 400));
+    QApplication::processEvents();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    window->resize(200, 100);
+    QApplication::processEvents();
+    pressKeyOn(*window, Qt::Key_Space);
+
+    const auto before      = window->geometry();
+    const auto pressLocal  = QPointF{100.0, 50.0};
+    const auto pressGlobal = QPointF{view->mapToGlobal(pressLocal.toPoint())};
+    QMouseEvent press{QEvent::MouseButtonPress, pressLocal, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    for (int step = 1; step <= 3; ++step)
+    {
+        const auto offset = QPointF{0.0, -10.0 * step};
+        QMouseEvent move{QEvent::MouseMove, pressLocal + offset, pressGlobal + offset, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &move);
+    }
+    QMouseEvent release{QEvent::MouseButtonRelease,
+                        pressLocal + QPointF{0.0, -30.0},
+                        pressGlobal + QPointF{0.0, -30.0},
+                        Qt::LeftButton,
+                        Qt::NoButton,
+                        Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    QTest::qWait(60);
+
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 30)) << "空格加左拖没有平移画布";
+    EXPECT_FALSE(engine().canUndo()) << "平移那一段被当成一笔图形落了地";
+    EXPECT_TRUE(engine().selections().empty()) << "平移顺带选中了图形";
+    EXPECT_EQ(window->geometry(), before) << "空格加左拖把窗口挪了";
+
+    QKeyEvent spaceRelease{QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier};
+    QApplication::sendEvent(window.get(), &spaceRelease);
+}
+
+/**
+ * @brief 钉住提示线只画在画布露在视口里的边上
+ * @details 画布比视口长，纵向已经滚出窗口，窗口上下沿不再是画布边界：那两条不该有提示线，
+ *          否则用户会把窗口边当成画布边。左右两条仍在窗口里，照画。
+ */
+TEST_F(AnnotationWindowFixture, FrameFollowsVisibleCanvasEdges)
+{
+    auto window   = makeWindow();
+    auto captured = makeCanvas(QSize(200, 400));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 400));
+    QApplication::processEvents();
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    window->resize(200, 100);
+    QApplication::processEvents();
+
+    const QPointF local{100.0, 50.0};
+    QWheelEvent wheel{local,
+                      QPointF{view->mapToGlobal(local.toPoint())},
+                      QPoint{},
+                      QPoint{0, -120},
+                      Qt::NoButton,
+                      Qt::NoModifier,
+                      Qt::NoScrollPhase,
+                      false};
+    QApplication::sendEvent(view, &wheel);
+    ASSERT_EQ(view->panOffsetForTesting(), QPoint(0, 48));
+
+    const auto shot = view->grab().toImage();
+    EXPECT_EQ(shot.pixelColor(1, 50), GyanisScribe::Gui::kAccentColor) << "画布左边还露在窗口里，提示线该画";
+    EXPECT_NE(shot.pixelColor(100, 0), GyanisScribe::Gui::kAccentColor) << "画布上边已滚到窗口外，窗口上沿不该再画提示线";
+    EXPECT_NE(shot.pixelColor(100, 99), GyanisScribe::Gui::kAccentColor) << "画布下边已滚到窗口外，窗口下沿不该再画提示线";
+}
+
+/**
  * @brief 钉住行内编辑器去边框后高度仍按内容行数算，文本不被裁
  * @details 浅色与深色档给 editor 留的是 1px 透明边框占位：可见描边没了，边框仍算在盒模型里。
  *          resizeTextEditorToContent 的高度按块数乘行距，再加文档边距与 frameWidth 现算；
@@ -2344,8 +2549,10 @@ TEST_F(AnnotationWindowFixture, BorderlessInlineEditorResizesToItsContent)
     } guard;
     qApp->setStyleSheet(GyanisScribe::Gui::ThemeManager::styleSheetFor(GyanisScribe::Gui::ThemeKind::Light));
 
+    // 画布给到 200x200：输入框高度上限取视口里的画布高，4 行内容要装得下
+    engine().loadCanvas(makeCanvas(QSize{200, 200}));
     GyanisScribe::Gui::AnnotationView view{engine()};
-    view.resize(400, 200);
+    view.resize(200, 200);
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Text).has_value());
     engine().beginStroke(QPoint(20, 20));
     ASSERT_TRUE(engine().setPendingText(QStringLiteral("AB")).has_value());
@@ -2355,7 +2562,7 @@ TEST_F(AnnotationWindowFixture, BorderlessInlineEditorResizesToItsContent)
 
     const auto bounds = engine().selectionBounds();
     ASSERT_TRUE(bounds.has_value());
-    const QPoint widgetCenter{(bounds->center().x() + 1) * 2, (bounds->center().y() + 1) * 2};
+    const QPoint widgetCenter{bounds->center().x() + 1, bounds->center().y() + 1};
     QMouseEvent doubleClick{QEvent::MouseButtonDblClick, QPointF{widgetCenter}, QPointF{widgetCenter}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
     QApplication::sendEvent(&view, &doubleClick);
 
