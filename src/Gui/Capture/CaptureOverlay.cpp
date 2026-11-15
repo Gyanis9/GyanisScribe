@@ -945,7 +945,7 @@ namespace GyanisScribe::Gui
             m_pressedHoveredRegion.reset();
             update();
             // 松手即交出：选区范围在这一刻定下来，下一个界面就是标注窗；
-            // 重裁边框在标注窗里用「选择」档拖四边完成
+            // 本地裁剪边框在标注窗里用「选择」档拖四边完成
             confirmSelection();
         }
     }
