@@ -1,5 +1,6 @@
 add_executable(TestCoreCapture
         TestBgraFrame.cpp
+        TestCaptureRegion.cpp
         TestCursorPixels.cpp
         TestFrameStitch.cpp
         TestRegionHistory.cpp

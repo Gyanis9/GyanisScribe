@@ -162,6 +162,7 @@ namespace GyanisScribe::App
                 [this]
                 {
                     m_captureFlowActive = true;
+                    m_captureKind       = GyanisScribe::Core::CaptureKind::InteractiveRegion;
                     m_capture->startInteractive();
                 });
     }
@@ -222,6 +223,7 @@ namespace GyanisScribe::App
         // 元素拾取不走延时：遮罩铺开就是交互本身；来源在铺遮罩前现取，与不延时截图同一条路
         noteForegroundSource();
         m_captureFlowActive = true;
+        m_captureKind       = GyanisScribe::Core::CaptureKind::InteractiveRegion;
         m_capture->startElementPick();
     }
 
@@ -235,6 +237,7 @@ namespace GyanisScribe::App
         // 信息面板因此不出现，文件名里的三格变量回落到 app/window/screen，而不是一个看起来可信的假时刻
         m_sourceInfo  = {};
         m_rewindRound = true;
+        m_captureKind = GyanisScribe::Core::CaptureKind::InteractiveRegion;
         m_capture->startInteractiveWithFrame(frame);
     }
 
@@ -253,9 +256,11 @@ namespace GyanisScribe::App
         switch (request.action)
         {
             case GyanisScribe::App::CommandLineAction::CaptureFullScreen:
+                m_captureKind = GyanisScribe::Core::CaptureKind::FullScreen;
                 m_capture->captureFullScreen();
                 return;
             case GyanisScribe::App::CommandLineAction::CaptureLastRegion:
+                m_captureKind = GyanisScribe::Core::CaptureKind::LastRegion;
                 m_capture->captureLastRegion();
                 return;
             case GyanisScribe::App::CommandLineAction::CaptureWindow:
@@ -267,6 +272,7 @@ namespace GyanisScribe::App
                     emit commandLineActionFailed(QString::fromStdString(window.error().message));
                     return;
                 }
+                m_captureKind = GyanisScribe::Core::CaptureKind::Window;
                 m_capture->captureWindow(window->handle);
                 return;
             }
@@ -279,13 +285,23 @@ namespace GyanisScribe::App
     void CaptureCoordinator::startFullScreen(const std::optional<GyanisScribe::App::CaptureIntent> intent)
     {
         m_intent = intent.value_or(settingsCaptureIntent());
-        schedule([this] { m_capture->captureFullScreen(); });
+        schedule(
+                [this]
+                {
+                    m_captureKind = GyanisScribe::Core::CaptureKind::FullScreen;
+                    m_capture->captureFullScreen();
+                });
     }
 
     void CaptureCoordinator::startLastRegion(const std::optional<GyanisScribe::App::CaptureIntent> intent)
     {
         m_intent = intent.value_or(settingsCaptureIntent());
-        schedule([this] { m_capture->captureLastRegion(); });
+        schedule(
+                [this]
+                {
+                    m_captureKind = GyanisScribe::Core::CaptureKind::LastRegion;
+                    m_capture->captureLastRegion();
+                });
     }
 
     void CaptureCoordinator::startLong()
@@ -301,6 +317,7 @@ namespace GyanisScribe::App
                     // 长截图落地后默认扫一遍：拼接出来的长图最可能带整片的敏感信息。
                     // 记号在发起这一轮时立，取消或失败那条路会在收场处撤掉
                     m_longCapturePendingPrivacy = true;
+                    m_captureKind               = GyanisScribe::Core::CaptureKind::LongCapture;
                     m_capture->startLongCapture();
                 });
     }
@@ -327,8 +344,11 @@ namespace GyanisScribe::App
         // 否则保存白板会把上一轮截图的前台应用与标题记进历史
         m_sourceInfo = {};
         m_dependencies.delivery.beginRound();
+        // 空白画布不来自桌面上任何一块：区域留空，窗口按可用区居中摆
+        m_captureKind   = GyanisScribe::Core::CaptureKind::BlankCanvas;
+        m_lastSelection = {};
         // 不碰抓帧那条链：没有帧、不记「上次选区」、也不触发音效/自动保存/历史——那一串都挂在「抓到了屏上的一块」上
-        m_annotationWindow->startAnnotation(canvas, available, GyanisScribe::Core::blankCanvasRegion(available, canvas.logicalSize));
+        m_annotationWindow->startAnnotation(canvas, screen->geometry(), available, {});
         GyanisScribe::Base::Logger::info(std::format("空白画布已开：逻辑 {}×{}，物理 {}×{}，屏 {}，底{}", canvas.logicalSize.width(), canvas.logicalSize.height(),
                                                      canvas.image.width(), canvas.image.height(), canvas.screenName.toStdString(), transparentCanvas ? "透明" : "白"));
     }
@@ -350,6 +370,7 @@ namespace GyanisScribe::App
                         return;
                     }
 
+                    m_captureKind = GyanisScribe::Core::CaptureKind::Window;
                     m_capture->captureWindow(window->handle);
                 });
     }
@@ -358,7 +379,12 @@ namespace GyanisScribe::App
     {
         // 与整屏截图同一条路（含延时那一档）：两处各写一份流程，延时与成品去向那几档迟早只改一处
         m_intent = settingsCaptureIntent();
-        schedule([this, screenName] { m_capture->captureFullScreen(screenName); });
+        schedule(
+                [this, screenName]
+                {
+                    m_captureKind = GyanisScribe::Core::CaptureKind::FullScreen;
+                    m_capture->captureFullScreen(screenName);
+                });
     }
 
     void CaptureCoordinator::schedule(std::function<void()> begin)
@@ -492,14 +518,9 @@ namespace GyanisScribe::App
             return;
         }
 
-        // 选区存的是「屏幕内」的逻辑坐标，回读后要加屏幕原点换成全局坐标；
-        // 没有可用记录时按整块可用区处理，工具栏照摆不误
-        auto selection = screen->availableGeometry();
-        if (const auto parsed = GyanisScribe::Core::regionFromText(m_dependencies.settings.stringValue(GyanisScribe::Core::kCaptureLastRegion, QString{}).toStdString()); parsed)
-        {
-            selection = QRect{parsed->topLeft() + screen->geometry().topLeft(), parsed->size()};
-        }
-        m_lastSelection = selection;
+        // 这一轮截的是哪块桌面由捕获种类决定：整屏取整块屏，其余取交付帧的屏内区域加屏幕原点。
+        // 不按帧的尺寸反推——整屏截图与最大化窗口的帧一样大，只有入口知道这一轮是哪种
+        m_lastSelection = GyanisScribe::Core::captureRegionFor(m_captureKind, image, screen->geometry());
 
         // 命令行那一次按点名的去处逐处交付，不开标注窗：脚本要的是截完就走，多一层窗就是多一次要人点的取消
         if (m_commandLineActive)
@@ -593,7 +614,7 @@ namespace GyanisScribe::App
         {
             m_annotationWindow->setAutoPrivacyOnLoad(true);
         }
-        m_annotationWindow->startAnnotation(m_lastCapture, screen.availableGeometry(), m_lastSelection, m_sourceInfo);
+        m_annotationWindow->startAnnotation(m_lastCapture, screen.geometry(), screen.availableGeometry(), m_lastSelection, m_sourceInfo);
     }
 
     void CaptureCoordinator::deliverCommandLineOutputs()
@@ -660,16 +681,32 @@ namespace GyanisScribe::App
         return frame;
     }
 
-    void CaptureCoordinator::refreshLastCapture(const QString &screenName, const QRect &region)
+    void CaptureCoordinator::refreshLastCapture()
     {
-        // 区域未知（整屏抓来的那几路）就没法对着重抓：说一声，而不是抓一块错的盖上去
-        if (region.isEmpty())
+        auto *const screen      = screenFor(m_lastCapture.screenName);
+        const auto  disposition = GyanisScribe::Core::refreshDispositionFor(m_captureKind, m_lastSelection, m_lastCapture.logicalSize);
+        // 长截图是拼接出来的：按一块区域重抓只会得到那一块屏，换上去就把长图截短了
+        if (disposition == GyanisScribe::Core::RefreshDisposition::LongCapture)
         {
+            emit messageForUser(GyanisScribe::Base::uiText("滚动长截图无法刷新截图，请重新截取"), GyanisScribe::Gui::ToastKind::Information);
+            return;
+        }
+
+        // 屏幕与区域都要对得上：屏不在、没记区域、重抓的尺寸与画布不一样，都是没法对着重抓的情况，
+        // 说一声就走，而不是抓一块错的盖上去
+        if (screen == nullptr || disposition != GyanisScribe::Core::RefreshDisposition::Allowed)
+        {
+            if (disposition == GyanisScribe::Core::RefreshDisposition::SizeMismatch)
+            {
+                GyanisScribe::Base::Logger::warning(std::format("刷新截图的区域与画布尺寸不符：区域 {}×{}，画布 {}×{}，按不刷新处理", m_lastSelection.width(),
+                                                                m_lastSelection.height(), m_lastCapture.logicalSize.width(), m_lastCapture.logicalSize.height()));
+            }
             emit messageForUser(GyanisScribe::Base::uiText("本次截图未记录选区，无法刷新截图"), GyanisScribe::Gui::ToastKind::Information);
             return;
         }
 
-        const auto frame = grabWithAnnotationHidden(screenName, region, true);
+        // 选区存的是全局逻辑坐标，抓屏要的是屏内坐标：只在传进去这一刻换算一次
+        const auto frame = grabWithAnnotationHidden(m_lastCapture.screenName, GyanisScribe::Core::screenLocalRegion(m_lastSelection, screen->geometry().topLeft()), true);
         if (!frame)
         {
             emit messageForUser(QString::fromStdString(frame.error().message), GyanisScribe::Gui::ToastKind::Danger);

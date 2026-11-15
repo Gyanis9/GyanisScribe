@@ -60,6 +60,10 @@
             <translation>No region was recorded for this capture, so the screenshot cannot be refreshed</translation>
         </message>
         <message>
+            <source>滚动长截图无法刷新截图，请重新截取</source>
+            <translation>A scrolling capture cannot be refreshed; capture it again</translation>
+        </message>
+        <message>
             <source>本次截图未记录屏幕或选区，无法调整截图范围</source>
             <translation>No screen or selection was recorded for this round, so the capture range cannot be changed</translation>
         </message>

@@ -12,6 +12,7 @@
 #include "App/CaptureIntent.h"
 #include "App/CommandLine.h"
 #include "Base/Types.h"
+#include "Core/Capture/CaptureRegion.h"
 #include "Core/Capture/SourceInfo.h"
 #include "Gui/Controls/Toast.h"
 
@@ -274,8 +275,13 @@ namespace GyanisScribe::App
          */
         void openBugReport(const QImage &image);
 
-        /// 标注窗请求刷新截图（F5）：重抓这块区域换底图，标注留着
-        void refreshLastCapture(const QString &screenName, const QRect &region);
+        /**
+         * @brief 标注窗请求刷新截图（F5）：重抓这一轮截过的那块地方换底图，标注留着
+         * @details 抓哪块屏、哪块区域由本协调器按开窗时记下的捕获种类与选区决定：窗口只报「要刷新」。
+         *          长图拼接出来的底图没法按区域重抓、空白画布与没记区域的窗口也没有可重抓的地方；
+         *          尺寸对不上说明画的标注与重抓的帧不是一回事，这些情况都只提示不动画布。
+         */
+        void refreshLastCapture();
 
         /**
          * @brief 藏起标注窗、工具栏与信息面板抓一块区域，抓完把几何摆回
@@ -315,6 +321,7 @@ namespace GyanisScribe::App
         std::function<void()>                                 m_pendingCapture;                      ///< 延时到点要走的那一步，随定时器一起活到触发
         GyanisScribe::Base::CapturedImage                     m_lastCapture;                         ///< 本轮抓到的帧，贴图与识别要用它定位
         QRect                                                 m_lastSelection;                       ///< 本轮选区（全局逻辑坐标），标注窗与贴图的位置来源
+        GyanisScribe::Core::CaptureKind                       m_captureKind = GyanisScribe::Core::CaptureKind::InteractiveRegion; ///< 这一轮怎么截的：决定选区与能否刷新
         QPointer<GyanisScribe::Gui::ShareDialog>              m_shareDialog;                         ///< 美化对话框，关掉即自毁，不拥有
     };
 

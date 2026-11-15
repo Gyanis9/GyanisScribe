@@ -1,6 +1,7 @@
 #include "Gui/Annotation/AnnotationWindow.h"
 
 #include "Core/Annotation/AnnotationEngine.h"
+#include "Core/Annotation/AnnotationWindowLayout.h"
 #include "Core/Annotation/IAnnotationEngine.h"
 #include "Core/Capture/ScreenUtils.h"
 #include "Core/Pick/PickGeometry.h"
@@ -164,7 +165,8 @@ namespace GyanisScribe::Gui
                          });
         // X 与 Esc 同一条路：用户不必记住「要关只能按键盘」
         QObject::connect(m_toolbar.get(), &AnnotationToolbar::closeClicked, this, &AnnotationWindow::closeAnnotation);
-        QObject::connect(m_view, &AnnotationView::captureResized, this, [this](const QRect &globalGeometry) { emit cropRequested(m_refreshScreenName, globalGeometry); });
+        QObject::connect(m_view, &AnnotationView::captureResized, this,
+                         [this](const QRect &globalGeometry) { emit cropRequested(m_engine.canvas().screenName, globalGeometry); });
         QObject::connect(m_view, &AnnotationView::captureResizeMoved, this,
                          [this](const QRect &globalGeometry)
                          {
@@ -192,7 +194,8 @@ namespace GyanisScribe::Gui
 
     AnnotationWindow::~AnnotationWindow() = default;
 
-    void AnnotationWindow::startAnnotation(const Base::CapturedImage &captured, const QRect &screenAvailable, const QRect &selection, const Core::CaptureSourceInfo &source)
+    void AnnotationWindow::startAnnotation(const Base::CapturedImage &captured, const QRect &screenGeometry, const QRect &screenAvailable,
+                                           const QRect &captureRegion, const Core::CaptureSourceInfo &source)
     {
         // 新一轮开窗重新计收场：上一轮报过的 closed 不该压住这一轮
         m_closedReported = false;
@@ -202,14 +205,13 @@ namespace GyanisScribe::Gui
         m_roundActive = true;
         // 来源随这一轮留在窗口上：空白画布与回溯换帧那几轮传的是空来源，不继承上一轮的
         m_sourceInfo = source;
-        // 记下这一轮抓的是哪块屏、哪块区域：刷新截图（F5）要对着同一块地方重抓
-        m_refreshScreenName   = captured.screenName;
-        m_refreshRegion       = captured.logicalRegion;
-        m_frozenImage         = captured.frozenImage;
-        m_frozenLogicalSize   = captured.frozenLogicalSize;
-        m_frozenLogicalRegion = captured.frozenLogicalRegion;
-        // 冻帧在桌面上的全局矩形：选区全局原点减掉本轮裁片的屏内原点，再加上冻帧自己的屏内偏移
-        m_frozenFrameGeometry = QRect{selection.topLeft() - captured.logicalRegion.topLeft() + m_frozenLogicalRegion.topLeft(), m_frozenLogicalSize};
+        // 初摆几何：原位对齐截下来的那块区域；长图与超屏时窗口小于画布，多出来的靠平移看
+        const QRect windowRect = Core::layoutAnnotationWindow(captured.logicalSize, captureRegion, screenGeometry, screenAvailable);
+        m_frozenImage          = captured.frozenImage;
+        m_frozenLogicalSize    = captured.frozenLogicalSize;
+        m_frozenLogicalRegion  = captured.frozenLogicalRegion;
+        // 冻帧在桌面上的全局矩形：窗口全局原点减掉本轮裁片的屏内原点，再加上冻帧自己的屏内偏移
+        m_frozenFrameGeometry  = QRect{windowRect.topLeft() - captured.logicalRegion.topLeft() + m_frozenLogicalRegion.topLeft(), m_frozenLogicalSize};
         // 放大镜视野档与截图遮罩共用同一格配置：每轮读一次，读坏只记一条日志并按窄档走
         std::string magnifierComplaint;
         m_view->setMagnifierView(Core::magnifierViewOrDefault(
@@ -221,14 +223,14 @@ namespace GyanisScribe::Gui
         updateCropMagnifierSource();
         // 摆放依据也记下来：切工具会收放可见段、尺寸跟着变，重摆必须用同一份选区与可用区
         m_placedScreenAvailable = screenAvailable;
-        m_placedSelection       = QRect{selection.topLeft(), captured.logicalSize};
+        m_placedSelection       = windowRect;
 
         // 载入会发 canvasChanged，桥在那里把按钮态与当前工具一起回灌，这里不用再同步一次
         m_engine.loadCanvas(captured);
 
-        // 窗口正好盖住截到的那一块：用户看到的画面与之后的成品逐像素对齐
-        resize(captured.logicalSize);
-        move(selection.topLeft());
+        // 用户看到的画面与之后的成品逐像素对齐：窗口就是布局算出来的那一块
+        resize(windowRect.size());
+        move(windowRect.topLeft());
         show();
         raise();
         activateWindow();
@@ -526,14 +528,14 @@ namespace GyanisScribe::Gui
         // 刷新的区域就是原来那块：尺寸该同形；真差了一点也不动窗口——用户的标注坐标还是老坐标系，
         // 挪窗口只会让画面与标注错开。引擎只换底图这一份，标注与撤销栈原地留着
         // 刷新这一轮的记录一并换掉：之后拖边框重裁、拖动时那块预览都从新帧取，不能再回看旧帧
-        m_refreshScreenName   = captured.screenName;
-        m_refreshRegion       = captured.logicalRegion;
         m_frozenImage         = captured.frozenImage;
         m_frozenLogicalSize   = captured.frozenLogicalSize;
         m_frozenLogicalRegion = captured.frozenLogicalRegion;
         m_frozenFrameGeometry = QRect{m_placedSelection.topLeft() - captured.logicalRegion.topLeft() + m_frozenLogicalRegion.topLeft(), m_frozenLogicalSize};
         updateCropMagnifierSource();
         m_engine.refreshCanvas(captured);
+        // 换上的底图可能与旧的一样大，也可能小一点：视口先把平移量夹回可动范围
+        m_view->clampPanOffset();
     }
 
     void AnnotationWindow::recropAnnotation(const Base::CapturedImage &captured, const QRect &screenAvailable, const QRect &selection)
@@ -542,8 +544,6 @@ namespace GyanisScribe::Gui
         const QPoint offset{m_placedSelection.topLeft() - selection.topLeft()};
         m_placedScreenAvailable = screenAvailable;
         m_placedSelection       = QRect{selection.topLeft(), captured.logicalSize};
-        m_refreshScreenName     = captured.screenName;
-        m_refreshRegion         = captured.logicalRegion;
         m_frozenImage           = captured.frozenImage;
         m_frozenLogicalSize     = captured.frozenLogicalSize;
         m_frozenLogicalRegion   = captured.frozenLogicalRegion;
@@ -591,7 +591,7 @@ namespace GyanisScribe::Gui
         {
             return;
         }
-        auto *screen = GyanisScribe::Core::screenByName(m_refreshScreenName);
+        auto *screen = GyanisScribe::Core::screenByName(m_engine.canvas().screenName);
         if (screen == nullptr)
         {
             return;
@@ -781,8 +781,8 @@ namespace GyanisScribe::Gui
                 }
                 return;
             case ShortcutAction::Refresh:
-                // 交给宿主去重抓：抓屏的口子在采集服务那边，窗口自己不碰来源
-                emit refreshRequested(m_refreshScreenName, m_refreshRegion);
+                // 交给宿主去重抓：抓屏的口子在采集服务那边，窗口只管报「要刷新」
+                emit refreshRequested();
                 return;
             case ShortcutAction::Print:
                 // 打印不关窗：对话框取消、或是打完还想接着改，编辑现场都留着。

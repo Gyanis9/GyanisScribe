@@ -123,13 +123,15 @@ namespace GyanisScribe::Gui
 
         /**
          * @brief 用刚截到的画面开启一轮标注
-         * @param captured 截图产物，窗口尺寸取它的逻辑尺寸
-         * @param screenAvailable 目标屏幕的可用区，工具栏摆放用它
-         * @param selection 选区，逻辑坐标；工具栏贴着它摆
+         * @param captured 截图产物，画布尺寸取它的逻辑尺寸
+         * @param screenGeometry 目标屏幕的整块几何，摆放与整屏区域都按它算
+         * @param screenAvailable 目标屏幕的可用区，工具栏摆放与居中摆放用它
+         * @param captureRegion 这一轮截的是桌面上的哪块全局逻辑区域；空白画布与没有区域的窗口留空
          * @param source 这一帧的来源：应用、窗口标题、屏幕与捕获时刻；空白画布、回溯换帧等没有来源的调用留空
          * @details 会载入画布、清掉上一轮的图形，并按 placeToolbar 重新摆工具栏。
          */
-        void startAnnotation(const Base::CapturedImage &captured, const QRect &screenAvailable, const QRect &selection, const Core::CaptureSourceInfo &source = {});
+        void startAnnotation(const Base::CapturedImage &captured, const QRect &screenGeometry, const QRect &screenAvailable, const QRect &captureRegion,
+                             const Core::CaptureSourceInfo &source = {});
 
         /**
          * @brief 下一次载入底图后自动发起一次隐私打码
@@ -226,12 +228,11 @@ namespace GyanisScribe::Gui
 
     signals:
         /**
-         * @brief 请求重抓一块区域（F5 刷新截图）
-         * @param screenName 屏幕名
-         * @param region 该屏内的逻辑区域
-         * @note 窗口自己不碰抓屏来源：把「哪块屏、哪块区域」报出去，由宿主接上采集服务再送回来
+         * @brief 请求重抓这一轮截过的那块地方（F5 刷新截图）
+         * @note 窗口不记「哪块屏、哪块区域」：开窗时的捕获种类与选区留在协调器那边，
+         *       由它决定能不能刷新、重抓哪里，窗口只管把请求报出去
          */
-        void refreshRequested(const QString &screenName, const QRect &region);
+        void refreshRequested();
 
         /**
          * @brief 请求按新的窗口范围重抓并换画布（「选择」档拖边框）
@@ -371,8 +372,6 @@ namespace GyanisScribe::Gui
         std::unique_ptr<CaptureInfoPanel>        m_infoPanel;           ///< 截图信息面板，本窗口拥有；没有来源或开关关着时为空
         std::unique_ptr<AnnotationToolbarBridge> m_toolbarBridge;       ///< 工具栏与引擎的接线：样式、工具、撤销重做都在桥里
         AnnotationView                          *m_view = nullptr;      ///< 画布视图，父对象是本窗口
-        QString                                  m_refreshScreenName;   ///< 本轮截图来自哪块屏（F5 重抓用它）
-        QRect                                    m_refreshRegion;       ///< 本轮截的是屏内哪块区域（F5 重抓用它）
         QImage                                   m_frozenImage;         ///< 整屏冻帧，重裁预览用；空表示来源没带
         QSize                                    m_frozenLogicalSize;   ///< 冻帧逻辑尺寸
         QRect                                    m_frozenLogicalRegion; ///< 冻帧在这块屏内的逻辑区域

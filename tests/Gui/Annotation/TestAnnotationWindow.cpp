@@ -973,29 +973,78 @@ TEST_F(AnnotationWindowFixture, NumberGroupFromToolbarReachesTheEngine)
 }
 
 /**
- * @brief 钉住刷新截图的窗口两半：F5 报出「哪块屏、哪块区域」，refreshCapture 换底图保标注
- * @details 窗口自己不碰抓屏来源：F5 只把这一轮的开窗现场（屏名 + 区域）报出去，宿主抓回来
- *          再经 refreshCapture 换上去。两半分别钉：报错了地方宿主就抓错屏，换的时候清了图形
- *          用户就丢标注。
+ * @brief 钉住开窗摆放：窗口落在刚截下来的那块桌面上，尺寸取画布与屏幕的较小者
+ * @details 原位摆放让用户框的和看到的重合；摆放本身由布局纯函数算，这里钉的是窗口真的
+ *          按它摆了，而不是还按画布尺寸直接开窗。
  */
-TEST_F(AnnotationWindowFixture, RefreshShortcutReportsTheRegionAndKeepsTheAnnotations)
+TEST_F(AnnotationWindowFixture, StartAnnotationPlacesAWindowAtTheCaptureRegion)
+{
+    auto window   = makeWindow();
+    auto captured = makeCanvas({200, 100});
+    window->startAnnotation(captured, QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{800, 400, 200, 100});
+    ASSERT_TRUE(window->isVisible());
+
+    EXPECT_EQ(window->geometry(), QRect(800, 400, 200, 100)) << "窗口没有压在截下来的那块区域上";
+}
+
+/**
+ * @brief 钉住整屏开窗：整屏区域铺满屏幕，不按帧上那点逻辑区域缩
+ * @details 整屏截图与最大化窗口的帧尺寸一样，只有入口知道这一轮是整屏；开窗要用传进来的
+ *          整屏区域，不能被帧上的逻辑区域带偏。
+ */
+TEST_F(AnnotationWindowFixture, FullScreenStartFillsTheScreen)
+{
+    auto window   = makeWindow();
+    auto captured = makeCanvas({1920, 1080}, 1.0);
+    window->startAnnotation(captured, QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 1920, 1080});
+    ASSERT_TRUE(window->isVisible());
+
+    EXPECT_EQ(window->geometry(), QRect(0, 0, 1920, 1080)) << "整屏截图没有铺满屏幕";
+}
+
+/**
+ * @brief 钉住没有区域的空白画布：居中在可用区里，不按某个角落开窗
+ * @details 空白画布不来自桌面上的任何一块，没有原位可对齐；居中按可用区算才不会压到任务栏。
+ */
+TEST_F(AnnotationWindowFixture, BlankStartCentersInAvailable)
+{
+    auto window   = makeWindow();
+    auto captured = makeCanvas({200, 100});
+    window->startAnnotation(captured, QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{});
+    ASSERT_TRUE(window->isVisible());
+
+    EXPECT_EQ(window->geometry(), QRect(860, 470, 200, 100)) << "空白画布没有居中在可用区";
+}
+
+/**
+ * @brief 钉住长图开窗：纵向只到屏高，横向跟着区域左边走
+ * @details 长图比屏高得多，整块摆进去会伸出屏幕；窗口取屏高，画布多出来的部分靠平移看。
+ */
+TEST_F(AnnotationWindowFixture, LongStartStopsAtScreenHeight)
+{
+    auto window   = makeWindow();
+    auto captured = makeCanvas({600, 5000}, 1.0);
+    window->startAnnotation(captured, QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{100, 100, 600, 5000});
+    ASSERT_TRUE(window->isVisible());
+
+    EXPECT_EQ(window->geometry(), QRect(100, 0, 600, 1080)) << "长图窗口没有停在屏高上";
+}
+
+/**
+ * @brief 钉住刷新截图的窗口两半：F5 只发无参请求，refreshCapture 换底图保标注
+ * @details 抓哪块屏、哪块区域由协调器自己记：窗口不再报屏名与区域，只报「要刷新」。
+ *          换帧那一半仍要保住画好的标注，宿主抓回来经 refreshCapture 换上去。
+ */
+TEST_F(AnnotationWindowFixture, RefreshShortcutRequestsWithoutArguments)
 {
     auto window = makeWindow();
 
-    // 摆一轮带来源信息的开窗现场：刷新要知道重抓哪块地方
     auto captured          = makeCanvas({200, 100});
     captured.screenName    = QStringLiteral("FakeScreen-9");
     captured.logicalRegion = QRect(40, 50, 200, 100);
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(40, 50, 200, 100));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(40, 50, 200, 100));
 
-    QString seenScreen;
-    QRect   seenRegion;
-    QObject::connect(window.get(), &AnnotationWindow::refreshRequested,
-                     [&](const QString &screenName, const QRect &region)
-                     {
-                         seenScreen = screenName;
-                         seenRegion = region;
-                     });
+    QSignalSpy spy{window.get(), &AnnotationWindow::refreshRequested};
 
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
     engine().beginStroke(QPoint(20, 20));
@@ -1003,8 +1052,7 @@ TEST_F(AnnotationWindowFixture, RefreshShortcutReportsTheRegionAndKeepsTheAnnota
     ASSERT_TRUE(engine().endStroke().has_value());
 
     pressKeyOn(*window, Qt::Key_F5);
-    EXPECT_EQ(seenScreen, QStringLiteral("FakeScreen-9")) << "F5 没把屏幕名报出来，宿主不知道抓哪块屏";
-    EXPECT_EQ(seenRegion, QRect(40, 50, 200, 100)) << "F5 没把区域原样报出来，重抓会抓到别处";
+    EXPECT_EQ(spy.count(), 1) << "F5 没发出刷新请求";
 
     // 宿主把新帧送回来：底图换了、画的那条还在（物理探测：逻辑坐标乘 2）
     auto fresh = makeCanvas({200, 100});
@@ -1382,7 +1430,7 @@ TEST_F(AnnotationWindowFixture, PrintShortcutEmitsTheBakedExportAndKeepsTheWindo
 {
     auto window = makeWindow();
     // 走一遍真开局：窗口与工具栏都要先在屏上，后面的「没收场」断言才有意义
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 200, 100});
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
     ASSERT_TRUE(window->isVisible());
 
     auto   printCalls = 0;
@@ -1491,7 +1539,7 @@ TEST_F(AnnotationWindowFixture, DragThenNudgeUndoIndependently)
 TEST_F(AnnotationWindowFixture, ToolbarCloseButtonHidesBothWindows)
 {
     auto window = makeWindow();
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 200, 100});
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
     ASSERT_TRUE(window->isVisible());
     ASSERT_TRUE(window->toolbar().isVisible());
 
@@ -1518,7 +1566,7 @@ TEST_F(AnnotationWindowFixture, ToolbarCloseButtonHidesBothWindows)
 TEST_F(AnnotationWindowFixture, EscapeEmitsClosedOnce)
 {
     auto window = makeWindow();
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 200, 100});
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
     ASSERT_TRUE(window->isVisible());
     ASSERT_TRUE(window->toolbar().isVisible());
 
@@ -1551,7 +1599,7 @@ TEST_F(AnnotationWindowFixture, DeliveryExitsEmitClosedOnce)
     for (const auto &[key, modifiers, signal]: cases)
     {
         auto window = makeWindow();
-        window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 200, 100});
+        window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
         ASSERT_TRUE(window->isVisible());
         ASSERT_TRUE(window->toolbar().isVisible());
 
@@ -1581,7 +1629,7 @@ TEST_F(AnnotationWindowFixture, DeliveryExitsEmitClosedOnce)
 TEST_F(AnnotationWindowFixture, ScanButtonEmitsTheBakedExportAndKeepsTheWindow)
 {
     auto window = makeWindow();
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 200, 100});
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
     ASSERT_TRUE(window->isVisible());
 
     auto   scanCalls = 0;
@@ -1624,7 +1672,7 @@ TEST_F(AnnotationWindowFixture, ScanButtonEmitsTheBakedExportAndKeepsTheWindow)
 TEST_F(AnnotationWindowFixture, PrivacyButtonEmitsTheCanvasImageAndKeepsTheWindow)
 {
     auto window = makeWindow();
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 200, 100});
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
     ASSERT_TRUE(window->isVisible());
 
     auto   privacyCalls = 0;
@@ -1669,7 +1717,7 @@ TEST_F(AnnotationWindowFixture, RoundStaysActiveUntilTheWindowCloses)
     auto window = makeWindow();
     EXPECT_FALSE(window->isRoundActive()) << "还没开窗就报这一轮在编辑";
 
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 200, 100});
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
     EXPECT_TRUE(window->isRoundActive()) << "开窗之后没报这一轮在编辑";
 
     window->refreshCapture(makeCanvas({200, 100}));
@@ -1678,7 +1726,7 @@ TEST_F(AnnotationWindowFixture, RoundStaysActiveUntilTheWindowCloses)
     pressKeyOn(*window, Qt::Key_Escape);
     EXPECT_FALSE(window->isRoundActive()) << "Esc 收起之后还报这一轮在编辑";
 
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 200, 100});
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
     EXPECT_TRUE(window->isRoundActive()) << "新一轮开窗没有把轮次守卫重新立起来";
 }
 
@@ -1692,7 +1740,7 @@ TEST_F(AnnotationWindowFixture, CloseEventEndsTheRoundOnce)
     QSignalSpy closed{window.get(), &AnnotationWindow::closed};
     ASSERT_TRUE(closed.isValid());
 
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 200, 100});
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
     ASSERT_TRUE(window->isVisible());
     ASSERT_TRUE(window->isRoundActive());
 
@@ -1752,7 +1800,7 @@ TEST_F(AnnotationWindowFixture, SwitchingToolsReplacesTheToolbarAgainstTheSelect
 {
     auto window = makeWindow();
     // 选区摆在屏幕中间：两侧都不贴边，重新居中的位移才出得来（贴边时被 clamp 吃掉了）
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{800, 400, 320, 200});
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{800, 400, 320, 200});
     ASSERT_TRUE(window->isVisible());
 
     auto      &toolbar = window->toolbar();
@@ -1778,7 +1826,7 @@ TEST_F(AnnotationWindowFixture, ReportsTheCostOfRepaintingAWindowFullOfShapes)
     constexpr int kShapes = 30;
 
     auto window = makeWindow();
-    window->startAnnotation(makeCanvas(QSize(2560, 1440), 1.0), QRect(0, 0, 1920, 1080), QRect(100, 100, 800, 600));
+    window->startAnnotation(makeCanvas(QSize(2560, 1440), 1.0), QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 800, 600));
     ASSERT_TRUE(window->isVisible());
 
     // 三十个矩形铺满画布：图形多到一定程度，重绘成本里图形那一层才看得出来
@@ -1890,7 +1938,7 @@ TEST_F(AnnotationWindowFixture, ScreenAndExportUseTheSameAntialiasing)
 TEST_F(AnnotationWindowFixture, ThePendingRectangleIsPaintedWhileDragging)
 {
     auto window = makeWindow();
-    window->startAnnotation(makeCanvas(QSize(200, 100)), QRect(0, 0, 1920, 1080), QRect(100, 100, 200, 100));
+    window->startAnnotation(makeCanvas(QSize(200, 100)), QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
     ASSERT_TRUE(engine().setPenParameters(PenParameters{.color = QColor{255, 0, 0}, .lineWidth = 4, .fontSize = 16, .fillStyle = 0}).has_value());
 
@@ -1920,7 +1968,7 @@ TEST_F(AnnotationWindowFixture, SelectToolResizesTheCapturedRegionByDraggingAnEd
     auto captured          = makeCanvas(QSize(200, 100));
     captured.screenName    = QStringLiteral("FakeScreen-9");
     captured.logicalRegion = QRect(100, 100, 200, 100);
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(100, 100, 200, 100));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
     QApplication::processEvents();
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
 
@@ -1960,7 +2008,7 @@ TEST_F(AnnotationWindowFixture, SelectToolMovesTheCapturedRegionByDraggingInside
     auto captured          = makeCanvas(QSize(200, 100));
     captured.screenName    = QStringLiteral("FakeScreen-9");
     captured.logicalRegion = QRect(100, 100, 200, 100);
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(100, 100, 200, 100));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
     QApplication::processEvents();
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
 
@@ -2007,7 +2055,7 @@ TEST_F(AnnotationWindowFixture, SelectToolClickingInsideOnlyClearsTheShapeSelect
     auto captured          = makeCanvas(QSize(200, 100));
     captured.screenName    = QStringLiteral("FakeScreen-9");
     captured.logicalRegion = QRect(100, 100, 200, 100);
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(100, 100, 200, 100));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
     QApplication::processEvents();
     ASSERT_TRUE(drawAndSelect({10, 10}, {80, 60}).has_value());
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
@@ -2044,7 +2092,7 @@ TEST_F(AnnotationWindowFixture, CropResizeShowsMagnifierSampledFromTheFrozenFram
     captured.frozenLogicalRegion = QRect(QPoint{0, 0}, QSize(800, 600));
     captured.frozenImage         = QImage{QSize{800, 600}, QImage::Format_ARGB32};
     captured.frozenImage.fill(QColor{255, 0, 255});
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(100, 100, 400, 400));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 400, 400));
     QApplication::processEvents();
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
 
@@ -2092,7 +2140,7 @@ TEST_F(AnnotationWindowFixture, CropResizeMagnifierHonoursTheOffSettingButKeepsR
     captured.frozenLogicalRegion = QRect(QPoint{0, 0}, QSize(800, 600));
     captured.frozenImage         = QImage{QSize{800, 600}, QImage::Format_ARGB32};
     captured.frozenImage.fill(QColor{0, 255, 0});
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(100, 100, 400, 400));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 400, 400));
     QApplication::processEvents();
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
 
@@ -2121,7 +2169,7 @@ TEST_F(AnnotationWindowFixture, ToolbarFollowsTheResizeBeforeTheRecaptureBegins)
     auto captured          = makeCanvas(QSize(200, 100));
     captured.screenName    = QStringLiteral("FakeScreen-9");
     captured.logicalRegion = QRect(100, 100, 200, 100);
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(100, 100, 200, 100));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
     QApplication::processEvents();
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
 
@@ -2161,7 +2209,7 @@ TEST_F(AnnotationWindowFixture, CropResizeCoalescesBurstMovesAndFlushesOnRelease
     auto captured          = makeCanvas(QSize(200, 100));
     captured.screenName    = QStringLiteral("FakeScreen-9");
     captured.logicalRegion = QRect(100, 100, 200, 100);
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(100, 100, 200, 100));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
     QApplication::processEvents();
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
 
@@ -2207,7 +2255,7 @@ TEST_F(AnnotationWindowFixture, SelectToolKeepsAnnotationsWhenResizing)
     auto captured          = makeCanvas(QSize(200, 100));
     captured.screenName    = QStringLiteral("FakeScreen-9");
     captured.logicalRegion = QRect(100, 100, 200, 100);
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(100, 100, 200, 100));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
     QApplication::processEvents();
 
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
@@ -2273,7 +2321,7 @@ TEST_F(AnnotationWindowFixture, CropPreviewComesFromTheFrozenFrame)
     initial.frozenLogicalRegion = full.frozenLogicalRegion;
 
     auto window = makeWindow();
-    window->startAnnotation(initial, screen->availableGeometry(), QRect(100, 100, 200, 100));
+    window->startAnnotation(initial, screen->geometry(), screen->availableGeometry(), QRect(100, 100, 200, 100));
     QApplication::processEvents();
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
 
@@ -2315,7 +2363,7 @@ TEST_F(AnnotationWindowFixture, CropPreviewComesFromTheFrozenFrame)
 TEST_F(AnnotationWindowFixture, TheAnnotationWindowShowsAScreenOnlyFrame)
 {
     auto window = makeWindow();
-    window->startAnnotation(makeCanvas(QSize(200, 100)), QRect(0, 0, 1920, 1080), QRect(100, 100, 200, 100));
+    window->startAnnotation(makeCanvas(QSize(200, 100)), QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
     QApplication::processEvents();
 
     const auto frame = window->grab().toImage();
@@ -2340,7 +2388,7 @@ TEST_F(AnnotationWindowFixture, ViewportDrawsCanvasAtOneToOneOverThemeBackground
     auto window   = makeWindow();
     auto captured = makeCanvas(QSize(200, 100));
     captured.logicalRegion = QRect(100, 100, 200, 100);
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
     QApplication::processEvents();
     auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
@@ -2363,7 +2411,7 @@ TEST_F(AnnotationWindowFixture, WheelPansLongCanvasAndClampsToOverflow)
 {
     auto window   = makeWindow();
     auto captured = makeCanvas(QSize(200, 400));
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 400));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 400));
     QApplication::processEvents();
     auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
@@ -2402,7 +2450,7 @@ TEST_F(AnnotationWindowFixture, MiddleDragPansImmediatelyAndCoalescesBurst)
 {
     auto window   = makeWindow();
     auto captured = makeCanvas(QSize(200, 400));
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 400));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 400));
     QApplication::processEvents();
     auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
@@ -2456,7 +2504,7 @@ TEST_F(AnnotationWindowFixture, SpaceDragPansInAnyTool)
 {
     auto window   = makeWindow();
     auto captured = makeCanvas(QSize(200, 400));
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 400));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 400));
     QApplication::processEvents();
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
     auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
@@ -2504,7 +2552,7 @@ TEST_F(AnnotationWindowFixture, FrameFollowsVisibleCanvasEdges)
 {
     auto window   = makeWindow();
     auto captured = makeCanvas(QSize(200, 400));
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 400));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 400));
     QApplication::processEvents();
     auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
@@ -2615,7 +2663,7 @@ TEST_F(AnnotationWindowFixture, EdgeHandleBeatsWindowGrip)
     auto window         = makeWindow();
     auto captured       = makeCanvas(QSize(200, 100));
     captured.screenName = QStringLiteral("FakeScreen-9");
-    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(100, 100, 200, 100));
+    window->startAnnotation(captured, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 200, 100));
     QApplication::processEvents();
 
     ASSERT_TRUE(drawAndSelect({10, 10}, {190, 90}).has_value()) << "选中的矩形没画出来，后面的手柄判定没有对象";
@@ -2678,7 +2726,7 @@ TEST_F(AnnotationWindowFixture, CropPreviewMapsShapesByClippedOriginAndScale)
     initial.frozenLogicalRegion = QRect(90, 100, 200, 150);
 
     auto window = makeWindow();
-    window->startAnnotation(initial, screen->availableGeometry(), QRect{screen->geometry().topLeft() + QPoint(100, 100), QSize{200, 100}});
+    window->startAnnotation(initial, screen->geometry(), screen->availableGeometry(), QRect{screen->geometry().topLeft() + QPoint(100, 100), QSize{200, 100}});
     QApplication::processEvents();
 
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
@@ -2910,7 +2958,7 @@ TEST_F(AnnotationWindowFixture, InfoPanelShowsTheSourceFieldsWhenEnabled)
     source.capturedAt  = QDateTime{QDate{2026, 11, 9}, QTime{13, 14, 15}};
     const QRect available{0, 0, 1920, 1080};
 
-    window->startAnnotation(makeCanvas({200, 100}), available, QRect{800, 400, 200, 100}, source);
+    window->startAnnotation(makeCanvas({200, 100}), available, available, QRect{800, 400, 200, 100}, source);
 
     ASSERT_TRUE(window->isInfoPanelVisible()) << "开关开着、来源齐备，信息面板却没露出来";
     const QWidget *panel = window->infoPanelForTesting();
@@ -2950,18 +2998,18 @@ TEST_F(AnnotationWindowFixture, InfoPanelStaysHiddenWhenDisabledOrSourceEmpty)
     source.screenName  = QStringLiteral("TestScreen");
     source.capturedAt  = QDateTime{QDate{2026, 11, 9}, QTime{13, 14, 15}};
 
-    window->startAnnotation(makeCanvas({200, 100}), available, selection, source);
+    window->startAnnotation(makeCanvas({200, 100}), available, available, selection, source);
     EXPECT_FALSE(window->isInfoPanelVisible()) << "开关默认关着，面板不该自己跑出来";
 
     ASSERT_TRUE(settings().setValue(GyanisScribe::Core::kCaptureShowInfoPanel, true).has_value()) << "写入信息面板开关失败";
-    window->startAnnotation(makeCanvas({200, 100}), available, selection, {});
+    window->startAnnotation(makeCanvas({200, 100}), available, available, selection, {});
     EXPECT_FALSE(window->isInfoPanelVisible()) << "来源全空的轮次不该显示信息面板";
 
-    window->startAnnotation(makeCanvas({200, 100}), available, selection, source);
+    window->startAnnotation(makeCanvas({200, 100}), available, available, selection, source);
     ASSERT_TRUE(window->isInfoPanelVisible()) << "开关开着、来源齐备时面板没出来，后面的收起判据没有基准";
 
     ASSERT_TRUE(settings().setValue(GyanisScribe::Core::kCaptureShowInfoPanel, false).has_value()) << "写入信息面板开关失败";
-    window->startAnnotation(makeCanvas({200, 100}), available, selection, source);
+    window->startAnnotation(makeCanvas({200, 100}), available, available, selection, source);
     EXPECT_FALSE(window->isInfoPanelVisible()) << "开关关掉后新一轮还留着面板";
 }
 
@@ -2983,7 +3031,7 @@ TEST_F(AnnotationWindowFixture, InfoPanelCloseButtonHidesOnlyThisRound)
     const QRect available{0, 0, 1920, 1080};
     const QRect selection{800, 400, 200, 100};
 
-    window->startAnnotation(makeCanvas({200, 100}), available, selection, source);
+    window->startAnnotation(makeCanvas({200, 100}), available, available, selection, source);
     ASSERT_TRUE(window->isInfoPanelVisible());
 
     const QWidget *panel = window->infoPanelForTesting();
@@ -2995,7 +3043,7 @@ TEST_F(AnnotationWindowFixture, InfoPanelCloseButtonHidesOnlyThisRound)
     EXPECT_FALSE(window->isInfoPanelVisible()) << "点了关闭按钮面板还浮在桌面上";
     EXPECT_TRUE(window->isVisible()) << "关信息面板把整轮标注一起收了";
 
-    window->startAnnotation(makeCanvas({200, 100}), available, selection, source);
+    window->startAnnotation(makeCanvas({200, 100}), available, available, selection, source);
     EXPECT_TRUE(window->isInfoPanelVisible()) << "下一轮开窗没有把面板重新摆出来";
 }
 
@@ -3017,7 +3065,7 @@ TEST_F(AnnotationWindowFixture, CaptureHidingTakesTheInfoPanelAndRestoresOnlyAll
     const QRect available{0, 0, 1920, 1080};
     const QRect selection{800, 400, 200, 100};
 
-    window->startAnnotation(makeCanvas({200, 100}), available, selection, source);
+    window->startAnnotation(makeCanvas({200, 100}), available, available, selection, source);
     ASSERT_TRUE(window->isInfoPanelVisible());
     const QWidget *panel = window->infoPanelForTesting();
     ASSERT_NE(panel, nullptr);
@@ -3045,7 +3093,7 @@ TEST_F(AnnotationWindowFixture, CaptureHidingTakesTheInfoPanelAndRestoresOnlyAll
     EXPECT_FALSE(window->isInfoPanelVisible()) << "用户亲手收起的面板被抓屏恢复重新打开了";
 
     // 新一轮开窗重置「本轮收起」：开关与来源仍成立时面板要重新露出来
-    window->startAnnotation(makeCanvas({200, 100}), available, selection, source);
+    window->startAnnotation(makeCanvas({200, 100}), available, available, selection, source);
     EXPECT_TRUE(window->isInfoPanelVisible()) << "新一轮没有按开关与来源重新评估面板";
 }
 
@@ -3067,7 +3115,7 @@ TEST_F(AnnotationWindowFixture, InfoPanelFallsBackToTheAvailableCornerOnANarrowS
     const QRect available{0, 0, 360, 720};
     const QRect selection{80, 300, 200, 100};
 
-    window->startAnnotation(makeCanvas({200, 100}), available, selection, source);
+    window->startAnnotation(makeCanvas({200, 100}), available, available, selection, source);
 
     ASSERT_TRUE(window->isInfoPanelVisible());
     const QWidget *panel = window->infoPanelForTesting();
@@ -3101,7 +3149,7 @@ TEST_F(AnnotationWindowFixture, InfoPanelHidesWhenTheRoundEnds)
     for (const auto &[key, modifiers]: endings)
     {
         auto window = makeWindow();
-        window->startAnnotation(makeCanvas({200, 100}), available, selection, source);
+        window->startAnnotation(makeCanvas({200, 100}), available, available, selection, source);
         ASSERT_TRUE(window->isInfoPanelVisible()) << "按键 " << static_cast<int>(key) << " 那一轮的开始面板没出来";
 
         pressKeyOn(*window, key, modifiers);
@@ -3112,13 +3160,13 @@ TEST_F(AnnotationWindowFixture, InfoPanelHidesWhenTheRoundEnds)
 
     // 系统关窗与工具栏最右那枚 X 也汇到同一条收场路：面板不许留在桌面上
     auto closedBySystem = makeWindow();
-    closedBySystem->startAnnotation(makeCanvas({200, 100}), available, selection, source);
+    closedBySystem->startAnnotation(makeCanvas({200, 100}), available, available, selection, source);
     ASSERT_TRUE(closedBySystem->isInfoPanelVisible());
     closedBySystem->close();
     EXPECT_FALSE(closedBySystem->isInfoPanelVisible()) << "系统关窗之后信息面板还留在桌面上";
 
     auto closedByToolbar = makeWindow();
-    closedByToolbar->startAnnotation(makeCanvas({200, 100}), available, selection, source);
+    closedByToolbar->startAnnotation(makeCanvas({200, 100}), available, available, selection, source);
     ASSERT_TRUE(closedByToolbar->isInfoPanelVisible());
     QToolButton *toolbarClose = nullptr;
     for (auto *candidate: closedByToolbar->toolbar().findChildren<QToolButton *>())
@@ -3148,7 +3196,7 @@ TEST_F(AnnotationWindowFixture, InfoPanelLeavesTheCanvasAndSelectionAlone)
     source.windowTitle = QStringLiteral("无标题 - 记事本");
     source.screenName  = QStringLiteral("TestScreen");
     source.capturedAt  = QDateTime{QDate{2026, 11, 9}, QTime{13, 14, 15}};
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{800, 400, 200, 100}, source);
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{800, 400, 200, 100}, source);
     ASSERT_TRUE(window->isInfoPanelVisible());
 
     const auto canvasKey = window->canvas().image.cacheKey();
@@ -3176,7 +3224,7 @@ TEST_F(AnnotationWindowFixture, InfoPanelKeepsPartialSourceWithUnknownFields)
     source.screenName = QStringLiteral("TestScreen");
     source.capturedAt = QDateTime{QDate{2026, 11, 9}, QTime{8, 9, 10}};
 
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{800, 400, 200, 100}, source);
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{800, 400, 200, 100}, source);
 
     ASSERT_TRUE(window->isInfoPanelVisible()) << "只有屏幕与时刻也算有来源，面板该露出来";
     const QWidget *panel = window->infoPanelForTesting();
@@ -3189,7 +3237,7 @@ TEST_F(AnnotationWindowFixture, InfoPanelKeepsPartialSourceWithUnknownFields)
     // 只剩应用名时另外三项都写「未知」：进程名带路径也按主名显示，时刻无效不猜一个现在
     CaptureSourceInfo appOnly;
     appOnly.processName = QStringLiteral("C:/Tools/notepad.exe");
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{800, 400, 200, 100}, appOnly);
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{800, 400, 200, 100}, appOnly);
 
     ASSERT_TRUE(window->isInfoPanelVisible()) << "只有应用名也算有来源，面板该露出来";
     EXPECT_EQ(panelLabelText(*panel, "captureInfoApp"), QStringLiteral("notepad")) << "带路径的进程名也要只留主名";
@@ -3207,7 +3255,7 @@ TEST_F(AnnotationWindowFixture, InfoPanelKeepsPartialSourceWithUnknownFields)
 TEST_F(AnnotationWindowFixture, ShareButtonEmitsTheBakedImageAndKeepsTheRoundOpen)
 {
     auto window = makeWindow();
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 200, 100});
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
     ASSERT_TRUE(window->isVisible());
 
     // 画一条：交出去的若是画布原图，成品上就找不到这条笔迹
@@ -3250,7 +3298,7 @@ TEST_F(AnnotationWindowFixture, ShareButtonEmitsTheBakedImageAndKeepsTheRoundOpe
 TEST_F(AnnotationWindowFixture, BugReportButtonEmitsTheRenderedImageAndKeepsTheWindow)
 {
     auto window = makeWindow();
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 200, 100});
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
     ASSERT_TRUE(window->isVisible());
     ASSERT_TRUE(drawAndSelect({10, 10}, {60, 40}).has_value());
 
@@ -3284,7 +3332,7 @@ TEST_F(AnnotationWindowFixture, AutoPrivacyOnLoadFiresOnceAndOnlyOnce)
     QObject::connect(window.get(), &AnnotationWindow::privacyRequested, [&](const QImage &) { ++privacyCalls; });
 
     window->setAutoPrivacyOnLoad(true);
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 200, 100});
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
     QElapsedTimer watch;
     watch.start();
     while (privacyCalls == 0 && watch.elapsed() < 3'000)
@@ -3294,7 +3342,7 @@ TEST_F(AnnotationWindowFixture, AutoPrivacyOnLoadFiresOnceAndOnlyOnce)
     ASSERT_EQ(privacyCalls, 1) << "长截图落地后没有自动发起隐私打码";
 
     // 第二次普通载入：标记已清，不该再发
-    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 200, 100});
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
     for (int round = 0; round < 5; ++round)
     {
         QApplication::processEvents();
