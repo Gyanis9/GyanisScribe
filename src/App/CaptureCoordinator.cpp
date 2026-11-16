@@ -163,6 +163,7 @@ namespace GyanisScribe::App
                 {
                     m_captureFlowActive = true;
                     m_captureKind       = GyanisScribe::Core::CaptureKind::InteractiveRegion;
+                    holdOverlaysForAnnotationIntent();
                     m_capture->startInteractive();
                 });
     }
@@ -224,6 +225,7 @@ namespace GyanisScribe::App
         noteForegroundSource();
         m_captureFlowActive = true;
         m_captureKind       = GyanisScribe::Core::CaptureKind::InteractiveRegion;
+        holdOverlaysForAnnotationIntent();
         m_capture->startElementPick();
     }
 
@@ -238,6 +240,7 @@ namespace GyanisScribe::App
         m_sourceInfo  = {};
         m_rewindRound = true;
         m_captureKind = GyanisScribe::Core::CaptureKind::InteractiveRegion;
+        holdOverlaysForAnnotationIntent();
         m_capture->startInteractiveWithFrame(frame);
     }
 
@@ -289,6 +292,7 @@ namespace GyanisScribe::App
                 [this]
                 {
                     m_captureKind = GyanisScribe::Core::CaptureKind::FullScreen;
+                    holdOverlaysForAnnotationIntent();
                     m_capture->captureFullScreen();
                 });
     }
@@ -300,6 +304,7 @@ namespace GyanisScribe::App
                 [this]
                 {
                     m_captureKind = GyanisScribe::Core::CaptureKind::LastRegion;
+                    holdOverlaysForAnnotationIntent();
                     m_capture->captureLastRegion();
                 });
     }
@@ -383,6 +388,7 @@ namespace GyanisScribe::App
                 [this, screenName]
                 {
                     m_captureKind = GyanisScribe::Core::CaptureKind::FullScreen;
+                    holdOverlaysForAnnotationIntent();
                     m_capture->captureFullScreen(screenName);
                 });
     }
@@ -543,8 +549,19 @@ namespace GyanisScribe::App
         }
     }
 
+    void CaptureCoordinator::holdOverlaysForAnnotationIntent()
+    {
+        // 遮罩只给交互框选：整屏/最近区域没有遮罩，hold 也不会多做动作
+        if (m_intent == GyanisScribe::App::CaptureIntent::Annotate)
+        {
+            m_capture->holdOverlaysAfterDelivery();
+        }
+    }
+
     void CaptureCoordinator::finishCaptureFlow()
     {
+        // 任何收场都要把暂留的遮罩交出去：抓帧失败、找不到标注屏、非标注去向都不会再等首帧
+        m_capture->releaseOverlays();
         if (!m_captureFlowActive)
         {
             return;

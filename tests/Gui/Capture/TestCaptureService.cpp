@@ -2,6 +2,7 @@
 
 #include "Gui/Capture/CaptureOverlay.h"
 #include "Core/Capture/IScreenCaptureSource.h"
+#include "Core/Capture/RegionHistory.h"
 #include "Base/Logger.h"
 #include "Platform/IPlatformIntegration.h"
 #include "Core/Settings/SettingsKeys.h"
@@ -950,6 +951,19 @@ namespace
         QMouseEvent move{QEvent::MouseMove, QPointF{to}, QPointF{global + to}, Qt::NoButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
         QApplication::sendEvent(&overlay, &move);
     }
+
+    /// 走一遍交互框选并确认选区：用例只关心服务交出的成品与整屏冻屏
+    void captureInteractiveAt(CaptureService &service, const QRect &localRegion)
+    {
+        service.startInteractive();
+        auto *overlay = findOverlay();
+        if (overlay == nullptr)
+        {
+            return;
+        }
+        dragOn(*overlay, localRegion.topLeft(), localRegion.bottomRight());
+        overlay->confirmSelection();
+    }
 } // namespace
 
 /**
@@ -1794,4 +1808,134 @@ TEST_F(CaptureServiceFixture, ReportsTheCostOfOneWholeInteractiveCapture)
     std::ranges::sort(milliseconds);
     std::printf("[读数] 一次框选全链（铺遮罩→拖框→交付成品）中位 %.1fms（%d 轮，min %.1f / max %.1f）\n", milliseconds[static_cast<std::size_t>(kRounds) / 2U], kRounds,
                 milliseconds.front(), milliseconds.back());
+}
+
+/**
+ * @brief 交互截图把整屏冻帧一起交出去
+ * @details 全屏选框层要靠这张整屏原图做静止背景；只交裁片的话，标注层一移动就会重新裁桌面。
+ */
+TEST_F(CaptureServiceFixture, InteractiveCaptureCarriesTheWholeFrozenScreen)
+{
+    if (QGuiApplication::screens().isEmpty())
+    {
+        GTEST_SKIP() << "这个环境没有屏幕可枚举，铺不出遮罩";
+    }
+
+    SettingsStore     settings(m_iniFile);
+    FakeCaptureSource source;
+    CaptureService    service(source, settings, *platform);
+    Outcome           outcome;
+    wire(service, outcome);
+
+    captureInteractiveAt(service, QRect{10, 10, 40, 30});
+
+    ASSERT_TRUE(outcome.image.has_value()) << "交互截图没交出成品";
+    ASSERT_TRUE(outcome.image->frozenScreen.has_value()) << "交互截图没有把整屏冻帧交出去";
+    EXPECT_EQ(outcome.image->frozenScreen->logicalSize, QSize(100, 50));
+    EXPECT_EQ(outcome.image->frozenScreen->screenName, QStringLiteral("FakeScreen-1"));
+    EXPECT_FALSE(outcome.image->frozenScreen->image.isNull());
+    EXPECT_EQ(outcome.image->frozenScreen->logicalRegion, QRect(0, 0, 100, 50));
+}
+
+/**
+ * @brief 交付后遮罩必须等标注层首帧画完才收
+ */
+TEST_F(CaptureServiceFixture, HeldOverlayStaysUpUntilReleased)
+{
+    if (QGuiApplication::screens().isEmpty())
+    {
+        GTEST_SKIP() << "这个环境没有屏幕可枚举，铺不出遮罩";
+    }
+
+    SettingsStore     settings(m_iniFile);
+    FakeCaptureSource source;
+    CaptureService    service(source, settings, *platform);
+    Outcome           outcome;
+    wire(service, outcome);
+
+    service.holdOverlaysAfterDelivery();
+    captureInteractiveAt(service, QRect{10, 10, 40, 30});
+
+    EXPECT_TRUE(service.overlayVisibleForTesting()) << "交付后遮罩提前收了";
+    service.releaseOverlays();
+    EXPECT_FALSE(service.overlayVisibleForTesting()) << "释放后遮罩还压着屏幕";
+}
+
+/**
+ * @brief 不 hold 的普通交付仍要立刻收遮罩
+ */
+TEST_F(CaptureServiceFixture, DirectDeliveryStillClosesTheOverlayWithoutHold)
+{
+    if (QGuiApplication::screens().isEmpty())
+    {
+        GTEST_SKIP() << "这个环境没有屏幕可枚举，铺不出遮罩";
+    }
+
+    SettingsStore     settings(m_iniFile);
+    FakeCaptureSource source;
+    CaptureService    service(source, settings, *platform);
+    Outcome           outcome;
+    wire(service, outcome);
+
+    captureInteractiveAt(service, QRect{10, 10, 40, 30});
+
+    EXPECT_FALSE(service.overlayVisibleForTesting()) << "没有 hold 时遮罩还留着";
+}
+
+/**
+ * @brief 整屏截图同样带整屏冻帧
+ */
+TEST_F(CaptureServiceFixture, FullScreenCaptureCarriesTheFrozenScreen)
+{
+    SettingsStore     settings(m_iniFile);
+    FakeCaptureSource source;
+    CaptureService    service(source, settings, *platform);
+    Outcome           outcome;
+    wire(service, outcome);
+
+    service.captureFullScreen();
+
+    ASSERT_TRUE(outcome.image.has_value());
+    ASSERT_TRUE(outcome.image->frozenScreen.has_value()) << "整屏截图没有冻屏";
+    EXPECT_EQ(outcome.image->frozenScreen->logicalSize, QSize(100, 50));
+    EXPECT_EQ(outcome.image->frozenScreen->screenName, QStringLiteral("FakeScreen-1"));
+    EXPECT_EQ(outcome.image->frozenScreen->logicalRegion, QRect(0, 0, 100, 50));
+}
+
+/**
+ * @brief 窗口截图没有整屏冻屏，交付时保持空
+ */
+TEST_F(CaptureServiceFixture, WindowCaptureHasNoFrozenScreen)
+{
+    SettingsStore     settings(m_iniFile);
+    FakeCaptureSource source;
+    CaptureService    service(source, settings, *platform);
+    Outcome           outcome;
+    wire(service, outcome);
+
+    service.captureWindow(0x1234);
+
+    ASSERT_TRUE(outcome.image.has_value());
+    EXPECT_FALSE(outcome.image->frozenScreen.has_value()) << "窗口截图凭空多了整屏冻帧";
+}
+
+/**
+ * @brief 最近区域截图同样从整屏抓帧裁，带整屏冻帧
+ */
+TEST_F(CaptureServiceFixture, LastRegionCaptureCarriesTheFrozenScreen)
+{
+    SettingsStore     settings(m_iniFile);
+    FakeCaptureSource source;
+    CaptureService    service(source, settings, *platform);
+    Outcome           outcome;
+    wire(service, outcome);
+
+    GyanisScribe::Core::rememberRegion(settings, GyanisScribe::Core::RegionHistoryEntry{QRect{10, 10, 40, 30}, QStringLiteral("FakeScreen-1")});
+
+    service.captureLastRegion();
+
+    ASSERT_TRUE(outcome.image.has_value()) << "最近区域截图没交出成品";
+    ASSERT_TRUE(outcome.image->frozenScreen.has_value()) << "最近区域截图没有整屏冻帧";
+    EXPECT_EQ(outcome.image->frozenScreen->logicalSize, QSize(100, 50));
+    EXPECT_EQ(outcome.image->frozenScreen->screenName, QStringLiteral("FakeScreen-1"));
 }

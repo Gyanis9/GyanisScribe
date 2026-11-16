@@ -185,6 +185,19 @@ namespace GyanisScribe::Gui
          */
         [[nodiscard]] int longTimerConsumerCountForTesting() const;
 
+        /**
+         * @brief 交付后先不收遮罩，等标注层画完首帧再收
+         * @details 全屏选框层与初始遮罩是同一张冻屏；先收遮罩会露出实时桌面的一帧。
+         *          标记只作用于接下来这一次交付；releaseOverlays 或取消会清掉它。
+         */
+        void holdOverlaysAfterDelivery();
+
+        /// 收起暂留的遮罩并清掉暂留标记
+        void releaseOverlays();
+
+        /// 屏上是否还有可见遮罩（只给用例用）
+        [[nodiscard]] bool overlayVisibleForTesting() const;
+
     private:
         /// 把 QObject 的 protected receivers 露出来的定时器：只服务用例里那一条连接数判据
         struct ReceiverCountingTimer final : QTimer
@@ -295,6 +308,7 @@ namespace GyanisScribe::Gui
         Core::ISettingsStore                 &m_settings;                       ///< 「上次区域」的读写处
         const Platform::IPlatformIntegration &m_integration;                    ///< 窗口候选与界面元素的来源，不拥有
         std::vector<QPointer<CaptureOverlay>> m_overlays;                       ///< 在屏的遮罩，每块屏一张；窗口自己析构后要认得空指针
+        bool                                  m_holdOverlaysAfterDelivery = false; ///< 交付后先不收遮罩，等标注层首帧
         ReceiverCountingTimer                 m_longTimer;                      ///< 滚动拼接的取帧节拍，只在有选区之后跑
         QTimer                                m_hoverQueryTimer;                ///< 悬停查询的合并窗口：连发移动只查最后一次
         QPointer<CaptureOverlay>              m_pendingHoverOverlay;            ///< 等着查询的那张遮罩，销毁后为空

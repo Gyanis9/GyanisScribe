@@ -14,6 +14,7 @@
 #include <QString>
 
 #include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -69,6 +70,20 @@ namespace GyanisScribe::Base
     using CommonStatus = std::expected<void, Error>;
 
     /**
+     * @brief 一张整屏冻结帧：全屏选框层的静止背景
+     * @details image 是捕获屏的物理像素原图（按设置可能已含光标）；logicalRegion 是该屏内的逻辑区域，
+     *          不跨屏。标注层只从这里取背景，背景在屏幕坐标上保持不动。
+     */
+    struct FrozenScreen
+    {
+        QImage  image;                  ///< 整屏原图，物理像素
+        QSize   logicalSize;            ///< 整屏逻辑尺寸
+        QRect   logicalRegion;          ///< 该屏内的逻辑区域，通常是 (0,0,logicalSize)
+        QString screenName;             ///< 来源屏幕标识
+        qreal   devicePixelRatio = 1.0; ///< 该屏缩放因子
+    };
+
+    /**
      * @brief 一次抓屏的产物
      * @details image 的像素尺寸是物理像素，logicalSize 与 devicePixelRatio 一起决定同一帧在逻辑坐标下的
      *          大小；两者不自洽时按缺陷处理，不在下游做取整改样。
@@ -82,6 +97,9 @@ namespace GyanisScribe::Base
         QRect   logicalRegion;          ///< 来自哪一块屏幕内逻辑区域；整屏抓取或来源未知时是空矩形
 
         QDateTime capturedAt; ///< 这一帧拍下的本地时刻；无效表示来源没给时间（回溯横幅据此省略时刻）
+
+        /// 整屏冻帧；交互框选/整屏/最近区域带上，窗口截图与空白画布为空
+        std::optional<FrozenScreen> frozenScreen;
     };
 
 } // namespace GyanisScribe::Base

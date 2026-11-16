@@ -303,6 +303,9 @@ namespace GyanisScribe::App
          */
         void onCanvasCropped(const QRect &localCanvasRect);
 
+        /// 标注意图在抓取前暂留遮罩，等标注层首帧再收
+        void holdOverlaysForAnnotationIntent();
+
         Dependencies                                          m_dependencies;
         std::unique_ptr<GyanisScribe::Gui::CaptureService>    m_capture;                                             ///< 截图编排
         std::unique_ptr<GyanisScribe::Core::AnnotationEngine> m_annotation;                                          ///< 标注引擎，跨轮次保留（载入新帧会清空）
