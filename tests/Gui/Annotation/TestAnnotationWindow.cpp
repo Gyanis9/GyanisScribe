@@ -4423,3 +4423,76 @@ TEST_F(AnnotationWindowFixture, StagePreviewDrawsTheSameRoundedCornerMask)
     EXPECT_LT(corner.lightness(), QColor(180, 180, 180).lightness()) << "角上的遮罩没有压暗";
     EXPECT_EQ(corner.alpha(), 255) << "预览遮罩不该把窗口画成透明";
 }
+
+/**
+ * @brief 钉住全屏层只由冻屏决定：同一扇窗在两种模型之间来回切
+ * @details 普通截图铺满捕获屏，长图/空白/窗口截图仍按原位开小窗；
+ *          工具栏与信息面板的归属也要跟着切回来，不能留在全屏层的子控件状态。
+ */
+TEST_F(AnnotationWindowFixture, FullScreenStageIsChosenOnlyWhenTheCaptureCarriesAFrozenScreen)
+{
+    auto window = makeWindow();
+    const QRect screen{0, 0, 1920, 1080};
+    const QRect smallRegion{800, 400, 200, 100};
+
+    window->startAnnotation(makeFrozenCanvas(screen.size(), QRect{100, 100, 200, 100}), screen, screen, QRect{100, 100, 200, 100});
+    QApplication::processEvents();
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    EXPECT_TRUE(window->fullScreenStageForTesting());
+    EXPECT_TRUE(view->frozenStageActiveForTesting());
+    EXPECT_FALSE(window->toolbar().isWindow()) << "全屏层里工具栏还是顶层窗";
+
+    window->startAnnotation(makeCanvas({200, 100}), screen, QRect{0, 0, 1920, 1040}, smallRegion);
+    QApplication::processEvents();
+    EXPECT_FALSE(window->fullScreenStageForTesting());
+    EXPECT_FALSE(view->frozenStageActiveForTesting());
+    EXPECT_TRUE(window->toolbar().isWindow()) << "小窗模式没有把工具栏恢复成独立浮层";
+    EXPECT_EQ(window->geometry(), smallRegion);
+
+    window->startAnnotation(makeFrozenCanvas(screen.size(), QRect{300, 200, 200, 100}), screen, screen, QRect{300, 200, 200, 100});
+    QApplication::processEvents();
+    EXPECT_TRUE(window->fullScreenStageForTesting());
+    EXPECT_TRUE(view->frozenStageActiveForTesting());
+    EXPECT_FALSE(window->toolbar().isWindow()) << "回到全屏层时工具栏没有重新收进窗口";
+}
+
+/**
+ * @brief 钉住长图仍是一比一平移的小窗：没有冻屏，不铺整屏，滚轮只滚画布
+ */
+TEST_F(AnnotationWindowFixture, LongCanvasKeepsTheOneToOnePanModel)
+{
+    auto window = makeWindow();
+    auto captured = makeCanvas({600, 5000}, 1.0);
+    window->startAnnotation(captured, QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{100, 100, 600, 5000});
+    QApplication::processEvents();
+
+    EXPECT_FALSE(window->fullScreenStageForTesting());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    EXPECT_FALSE(view->frozenStageActiveForTesting());
+    EXPECT_EQ(view->sizeHint(), QSize(600, 5000));
+    EXPECT_EQ(window->geometry(), QRect(100, 0, 600, 1080));
+
+    const QPointF local{100.0, 50.0};
+    QWheelEvent   wheel{local, QPointF{view->mapToGlobal(local.toPoint())}, QPoint{}, QPoint{0, -120}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false};
+    QApplication::sendEvent(view, &wheel);
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 48)) << "长图滚轮不再平移画布";
+}
+
+/**
+ * @brief 钉住空白画布仍是居中开的小窗：没有冻屏、没有区域，不走全屏壳
+ */
+TEST_F(AnnotationWindowFixture, BlankCanvasKeepsTheExistingModel)
+{
+    auto window = makeWindow();
+    window->startAnnotation(makeCanvas({1280, 720}, 1.0), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, {});
+    QApplication::processEvents();
+
+    EXPECT_FALSE(window->fullScreenStageForTesting());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    EXPECT_FALSE(view->frozenStageActiveForTesting());
+    EXPECT_EQ(window->geometry(), QRect(320, 160, 1280, 720)) << "空白画布没有居中在可用区";
+    EXPECT_TRUE(window->toolbar().isWindow()) << "空白画布把工具栏收成了子控件";
+}

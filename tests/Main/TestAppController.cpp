@@ -4017,4 +4017,30 @@ TEST_F(AppControllerFixture, SavedAndPinnedImagesUseTheSameDecoration)
     EXPECT_NE(pinned.pixelColor(pinned.width() / 2, pinned.height() / 2).alpha(), 0) << "贴图那张的内里被切了";
 }
 
+/**
+ * @brief 钉住窗口截图仍走小窗模型：没有冻屏就不铺整屏，工具栏也留在独立浮层
+ */
+TEST_F(AppControllerFixture, WindowCaptureWithoutFrozenKeepsTheSmallModel)
+{
+    m_frameScreenName = m_realScreenName;
+    m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+    m_afterAction     = App::CaptureIntent::Annotate;
+    makeController();
+
+    auto *screen = QGuiApplication::primaryScreen();
+    ASSERT_NE(screen, nullptr);
+    auto &capture = m_controller->capture();
+    auto &window  = capture.annotationWindow();
+
+    capture.captureForegroundWindow();
+    ASSERT_TRUE(window.isVisible()) << "窗口截图没把标注窗开起来";
+    EXPECT_FALSE(window.fullScreenStageForTesting()) << "窗口截图没有冻屏，却进了全屏层";
+    EXPECT_TRUE(window.toolbar().isWindow()) << "小窗模式的工具栏被收成了子控件";
+    const QRect expected = QRect{screen->geometry().topLeft() + m_frameRegion.topLeft(), m_frameRegion.size()};
+    EXPECT_EQ(window.geometry(), expected) << "窗口截图没有按区域原位开小窗";
+
+    QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+    QApplication::sendEvent(&window, &escape);
+}
+
 } // namespace GyanisScribe
