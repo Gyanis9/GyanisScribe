@@ -228,6 +228,42 @@ namespace
             return std::make_unique<AnnotationWindow>(engine(), *m_settings, std::make_unique<AnnotationToolbar>(*m_settings, *m_icons));
         }
 
+        /// 造一帧带整屏冻屏的抓屏产物：画布是选区那一块，冻屏是整屏原图
+        [[nodiscard]] static CapturedImage makeFrozenCanvas(const QSize &frozenLogicalSize, const QRect &selection, const QColor &frozenFill = QColor(180, 180, 180))
+        {
+            CapturedImage captured = makeCanvas(selection.size(), 1.0);
+            GyanisScribe::Base::FrozenScreen frozen;
+            frozen.image = QImage{frozenLogicalSize, QImage::Format_ARGB32};
+            frozen.image.fill(frozenFill);
+            frozen.logicalSize       = frozenLogicalSize;
+            frozen.logicalRegion     = QRect{QPoint{0, 0}, frozenLogicalSize};
+            frozen.screenName        = captured.screenName;
+            frozen.devicePixelRatio  = 1.0;
+            captured.frozenScreen    = frozen;
+            return captured;
+        }
+
+        /// 开一轮全屏静止选框层：标注窗铺满捕获屏，选框留在给定位置
+        [[nodiscard]] std::unique_ptr<AnnotationWindow> makeFrozenWindow(const QSize &frozenLogicalSize = QSize{1920, 1080},
+                                                                         const QRect &selection = QRect{100, 100, 200, 100},
+                                                                         const QRect &screenGeometry = QRect{0, 0, 1920, 1080})
+        {
+            auto window = makeWindow();
+            window->startAnnotation(makeFrozenCanvas(frozenLogicalSize, selection), screenGeometry, screenGeometry, selection);
+            QApplication::processEvents();
+            return window;
+        }
+
+        /// 开一轮冻屏整块都是同一颜色的全屏选框层：用例据此探针查选区内外
+        [[nodiscard]] std::unique_ptr<AnnotationWindow> makeFrozenWindowWithColor(const QColor &frozenFill)
+        {
+            auto window = makeWindow();
+            window->startAnnotation(makeFrozenCanvas(QSize{1920, 1080}, QRect{100, 100, 200, 100}, frozenFill), QRect{0, 0, 1920, 1080},
+                                    QRect{0, 0, 1920, 1080}, QRect{100, 100, 200, 100});
+            QApplication::processEvents();
+            return window;
+        }
+
         /// 画一条并选中，返回选中项的包围盒
         [[nodiscard]] std::optional<QRect> drawAndSelect(const QPoint &from, const QPoint &to)
         {
@@ -3860,4 +3896,148 @@ TEST_F(AnnotationWindowFixture, AutoPrivacyOnLoadFiresOnceAndOnlyOnce)
         QApplication::processEvents();
     }
     EXPECT_EQ(privacyCalls, 1) << "一次性标记没有清掉，第二张也被扫了";
+}
+
+/**
+ * @brief 钉住带冻屏的截图进入全屏静止选框层
+ * @details Snipaste 的框选层是整屏不动的：窗口铺满捕获屏，选框只是屏上的一块区域；
+ *          工具栏也跟着进窗口，不能再是浮在桌面上的独立顶层窗。
+ */
+TEST_F(AnnotationWindowFixture, FrozenCaptureOpensAFullScreenStationaryStage)
+{
+    auto window = makeFrozenWindow();
+    ASSERT_TRUE(window->isVisible());
+
+    EXPECT_EQ(window->geometry(), QRect(0, 0, 1920, 1080)) << "标注窗没有铺满捕获屏";
+    EXPECT_TRUE(window->fullScreenStageForTesting());
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    EXPECT_TRUE(view->frozenStageActiveForTesting());
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(100, 100, 200, 100));
+    EXPECT_EQ(window->toolbar().parentWidget(), window.get()) << "工具栏还是独立顶层窗";
+    EXPECT_FALSE(window->toolbar().isWindow());
+}
+
+/**
+ * @brief 钉住全屏层的画面：选框内是冻屏原图，选框外压暗
+ */
+TEST_F(AnnotationWindowFixture, FrozenStagePaintsTheWholeDesktopAndDimsOutsideTheSelection)
+{
+    const QColor frozenColor{10, 200, 30};
+    auto         window = makeFrozenWindowWithColor(frozenColor);
+    const QImage image  = window->grab().toImage();
+
+    EXPECT_EQ(image.pixelColor(150, 150), frozenColor) << "选框内不是冻屏原图";
+    EXPECT_NE(image.pixelColor(900, 700), frozenColor) << "选框外没有压暗";
+}
+
+/**
+ * @brief 钉住没有冻屏的轮次仍走原来的小窗：长图、空白画布与窗口截图不铺整屏
+ */
+TEST_F(AnnotationWindowFixture, NonFrozenCaptureKeepsTheExistingWindowModel)
+{
+    auto window = makeWindow();
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{800, 400, 200, 100});
+    QApplication::processEvents();
+
+    EXPECT_FALSE(window->fullScreenStageForTesting());
+    EXPECT_EQ(window->geometry(), QRect(800, 400, 200, 100));
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    EXPECT_FALSE(view->frozenStageActiveForTesting());
+    EXPECT_TRUE(window->toolbar().isWindow()) << "小窗模式的工具栏又降成子控件了";
+}
+
+/**
+ * @brief 钉住全屏层里拖工具栏空白不搬窗：画面与选框都不许动
+ */
+TEST_F(AnnotationWindowFixture, FullScreenStageToolbarBlankDoesNotMoveAnything)
+{
+    auto window = makeFrozenWindow();
+    auto &toolbar = window->toolbar();
+    ASSERT_TRUE(toolbar.isVisible());
+
+    QPoint blank{-1, -1};
+    for (int y = 0; y < toolbar.height() && blank.x() < 0; ++y)
+    {
+        for (int x = 0; x < toolbar.width(); ++x)
+        {
+            if (toolbar.childAt(QPoint{x, y}) == nullptr)
+            {
+                blank = QPoint{x, y};
+                break;
+            }
+        }
+    }
+    ASSERT_GE(blank.x(), 0) << "工具栏上找不到不属于任何子控件的空白点";
+
+    const QRect beforeGeometry = window->geometry();
+    const QRect beforeSelection = window->findChild<GyanisScribe::Gui::AnnotationView *>()->stageSelectionForTesting();
+    const QPointF pressGlobal = toolbar.mapToGlobal(blank);
+    QMouseEvent press{QEvent::MouseButtonPress, QPointF{blank}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(&toolbar, &press);
+    QMouseEvent move{QEvent::MouseMove, QPointF{blank} + QPointF{30, 20}, pressGlobal + QPointF{30, 20}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(&toolbar, &move);
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{blank} + QPointF{30, 20}, pressGlobal + QPointF{30, 20}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(&toolbar, &release);
+
+    EXPECT_EQ(window->geometry(), beforeGeometry) << "全屏层的窗口被拖走了";
+    EXPECT_EQ(window->findChild<GyanisScribe::Gui::AnnotationView *>()->stageSelectionForTesting(), beforeSelection) << "拖工具栏空白改动了选框";
+}
+
+/**
+ * @brief 钉住全屏层里的信息面板也是窗口的子控件：跟着窗口一起进出，不单独浮在桌面上
+ */
+TEST_F(AnnotationWindowFixture, InfoPanelIsChildInFullScreenStage)
+{
+    ASSERT_TRUE(settings().setValue(GyanisScribe::Core::kCaptureShowInfoPanel, true).has_value()) << "写入信息面板开关失败";
+    auto window = makeWindow();
+
+    CaptureSourceInfo source;
+    source.processName = QStringLiteral("notepad.exe");
+    source.windowTitle = QStringLiteral("无标题 - 记事本");
+    source.screenName  = QStringLiteral("TestScreen");
+    source.capturedAt  = QDateTime{QDate{2026, 11, 16}, QTime{9, 30, 0}};
+    window->startAnnotation(makeFrozenCanvas(QSize{1920, 1080}, QRect{100, 100, 200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1080},
+                            QRect{100, 100, 200, 100}, source);
+    QApplication::processEvents();
+
+    ASSERT_TRUE(window->isInfoPanelVisible());
+    const QWidget *panel = window->infoPanelForTesting();
+    ASSERT_NE(panel, nullptr);
+    EXPECT_EQ(panel->parentWidget(), window.get()) << "全屏层的信息面板还是独立顶层窗";
+    EXPECT_FALSE(panel->isWindow());
+}
+
+/**
+ * @brief 钉住全屏层开窗只整屏画一次：首帧之后不再逐帧重绘整屏
+ */
+TEST_F(AnnotationWindowFixture, RootStagePaintsOnlyOnceOnOpen)
+{
+    auto window = makeFrozenWindow();
+    auto *view   = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    QElapsedTimer watch;
+    watch.start();
+    while (view->lastPaintRegionForTesting().isEmpty() && watch.elapsed() < 3'000)
+    {
+        QApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    ASSERT_FALSE(view->lastPaintRegionForTesting().isEmpty()) << "全屏层开窗后一帧都没画";
+    const QRect expectedRegion{QPoint{0, 0}, view->size()};
+    EXPECT_EQ(view->lastPaintRegionForTesting().boundingRect(), expectedRegion) << "首帧没有覆盖整块屏";
+
+    PaintWatcher watcher{view};
+    // 开窗时可能还有一拍收尾绘制（子控件上屏带出的暴露），先让它落定
+    for (int round = 0; round < 10; ++round)
+    {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    const int settledPaints = watcher.count;
+    for (int round = 0; round < 10; ++round)
+    {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    EXPECT_EQ(watcher.count, settledPaints) << "首帧之后静止层还在持续重绘";
 }

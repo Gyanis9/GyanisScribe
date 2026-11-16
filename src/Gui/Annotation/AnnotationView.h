@@ -12,10 +12,13 @@
 #include "Core/Annotation/IAnnotationEngine.h"
 #include "Core/Capture/ScreenUtils.h"
 #include "Core/Pick/PickGeometry.h"
+#include "Base/Types.h"
 
+#include <QImage>
 #include <QPoint>
 #include <QPointF>
 #include <QRect>
+#include <QRegion>
 #include <QSize>
 #include <QTimer>
 #include <QWidget>
@@ -190,6 +193,9 @@ namespace GyanisScribe::Gui
         /// 挪窗松手：宿主冲刷最后一帧，并把选区落到最终窗口几何上
         void windowMoveFinished();
 
+        /// 全屏选框层首帧画完：宿主据此收起初始遮罩，交接过程中不露实时桌面
+        void firstFramePainted();
+
     public:
         /**
          * @brief 放弃这一趟挪窗：清掉图内空白按下的两个标志并把光标交回箭头
@@ -242,6 +248,25 @@ namespace GyanisScribe::Gui
 
         /// 画布此刻在控件里的矩形
         [[nodiscard]] QRect canvasDisplayRectForTesting() const;
+
+        /**
+         * @brief 进入全屏静止选框层：整屏冻帧 + 初始选框
+         * @param frozen 整屏冻帧（屏幕坐标上的静态背景）
+         * @param globalSelection 初始选框，全局逻辑坐标
+         */
+        void setFrozenStage(const Base::FrozenScreen &frozen, const QRect &globalSelection);
+
+        /// 退出全屏选框层，回到小窗模型
+        void clearFrozenStage();
+
+        /// 当前是否在全屏静止选框层
+        [[nodiscard]] bool frozenStageActiveForTesting() const noexcept;
+
+        /// 全屏选框层的选框（全局逻辑坐标）
+        [[nodiscard]] QRect stageSelectionForTesting() const;
+
+        /// 最后一次绘制事件实际重绘的区域（只给用例用）
+        [[nodiscard]] QRegion lastPaintRegionForTesting() const noexcept;
 
     private:
         /**
@@ -399,6 +424,14 @@ namespace GyanisScribe::Gui
         QSize               m_panCanvasSize;                     ///< 上一张画布的尺寸：换了尺寸就把偏移清零
         QPoint              m_pendingPanOffset;                  ///< 待落的那一帧平移偏移
         bool                m_hasPendingPanOffset = false;       ///< 有没有一帧偏移还没落
+
+        bool    m_frozenStageActive = false; ///< 全屏静止选框层是否启用
+        QImage  m_frozenImage;               ///< 整屏冻帧，屏幕坐标上的静态背景
+        QSize   m_frozenLogicalSize;         ///< 整屏逻辑尺寸
+        QRect   m_stageSelection;            ///< 选框，全局逻辑坐标
+        QPoint  m_stageScreenOrigin;         ///< 捕获屏原点，全局逻辑坐标
+        QRegion m_lastPaintRegion;           ///< 最后一次绘制事件收到的区域，供用例读
+        bool    m_firstFramePainted = false; ///< 首帧是否已经报出去
     };
 
 } // namespace GyanisScribe::Gui

@@ -202,8 +202,51 @@ namespace GyanisScribe::Gui
         return m_engine.canvas().logicalSize;
     }
 
+    void AnnotationView::setFrozenStage(const Base::FrozenScreen &frozen, const QRect &globalSelection)
+    {
+        m_frozenStageActive = true;
+        m_frozenImage       = frozen.image;
+        m_frozenLogicalSize = frozen.logicalSize;
+        m_stageSelection    = globalSelection;
+        m_stageScreenOrigin = window() != nullptr ? window()->mapToGlobal(QPoint{0, 0}) : QPoint{};
+        m_panOffset         = {};
+        m_firstFramePainted = false;
+        update();
+    }
+
+    void AnnotationView::clearFrozenStage()
+    {
+        m_frozenStageActive = false;
+        m_frozenImage       = {};
+        m_frozenLogicalSize = {};
+        m_stageSelection    = {};
+        m_stageScreenOrigin = {};
+        m_firstFramePainted = false;
+        update();
+    }
+
+    bool AnnotationView::frozenStageActiveForTesting() const noexcept
+    {
+        return m_frozenStageActive;
+    }
+
+    QRect AnnotationView::stageSelectionForTesting() const
+    {
+        return m_stageSelection;
+    }
+
+    QRegion AnnotationView::lastPaintRegionForTesting() const noexcept
+    {
+        return m_lastPaintRegion;
+    }
+
     QRect AnnotationView::currentDisplayRect() const
     {
+        if (m_frozenStageActive)
+        {
+            // 全屏静止层：选块按屏幕坐标记，视图只把它换算成这一层的局部坐标，自己一步都不挪
+            return m_stageSelection.translated(-m_stageScreenOrigin);
+        }
         const auto canvasSize = m_engine.canvas().logicalSize;
         if (canvasSize.isEmpty())
         {
@@ -215,16 +258,36 @@ namespace GyanisScribe::Gui
         return {QPoint{x, y}, canvasSize};
     }
 
-    void AnnotationView::paintEvent(QPaintEvent *)
+    void AnnotationView::paintEvent(QPaintEvent *event)
     {
+        m_lastPaintRegion = event->region();
+
         const auto &canvas = m_engine.canvas();
         const auto  rect   = currentDisplayRect();
 
         QPainter painter{this};
         // 画布之外先铺主题窗口色：1:1 摆放下画布往往比视口小，露出的那圈不能是系统白底
         painter.fillRect(QRect{QPoint{0, 0}, size()}, palette().color(QPalette::Window));
+        if (m_frozenStageActive && !m_frozenImage.isNull() && !m_frozenLogicalSize.isEmpty())
+        {
+            // 冻屏按整屏逻辑尺寸铺在视图原点：视图本身就是整块屏，背景一格都不动
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+            painter.drawImage(QRectF{QPoint{0, 0}, QSizeF{m_frozenLogicalSize}}, m_frozenImage, QRectF{QPointF{0.0, 0.0}, QSizeF{m_frozenImage.size()}});
+            if (!rect.isEmpty())
+            {
+                const auto viewRect = QRect{QPoint{0, 0}, size()};
+                painter.setClipRegion(QRegion{viewRect} - QRegion{rect});
+                painter.fillRect(viewRect, GyanisScribe::Gui::kCaptureMaskColor);
+                painter.setClipping(false);
+            }
+        }
         if (canvas.image.isNull() || rect.isEmpty())
         {
+            if (m_frozenStageActive && !m_firstFramePainted)
+            {
+                m_firstFramePainted = true;
+                emit firstFramePainted();
+            }
             return;
         }
 
@@ -233,14 +296,17 @@ namespace GyanisScribe::Gui
         // 图形边缘与导出用同一档抗锯齿：斜线、箭头与椭圆的屏上样子要与成品逐像素对得上
         painter.setRenderHint(QPainter::Antialiasing);
 
-        // 透明底要有东西衬着才看得出来：先垫一层棋盘格。白底那一路完全不透明，垫在上面也看不见
-        if (canvas.image.hasAlphaChannel())
+        if (!m_frozenStageActive)
         {
-            painter.fillRect(rect, QBrush{checkerTile(palette().color(QPalette::Base))});
-        }
+            // 透明底要有东西衬着才看得出来：先垫一层棋盘格。白底那一路完全不透明，垫在上面也看不见
+            if (canvas.image.hasAlphaChannel())
+            {
+                painter.fillRect(rect, QBrush{checkerTile(palette().color(QPalette::Base))});
+            }
 
-        // 底图按物理像素给源矩形、按逻辑矩形给目标：这样高 DPI 下两者对齐，不需要再乘一遍倍比
-        painter.drawImage(QRectF{rect}, canvas.image, QRectF{{0.0, 0.0}, QSizeF{canvas.image.size()}});
+            // 底图按物理像素给源矩形、按逻辑矩形给目标：这样高 DPI 下两者对齐，不需要再乘一遍倍比
+            painter.drawImage(QRectF{rect}, canvas.image, QRectF{{0.0, 0.0}, QSizeF{canvas.image.size()}});
+        }
 
         // 图形画在「显示区 + 逻辑坐标」这一层：工具的坐标记的就是逻辑值，1:1 下不再缩放
         painter.save();
@@ -302,6 +368,13 @@ namespace GyanisScribe::Gui
 
         // 拖边时的像素放大镜排在最后：它要盖住边框与画面，用户正要看的就是光标落点
         paintCropMagnifier(painter);
+
+        if (m_frozenStageActive && !m_firstFramePainted)
+        {
+            // 整屏第一帧已经落到屏幕上：宿主收到后才收掉底下那层框选遮罩
+            m_firstFramePainted = true;
+            emit firstFramePainted();
+        }
     }
 
     void AnnotationView::paintCaptureFrame(QPainter &painter, const QRect &canvasRect)

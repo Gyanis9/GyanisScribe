@@ -15,6 +15,7 @@
 #include "Core/Steps/StepSession.h"
 #include "Core/Steps/StepTypes.h"
 #include "Gui/Annotation/AnnotationWindow.h"
+#include "Gui/Annotation/AnnotationView.h"
 #include "Gui/BugReport/BugReportDialog.h"
 #include "Gui/Capture/CaptureOverlay.h"
 #include "Gui/Share/ShareDialog.h"
@@ -1812,12 +1813,15 @@ namespace GyanisScribe
     /**
      * @brief 钉住 F5 换上新帧之后，本地裁剪裁的是新帧，且裁剪只缩画布不重抓
      * @details 裁剪改成从当前引擎画布本地裁：F5 之后画布已经是新帧，裁出来自然也是新帧；
-     *          宿主只按 canvasCropped 记账，不再藏窗重抓。
+     *          宿主只按 canvasCropped 记账，不再藏窗重抓。这一轮走窗口截图：不铺整屏静止层，
+     *          本地裁剪仍是小窗那条路（全屏层的选框缩放另有用例）。
      */
     TEST_F(AppControllerFixture, RefreshThenCropUsesTheRefreshedFrame)
     {
         m_frameScreenName = m_realScreenName;
         m_frameColor      = QColor(220, 0, 0);
+        m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+        m_afterAction     = App::CaptureIntent::Annotate;
         makeController();
 
         auto *screen = QGuiApplication::primaryScreen();
@@ -1826,11 +1830,12 @@ namespace GyanisScribe
         const QRect  region = QRect{0, 0, kFrameWidth, kFrameHeight};
         const QColor red    = QColor(220, 0, 0);
         const QColor green  = QColor(0, 200, 0);
-        Core::rememberRegion(*m_settings, Core::RegionHistoryEntry{region, screen->name()});
 
-        auto &window = m_controller->capture().annotationWindow();
-        m_controller->capture().startLastRegion(App::CaptureIntent::Annotate);
+        auto &capture = m_controller->capture();
+        capture.captureForegroundWindow();
+        auto &window = capture.annotationWindow();
         ASSERT_TRUE(window.isVisible()) << "标注窗没开起来，后面的判据无从谈起";
+        EXPECT_FALSE(window.fullScreenStageForTesting()) << "窗口截图不该铺整屏静止层";
         ASSERT_EQ(window.canvas().image.pixelColor(kFrameWidth / 2, kFrameHeight / 2), red) << "起始帧不是那一张红的";
 
         m_source->setFrame(makeFrame(m_frameScreenName, region, green));
@@ -3633,6 +3638,53 @@ namespace GyanisScribe
         EXPECT_TRUE(m_settings->stringValue(Core::kSceneClearMarker, QString{}).isEmpty()) << "没有清场能力时残留标记没被清掉：每次启动都会再走一遍空转";
         EXPECT_TRUE(newToastText(before).isEmpty()) << "没有清场能力时还弹了一条恢复提示，用户无从处理";
         ASSERT_NE(mainWindowOnDesk(), nullptr) << "清标记把启动也阻断掉了";
+    }
+
+    /**
+     * @brief 钉住首帧交接：标注窗画出第一帧之前，框选遮罩不许收
+     * @details 遮罩与标注层同源同选框；遮罩先收而标注窗还没画，中间会露出实时桌面，
+     *          看起来就是闪一下。顺序只能靠首帧信号与遮罩可见态这一对现场来判。
+     */
+    TEST_F(AppControllerFixture, OverlayClosesOnlyAfterTheAnnotationFirstFrame)
+    {
+        m_frameScreenName = m_realScreenName;
+        m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+        makeController();
+
+        auto &capture = m_controller->capture();
+        auto &window  = capture.annotationWindow();
+
+        int firstFrames = 0;
+        QObject::connect(&window, &Gui::AnnotationWindow::firstFramePainted, &window, [&] { ++firstFrames; });
+
+        capture.startInteractive(App::CaptureIntent::Annotate);
+        auto *overlay = visibleCaptureOverlay();
+        ASSERT_NE(overlay, nullptr) << "开始框选之后没铺出遮罩";
+
+        const QPoint origin = overlay->geometry().topLeft();
+        QMouseEvent   press{QEvent::MouseButtonPress, QPointF{5, 5}, QPointF{origin + QPoint{5, 5}}, Qt::LeftButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &press);
+        QMouseEvent move{QEvent::MouseMove, QPointF{40, 30}, QPointF{origin + QPoint{40, 30}}, Qt::NoButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &move);
+        QMouseEvent release{QEvent::MouseButtonRelease, QPointF{40, 30}, QPointF{origin + QPoint{40, 30}}, Qt::LeftButton, Qt::NoButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &release);
+
+        ASSERT_TRUE(window.isVisible()) << "框完没把标注窗开起来";
+        EXPECT_TRUE(window.fullScreenStageForTesting()) << "带冻屏的截图没进全屏静止层";
+        auto *view = window.findChild<Gui::AnnotationView *>();
+        ASSERT_NE(view, nullptr);
+        const QRect selected = QRect{origin + QPoint{5, 5}, origin + QPoint{40, 30}}.normalized();
+        EXPECT_EQ(view->stageSelectionForTesting(), selected) << "标注层与遮罩不是同一块选框";
+        if (firstFrames == 0)
+        {
+            EXPECT_NE(visibleCaptureOverlay(), nullptr) << "标注窗首帧还没画，遮罩就收了：中间会露实时桌面";
+        }
+
+        ASSERT_TRUE(waitUntil([&] { return firstFrames > 0; })) << "标注窗一直没有画首帧";
+        EXPECT_TRUE(waitUntil([] { return visibleCaptureOverlay() == nullptr; })) << "首帧之后遮罩仍留着";
+
+        QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(&window, &escape);
     }
 
 } // namespace GyanisScribe

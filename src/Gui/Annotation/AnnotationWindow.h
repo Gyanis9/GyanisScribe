@@ -182,6 +182,13 @@ namespace GyanisScribe::Gui
         [[nodiscard]] bool isRoundActive() const noexcept;
 
         /**
+         * @brief 这一轮是不是全屏静止选框层
+         * @return 带整屏冻帧的截图（交互框选、整屏、最近区域）为真
+         * @details 全屏层里窗口铺满捕获屏、选框是屏上一块区域；长图、空白画布与窗口截图仍走小窗
+         */
+        [[nodiscard]] bool fullScreenStageForTesting() const noexcept;
+
+        /**
          * @brief 这一轮标注窗收到的来源（只读接缝）
          * @return 本轮来源；空白画布、回溯换帧等没有来源的轮次为一份空来源
          * @details 来源只在 startAnnotation 那一刻写入；用例据此核对传递结果，不提供改写入口。
@@ -303,6 +310,12 @@ namespace GyanisScribe::Gui
          */
         void closed();
 
+        /**
+         * @brief 全屏静止层已经画出第一帧
+         * @note 宿主先留着框选遮罩，收到这一声才收：中间不露实时桌面，交接看不出接缝
+         */
+        void firstFramePainted();
+
     protected:
         /**
          * @brief 键盘事件：查 shortcutActionFor 并执行
@@ -359,6 +372,9 @@ namespace GyanisScribe::Gui
         /// 按记下的选区与屏幕可用区把工具栏摆一次；可见段收放（contextLayoutChanged）后也走这一处
         void placeToolbarForSelection();
 
+        /// 全屏层里把工具栏与信息面板收进窗口当子控件；小窗模式恢复成独立浮层
+        void setFloatingLayersEmbedded(bool embedded);
+
         /// 按给定选区摆工具栏：拖边与挪窗途中每一帧都走这一处，不等重抓回来
         void placeToolbarNextTo(const QRect &selection);
 
@@ -399,6 +415,7 @@ namespace GyanisScribe::Gui
         Core::CaptureSourceInfo m_sourceInfo;                       ///< 本轮截图的来源：应用、窗口标题、屏幕与捕获时刻；没有来源的轮次留空
         bool                    m_closedReported           = false; ///< 这一轮开窗已经报过 closed：交付出口与 Esc/X 共用一个收场
         bool                    m_roundActive              = false; ///< 这一轮标注是否还在编辑：startAnnotation 置真，收场置假
+        bool                    m_fullScreenStage          = false; ///< 本轮是否全屏静止选框层：带整屏冻帧的截图才立
         bool                    m_infoPanelClosedByUser    = false; ///< 本轮用户亲手收起了信息面板：抓屏恢复与本地裁剪都不把它带回来
         bool                    m_captureWindowWasVisible  = false; ///< 抓屏前标注窗是否露着：恢复时照这一份还回去
         bool                    m_captureToolbarWasVisible = false; ///< 抓屏前工具栏是否露着：恢复时照这一份还回去

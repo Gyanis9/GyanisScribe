@@ -131,6 +131,9 @@ namespace GyanisScribe::App
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::printRequested, this, &CaptureCoordinator::printImage);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::refreshRequested, this, &CaptureCoordinator::refreshLastCapture);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped, this, &CaptureCoordinator::onCanvasCropped);
+        // 全屏层画出第一帧之后才收框选遮罩：中间不露实时桌面，交接看不出接缝
+        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::firstFramePainted, this,
+                         [this] { m_capture->releaseOverlays(); });
         // 标注窗一关就是这一轮流程的终点：回溯协调器要在这里恢复抓帧
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::closed, this, &CaptureCoordinator::finishCaptureFlow);
     }
