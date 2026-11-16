@@ -4403,3 +4403,23 @@ TEST_F(AnnotationWindowFixture, ShapeHandleBeatsSelectionGripInTheStage)
     ASSERT_TRUE(boundsAfter.has_value());
     EXPECT_LT(boundsAfter->width(), boundsBefore->width()) << "图形手柄没有把图形缩小";
 }
+
+/**
+ * @brief 钉住全屏层的圆角预览：选框四角被同样形状的遮罩切掉，内里不动
+ * @details 成品交付时才真切图；屏上先按同一份连续曲率路径压暗角外那一小块，
+ *          用户看到的画面与最终复制出去的四角是同一个形状。
+ */
+TEST_F(AnnotationWindowFixture, StagePreviewDrawsTheSameRoundedCornerMask)
+{
+    ASSERT_TRUE(settings().setValue(GyanisScribe::Core::kCaptureRoundCorners, true).has_value()) << "写入圆角开关失败";
+    auto window = makeFrozenWindow();
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    const QImage shot = view->grab().toImage();
+    EXPECT_EQ(shot.pixelColor(150, 150), QColor(180, 180, 180)) << "选框内里被一起切了";
+    const auto corner = shot.pixelColor(101, 101);
+    EXPECT_NE(corner, QColor(180, 180, 180)) << "选框角上没有画圆角遮罩";
+    EXPECT_LT(corner.lightness(), QColor(180, 180, 180).lightness()) << "角上的遮罩没有压暗";
+    EXPECT_EQ(corner.alpha(), 255) << "预览遮罩不该把窗口画成透明";
+}

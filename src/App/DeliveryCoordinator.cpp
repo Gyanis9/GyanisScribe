@@ -5,6 +5,7 @@
 #include "Base/Logger.h"
 #include "Base/Paths.h"
 #include "Base/Text.h"
+#include "Core/Capture/ScreenUtils.h"
 #include "Core/Image/ImageFormat.h"
 #include "Core/Image/OutputDecoration.h"
 #include "Core/Settings/ISettingsStore.h"
@@ -103,6 +104,22 @@ namespace GyanisScribe::App
         }
         emit messageForUser(QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("已保存为 {}"), saved->toStdString()).c_str()),
                             GyanisScribe::Gui::ToastKind::Success);
+    }
+
+    QImage DeliveryCoordinator::applyAnnotationCornerShape(const QImage &image) const
+    {
+        if (!m_settings.boolValue(GyanisScribe::Core::kCaptureRoundCorners, GyanisScribe::Core::kDefaultCaptureRoundCorners))
+        {
+            return image;
+        }
+        // 坏值不拦住交付：记一条原因之后按默认半径切，用户看到的仍是圆角成品
+        const auto stored = m_settings.intValue(GyanisScribe::Core::kCaptureCornerRadius, GyanisScribe::Core::kCaptureCornerRadiusDefault);
+        const auto parsed = GyanisScribe::Core::parseCaptureCornerRadius(stored);
+        if (!parsed)
+        {
+            GyanisScribe::Base::Logger::warning(parsed.error().message);
+        }
+        return GyanisScribe::Core::applyCaptureCornerShape(image, parsed.value_or(GyanisScribe::Core::kCaptureCornerRadiusDefault));
     }
 
     QImage DeliveryCoordinator::decorate(const QImage &image, const bool fillBackground) const

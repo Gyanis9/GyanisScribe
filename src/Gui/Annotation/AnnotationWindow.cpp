@@ -255,12 +255,44 @@ namespace GyanisScribe::Gui
         {
             Base::Logger::warning(std::format("放大镜视野读不出：{}，标注窗按窄档走", magnifierComplaint));
         }
+        // 预览的圆角与交付同读一份设置：屏上那一刀与复制/保存出去的那一刀必须同形
+        int cornerRadius = 0;
+        if (m_settings.boolValue(Core::kCaptureRoundCorners, Core::kDefaultCaptureRoundCorners))
+        {
+            const auto stored = m_settings.intValue(Core::kCaptureCornerRadius, Core::kCaptureCornerRadiusDefault);
+            const auto parsed = Core::parseCaptureCornerRadius(stored);
+            if (!parsed)
+            {
+                Base::Logger::warning(parsed.error().message);
+            }
+            cornerRadius = parsed.value_or(Core::kCaptureCornerRadiusDefault);
+        }
+        m_view->setCaptureCornerRadius(cornerRadius);
         // 摆放依据也记下来：切工具会收放可见段、尺寸跟着变，重摆必须用同一份选区与可用区
         m_placedScreenAvailable = screenAvailable;
         m_placedSelection       = m_fullScreenStage ? (selection.isEmpty() ? screenGeometry : selection) : windowRect;
 
+        // 标注画布必须是方角原图：圆角留到交付那一层，选框挪过之后也还能按最终选框切
+        Base::CapturedImage canvas = captured;
+        if (m_fullScreenStage && captured.frozenScreen && !m_placedSelection.isEmpty())
+        {
+            Base::CapturedImage frozen;
+            frozen.image            = captured.frozenScreen->image;
+            frozen.logicalSize      = captured.frozenScreen->logicalSize;
+            frozen.devicePixelRatio = captured.frozenScreen->devicePixelRatio;
+            frozen.screenName       = captured.frozenScreen->screenName;
+            const QRect local       = m_placedSelection.translated(-screenGeometry.topLeft());
+            if (auto square = Core::cropToLogicalRect(frozen, local))
+            {
+                canvas = *square;
+            } else
+            {
+                Base::Logger::warning(std::format("标注画布没能从冻屏重裁，沿用采集帧：{}", square.error().message));
+            }
+        }
+
         // 载入会发 canvasChanged，桥在那里把按钮态与当前工具一起回灌，这里不用再同步一次
-        m_engine.loadCanvas(captured);
+        m_engine.loadCanvas(canvas);
 
         // 浮层归属先定：全屏层里它们是窗口的子控件，小窗里是独立浮层
         setFloatingLayersEmbedded(m_fullScreenStage);

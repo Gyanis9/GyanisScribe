@@ -71,6 +71,14 @@ namespace GyanisScribe::App
         [[nodiscard]] QImage decorate(const QImage &image, bool fillBackground) const;
 
         /**
+         * @brief 标注成品的圆角：按截图设置把最终那张图的四角切掉
+         * @param image 标注窗交出来的成品
+         * @return 切过角的图；圆角关着时原样交回
+         * @details 复制、保存、贴图三条出口共用这一处；直接截屏那条路已在采集层切过，不走这里。
+         */
+        [[nodiscard]] QImage applyAnnotationCornerShape(const QImage &image) const;
+
+        /**
          * @brief 开一轮新的截图交付：清掉上一轮记下的成品路径，并换成本轮的来源
          * @param source 这一轮截图的前台来源；录屏或取不到时为空来源
          * @details `%file%` 与命令行打到标准输出的都是这一份路径；不清就会把上一张的成品当成这一轮的。

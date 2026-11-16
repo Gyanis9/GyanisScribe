@@ -1,5 +1,6 @@
 #include "Gui/Annotation/AnnotationView.h"
 
+#include "Core/Geometry/ContinuousCorner.h"
 #include "Core/Image/ImageFit.h"
 #include "Core/Pick/PickGeometry.h"
 #include "Base/Logger.h"
@@ -448,6 +449,17 @@ namespace GyanisScribe::Gui
             painter.drawRect(QRect{topLeft, bottomRight}.adjusted(0, 0, 1, 1));
         }
 
+        // 全屏层预览圆角：与交付共用同一份连续曲率路径，只压暗选框角上那一小块
+        if (m_frozenStageActive && m_captureCornerRadius > 0 && !rect.isEmpty())
+        {
+            const auto         shape = Core::cornerShapeForRadius(static_cast<qreal>(m_captureCornerRadius));
+            QPainterPath       outer;
+            outer.addRect(QRectF{rect});
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.fillPath(outer.subtracted(Core::continuousCornerPath(QRectF{rect}, shape)), GyanisScribe::Gui::kCaptureMaskColor);
+            painter.setRenderHint(QPainter::Antialiasing, false);
+        }
+
         // 截图窗与桌面内容逐像素相同：屏上必须有一圈提示线，用户才知道哪一块是这张截图。
         // 画在画布边缘、只走屏显这一条路——exportImage 从引擎取图，不会带上这一笔。
         // 本地裁剪拖动期间窗口边就是新画布边：提示线改贴窗口画，被拖的那条边才看得见
@@ -759,6 +771,17 @@ namespace GyanisScribe::Gui
     QRect AnnotationView::canvasDisplayRectForTesting() const
     {
         return currentDisplayRect();
+    }
+
+    void AnnotationView::setCaptureCornerRadius(const int logicalRadius)
+    {
+        const int clamped = std::max(0, logicalRadius);
+        if (clamped == m_captureCornerRadius)
+        {
+            return;
+        }
+        m_captureCornerRadius = clamped;
+        update();
     }
 
     void AnnotationView::setMagnifierView(const Core::MagnifierView view)

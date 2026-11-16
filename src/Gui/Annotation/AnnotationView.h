@@ -223,6 +223,12 @@ namespace GyanisScribe::Gui
         void cancelInterruptedDrags();
 
         /**
+         * @brief 装上这一轮预览用的圆角半径
+         * @param logicalRadius 逻辑半径；0 表示圆角关着，不画角上的遮罩
+         */
+        void setCaptureCornerRadius(int logicalRadius);
+
+        /**
          * @brief 装上这一轮的放大镜视野档
          * @param view 视野档；off 只收像素插图，读数条仍在
          */
@@ -467,6 +473,7 @@ namespace GyanisScribe::Gui
         bool    m_frozenStageActive = false; ///< 全屏静止选框层是否启用
         QImage  m_frozenImage;               ///< 整屏冻帧，屏幕坐标上的静态背景
         QSize   m_frozenLogicalSize;         ///< 整屏逻辑尺寸
+        int     m_captureCornerRadius = 0;   ///< 预览圆角半径，逻辑像素；0 表示不画
         QRect   m_stageSelection;            ///< 选框，全局逻辑坐标
         QPoint  m_stageScreenOrigin;         ///< 捕获屏原点，全局逻辑坐标
         QPoint  m_stageCanvasOrigin;         ///< 画布原点的屏幕坐标：缩放期间停在起始选框，提交后跟到新选框

@@ -3913,4 +3913,108 @@ namespace GyanisScribe
         EXPECT_EQ(history->front().region, expectedLocal) << "F5 改动了区域历史";
     }
 
+
+/**
+ * @brief 钉住复制品按最终选框切圆角：选框移动过也不是采集时那张的角
+ * @details 画布本身保持方角，切圆发生在交付；复制出去的四角必须透明。
+ */
+TEST_F(AppControllerFixture, CopiedAnnotatedImageKeepsRoundedCornersAtTheFinalSelection)
+{
+    m_frameScreenName = m_realScreenName;
+    m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+    makeController();
+    ASSERT_TRUE(m_settings->setValue(Core::kCaptureRoundCorners, true).has_value()) << "写入圆角开关失败";
+
+    m_source->setFrame(makeFrame(m_frameScreenName, m_frameRegion, QColor(30, 60, 160)));
+    auto &capture = m_controller->capture();
+    auto &window  = capture.annotationWindow();
+
+    QRect initial;
+    auto *view = openFrozenStage(capture, initial);
+    ASSERT_NE(view, nullptr) << "全屏层没画出来";
+    dragSelectionInView(*view, QPoint{10, 0});
+
+    QGuiApplication::clipboard()->clear();
+    QKeyEvent copy{QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier};
+    QApplication::sendEvent(&window, &copy);
+    QApplication::processEvents();
+
+    const QImage copied = QGuiApplication::clipboard()->image();
+    ASSERT_FALSE(copied.isNull()) << "复制没有进剪贴板";
+    EXPECT_EQ(copied.pixelColor(0, 0).alpha(), 0) << "复制品的角还是方的";
+    EXPECT_NE(copied.pixelColor(copied.width() / 2, copied.height() / 2).alpha(), 0) << "切圆把内里也吃掉了";
+    EXPECT_NE(window.canvas().image.pixelColor(0, 0).alpha(), 0) << "画布被提前切了圆角：交付那一层就没得选了";
+}
+
+/**
+ * @brief 钉住保存与贴图用的是同一份圆角装饰：两处都按最终成品切角
+ * @details 保存与贴图各自关窗；两轮之间重开一次全屏层，判据落在盘上那份与贴图窗口里的图上。
+ */
+TEST_F(AppControllerFixture, SavedAndPinnedImagesUseTheSameDecoration)
+{
+    m_frameScreenName = m_realScreenName;
+    m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+    makeController();
+    ASSERT_TRUE(m_settings->setValue(Core::kCaptureRoundCorners, true).has_value()) << "写入圆角开关失败";
+
+    m_source->setFrame(makeFrame(m_frameScreenName, m_frameRegion, QColor(30, 60, 160)));
+    auto &capture = m_controller->capture();
+    auto &window  = capture.annotationWindow();
+
+    // 保存：Ctrl+S 交付后关窗，盘上那一份的角该是透明的
+    QRect initial;
+    auto *view = openFrozenStage(capture, initial);
+    ASSERT_NE(view, nullptr) << "全屏层没画出来";
+    EXPECT_NE(window.canvas().image.pixelColor(0, 0).alpha(), 0) << "画布被提前切了圆角";
+    QKeyEvent save{QEvent::KeyPress, Qt::Key_S, Qt::ControlModifier};
+    QApplication::sendEvent(&window, &save);
+    QApplication::processEvents();
+
+    const auto shotsDirectory = m_root / "shots";
+    QImage     saved;
+    for (int round = 0; round < 50 && saved.isNull(); ++round)
+    {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        if (!std::filesystem::exists(shotsDirectory))
+        {
+            continue;
+        }
+        for (const auto &entry: std::filesystem::directory_iterator(shotsDirectory))
+        {
+            if (entry.is_regular_file())
+            {
+                saved = QImage{QString::fromStdString(entry.path().string())};
+                break;
+            }
+        }
+    }
+    ASSERT_FALSE(saved.isNull()) << "保存没有落盘";
+    EXPECT_EQ(saved.pixelColor(0, 0).alpha(), 0) << "保存的那份角还是方的";
+    EXPECT_NE(saved.pixelColor(saved.width() / 2, saved.height() / 2).alpha(), 0) << "保存那份的内里被切了";
+
+    // 贴图：重开一轮，Ctrl+D 的贴图窗口里应是同一份切角成品
+    view = openFrozenStage(capture, initial);
+    ASSERT_NE(view, nullptr) << "第二轮全屏层没画出来";
+    QKeyEvent pin{QEvent::KeyPress, Qt::Key_D, Qt::ControlModifier};
+    QApplication::sendEvent(&window, &pin);
+
+    QImage pinned;
+    for (int round = 0; round < 50 && pinned.isNull(); ++round)
+    {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        for (auto *widget: QApplication::topLevelWidgets())
+        {
+            auto *pinWindow = qobject_cast<Gui::PinWindow *>(widget);
+            if (pinWindow != nullptr && pinWindow->isVisible())
+            {
+                pinned = pinWindow->image();
+                break;
+            }
+        }
+    }
+    ASSERT_FALSE(pinned.isNull()) << "贴图没有贴上屏";
+    EXPECT_EQ(pinned.pixelColor(0, 0).alpha(), 0) << "贴图那张的角还是方的";
+    EXPECT_NE(pinned.pixelColor(pinned.width() / 2, pinned.height() / 2).alpha(), 0) << "贴图那张的内里被切了";
+}
+
 } // namespace GyanisScribe

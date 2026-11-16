@@ -119,11 +119,16 @@ namespace GyanisScribe::App
                          });
 
         // 标注窗的各出口：动作只有一个入口，界面不需要知道用户是点了按钮还是按了键盘
-        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::copyRequested, this, &CaptureCoordinator::copyToClipboard);
-        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::saveRequested, &m_dependencies.delivery,
-                         &GyanisScribe::App::DeliveryCoordinator::saveAndReport);
+        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::copyRequested, this,
+                         [this](const QImage &image) { copyToClipboard(m_dependencies.delivery.applyAnnotationCornerShape(image)); });
+        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::saveRequested, this,
+                         [this](const QImage &image) { m_dependencies.delivery.saveAndReport(m_dependencies.delivery.applyAnnotationCornerShape(image)); });
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::pinRequested, this,
-                         [this](const QImage &image) { m_dependencies.pins.pinAt(image, m_annotationWindow->geometry().topLeft()); });
+                         [this](const QImage &image)
+                         {
+                             // 贴图落在当前选框左上角：全屏层里窗口铺满屏幕，不能拿窗口几何当落点
+                             m_dependencies.pins.pinAt(m_dependencies.delivery.applyAnnotationCornerShape(image), m_lastSelection.topLeft());
+                         });
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::ocrRequested, &m_dependencies.ocr, &GyanisScribe::App::OcrCoordinator::requestRecognition);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::scanRequested, this, &CaptureCoordinator::scanImage);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::shareRequested, this, &CaptureCoordinator::shareImage);
