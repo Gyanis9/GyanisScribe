@@ -303,6 +303,13 @@ namespace GyanisScribe::App
          */
         void onCanvasCropped(const QRect &localCanvasRect);
 
+        /**
+         * @brief 全屏流选框落定：按新选框更新捕获区域并记账，不重抓
+         * @param globalSelection 新选框，全局逻辑坐标
+         * @details 没记区域（空白画布、没有区域的窗口截图）时什么都不记；屏幕不在时只记一条 warning。
+         */
+        void onSelectionCommitted(const QRect &globalSelection);
+
         /// 标注意图在抓取前暂留遮罩，等标注层首帧再收
         void holdOverlaysForAnnotationIntent();
 

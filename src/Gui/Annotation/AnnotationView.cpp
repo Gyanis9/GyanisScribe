@@ -193,7 +193,14 @@ namespace GyanisScribe::Gui
                              clampPanOffset();
                              // 换了画布尺寸，「整块看得见」可能跟着变，抓点要按新画布重算
                              refreshCanvasGripHover();
-                             update();
+                             // 全屏层画的是那层冻屏，换画布不改屏上画面：只补当前选框那一小块
+                             if (m_frozenStageActive)
+                             {
+                                 update(currentDisplayRect());
+                             } else
+                             {
+                                 update();
+                             }
                          });
     }
 
@@ -204,24 +211,32 @@ namespace GyanisScribe::Gui
 
     void AnnotationView::setFrozenStage(const Base::FrozenScreen &frozen, const QRect &globalSelection)
     {
-        m_frozenStageActive = true;
-        m_frozenImage       = frozen.image;
-        m_frozenLogicalSize = frozen.logicalSize;
-        m_stageSelection    = globalSelection;
-        m_stageScreenOrigin = window() != nullptr ? window()->mapToGlobal(QPoint{0, 0}) : QPoint{};
-        m_panOffset         = {};
-        m_firstFramePainted = false;
+        m_frozenStageActive      = true;
+        m_frozenImage            = frozen.image;
+        m_frozenLogicalSize      = frozen.logicalSize;
+        m_frozenDevicePixelRatio = frozen.devicePixelRatio;
+        m_frozenScreenName       = frozen.screenName;
+        m_stageSelection         = globalSelection;
+        m_stageScreenOrigin      = window() != nullptr ? window()->mapToGlobal(QPoint{0, 0}) : QPoint{};
+        m_panOffset              = {};
+        m_stageMovingSelection   = false;
+        m_stageMoveMoved         = false;
+        m_firstFramePainted      = false;
         update();
     }
 
     void AnnotationView::clearFrozenStage()
     {
-        m_frozenStageActive = false;
-        m_frozenImage       = {};
-        m_frozenLogicalSize = {};
-        m_stageSelection    = {};
-        m_stageScreenOrigin = {};
-        m_firstFramePainted = false;
+        m_frozenStageActive      = false;
+        m_frozenImage            = {};
+        m_frozenLogicalSize      = {};
+        m_frozenDevicePixelRatio = 1.0;
+        m_frozenScreenName       = {};
+        m_stageSelection         = {};
+        m_stageScreenOrigin      = {};
+        m_stageMovingSelection   = false;
+        m_stageMoveMoved         = false;
+        m_firstFramePainted      = false;
         update();
     }
 
@@ -557,6 +572,30 @@ namespace GyanisScribe::Gui
         emit canvasCropped(localRect);
     }
 
+    void AnnotationView::commitStageSelectionMove()
+    {
+        Base::CapturedImage frozen;
+        frozen.image            = m_frozenImage;
+        frozen.logicalSize      = m_frozenLogicalSize;
+        frozen.devicePixelRatio = m_frozenDevicePixelRatio;
+        frozen.screenName       = m_frozenScreenName;
+        frozen.logicalRegion    = QRect{QPoint{0, 0}, m_frozenLogicalSize};
+
+        const QRect localSelection = m_stageSelection.translated(-m_stageScreenOrigin);
+        auto        cropped        = Core::cropToLogicalRect(frozen, localSelection);
+        if (!cropped)
+        {
+            // 选框始终夹在冻屏内，失败只可能是冻屏尺寸与倍比记录已坏：保持现状，不动窗口
+            Base::Logger::warning(std::format("选框移动后裁不出新画布：{}", cropped.error().message));
+            return;
+        }
+
+        // 尺寸不变，只换底图：标注坐标不动、撤销历史保留，屏上位置仍按选框原点铺
+        m_panOffset = {};
+        m_engine.refreshCanvas(*cropped);
+        emit selectionCommitted(m_stageSelection);
+    }
+
     void AnnotationView::requestPanOffset(const QPoint &offset)
     {
         m_pendingPanOffset    = offset;
@@ -887,6 +926,24 @@ namespace GyanisScribe::Gui
             }
         }
 
+        // 全屏层选择档：框内按下开始滑选框，框外按下只清图形选中——
+        // 这两种都不许退到搬窗口那条路，静止层的窗口一步不挪
+        if (m_frozenStageActive && m_engine.activeTool() == Core::ToolKind::Select)
+        {
+            m_engine.clearSelection();
+            m_mousePointWidget = event->pos();
+            if (currentDisplayRect().contains(event->pos()))
+            {
+                m_stageMovingSelection    = true;
+                m_stageMoveMoved          = false;
+                m_stageMoveStartGlobal    = event->globalPosition().toPoint();
+                m_stageMoveStartSelection = m_stageSelection;
+                setCursor(Qt::ClosedHandCursor);
+            }
+            event->accept();
+            return;
+        }
+
         // 点空白：先清掉选中再起笔——选框不该留着指向「刚才那条」
         m_engine.clearSelection();
         if (m_engine.activeTool() == Core::ToolKind::Select)
@@ -951,6 +1008,40 @@ namespace GyanisScribe::Gui
 
         const auto rect  = currentDisplayRect();
         const auto point = toCanvasPoint(event->pos(), rect, m_engine.canvas().logicalSize);
+
+        if (m_stageMovingSelection)
+        {
+            const auto global = event->globalPosition().toPoint();
+            const auto delta  = global - m_stageMoveStartGlobal;
+            if (!m_stageMoveMoved)
+            {
+                // 几像素的手抖仍按单击：清掉选中就结束，不把选框滑走
+                if (std::abs(delta.x()) + std::abs(delta.y()) <= kCaptureMoveSlop)
+                {
+                    event->accept();
+                    return;
+                }
+                m_stageMoveMoved = true;
+            }
+            QRect moved = m_stageMoveStartSelection.translated(delta);
+            const QRect bounds{m_stageScreenOrigin, m_frozenLogicalSize};
+            const int maxLeft = bounds.left() + bounds.width() - moved.width();
+            const int maxTop  = bounds.top() + bounds.height() - moved.height();
+            moved.moveLeft(std::clamp(moved.left(), bounds.left(), std::max(bounds.left(), maxLeft)));
+            moved.moveTop(std::clamp(moved.top(), bounds.top(), std::max(bounds.top(), maxTop)));
+            if (moved != m_stageSelection)
+            {
+                const auto oldRect = currentDisplayRect();
+                m_stageSelection   = moved;
+                const auto newRect = currentDisplayRect();
+                QRegion    dirty{oldRect};
+                dirty += QRegion{newRect};
+                update(dirty);
+                emit stageSelectionMoved(moved);
+            }
+            event->accept();
+            return;
+        }
 
         if (m_localCropping)
         {
@@ -1048,6 +1139,18 @@ namespace GyanisScribe::Gui
             // 与松手同一条收口：按当前矩形提交，失败时内部退回原几何
             commitLocalCrop();
         }
+        if (m_stageMovingSelection)
+        {
+            // 失活时收不到抬起：滑到一半的选框按当前落点提交，别把标志留给下一轮
+            m_stageMovingSelection = false;
+            const bool moved       = m_stageMoveMoved;
+            m_stageMoveMoved       = false;
+            setCursor(Qt::ArrowCursor);
+            if (moved)
+            {
+                commitStageSelectionMove();
+            }
+        }
     }
 
     void AnnotationView::mouseReleaseEvent(QMouseEvent *event)
@@ -1057,6 +1160,22 @@ namespace GyanisScribe::Gui
             m_panDragging = false;
             // 松手落在两个节拍之间时最后一帧还没落：先冲刷，停下来的才是光标停下的那个位置
             flushPendingPanOffset();
+            event->accept();
+            return;
+        }
+
+        if (m_stageMovingSelection)
+        {
+            m_stageMovingSelection = false;
+            setCursor(Qt::ArrowCursor);
+            if (m_stageMoveMoved)
+            {
+                m_stageMoveMoved = false;
+                commitStageSelectionMove();
+            } else
+            {
+                update();
+            }
             event->accept();
             return;
         }

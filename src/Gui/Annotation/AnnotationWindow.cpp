@@ -153,6 +153,22 @@ namespace GyanisScribe::Gui
         layout->addWidget(m_view);
         // 全屏层画完第一帧再通知宿主收遮罩：中间不露实时桌面
         QObject::connect(m_view, &AnnotationView::firstFramePainted, this, &AnnotationWindow::firstFramePainted);
+        // 选框每滑一帧，工具栏与面板跟着重摆；落定时再报给宿主记账
+        QObject::connect(m_view, &AnnotationView::stageSelectionMoved, this,
+                         [this](const QRect &selection)
+                         {
+                             m_placedSelection = selection;
+                             placeToolbarNextTo(selection);
+                             placeInfoPanel();
+                         });
+        QObject::connect(m_view, &AnnotationView::selectionCommitted, this,
+                         [this](const QRect &selection)
+                         {
+                             m_placedSelection = selection;
+                             placeToolbarNextTo(selection);
+                             placeInfoPanel();
+                             emit selectionCommitted(selection);
+                         });
 
         // 工具栏是自己的一层浮窗：它要摆在窗口外面，所以不能进上面的布局
         m_toolbar->setParent(this, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);

@@ -131,6 +131,7 @@ namespace GyanisScribe::App
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::printRequested, this, &CaptureCoordinator::printImage);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::refreshRequested, this, &CaptureCoordinator::refreshLastCapture);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped, this, &CaptureCoordinator::onCanvasCropped);
+        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::selectionCommitted, this, &CaptureCoordinator::onSelectionCommitted);
         // 全屏层画出第一帧之后才收框选遮罩：中间不露实时桌面，交接看不出接缝
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::firstFramePainted, this,
                          [this] { m_capture->releaseOverlays(); });
@@ -749,6 +750,25 @@ namespace GyanisScribe::App
         }
 
         m_lastSelection  = GyanisScribe::Core::regionAfterCanvasCrop(m_lastSelection, localCanvasRect);
+        const auto local = GyanisScribe::Core::screenLocalRegion(m_lastSelection, screen->geometry().topLeft());
+        GyanisScribe::Core::rememberRegion(m_dependencies.settings, GyanisScribe::Core::RegionHistoryEntry{local, m_lastCapture.screenName});
+    }
+
+    void CaptureCoordinator::onSelectionCommitted(const QRect &globalSelection)
+    {
+        // 没有记账区域（空白画布、没有区域的窗口截图）：选框只改画布，不凭空造一个区域
+        if (m_lastSelection.isEmpty() || globalSelection.isEmpty())
+        {
+            return;
+        }
+        auto *const screen = screenFor(m_lastCapture.screenName);
+        if (screen == nullptr)
+        {
+            GyanisScribe::Base::Logger::warning(std::format("选框移动时找不到捕获屏幕 {}，区域记账跳过", m_lastCapture.screenName.toStdString()));
+            return;
+        }
+
+        m_lastSelection  = globalSelection;
         const auto local = GyanisScribe::Core::screenLocalRegion(m_lastSelection, screen->geometry().topLeft());
         GyanisScribe::Core::rememberRegion(m_dependencies.settings, GyanisScribe::Core::RegionHistoryEntry{local, m_lastCapture.screenName});
     }

@@ -316,6 +316,13 @@ namespace GyanisScribe::Gui
          */
         void firstFramePainted();
 
+        /**
+         * @brief 全屏静止层里选框落定
+         * @param globalSelection 新选框，全局逻辑坐标
+         * @details 画布已从冻屏换好，宿主按这一块更新捕获区域与区域历史，不重抓屏
+         */
+        void selectionCommitted(const QRect &globalSelection);
+
     protected:
         /**
          * @brief 键盘事件：查 shortcutActionFor 并执行

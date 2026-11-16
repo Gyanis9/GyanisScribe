@@ -3687,4 +3687,65 @@ namespace GyanisScribe
         QApplication::sendEvent(&window, &escape);
     }
 
+    /**
+     * @brief 钉住选框移动的提交：只报一次、区域记账跟着走、不重抓屏
+     * @details 选框在冻屏上滑完，画布从同一张冻屏里裁出来；宿主拿到的就是新区域，
+     *          既不改窗口也不触发第二次抓屏。
+     */
+    TEST_F(AppControllerFixture, SelectionMoveCommitsOnceAndUpdatesTheRegion)
+    {
+        m_frameScreenName = m_realScreenName;
+        m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+        makeController();
+
+        auto &capture = m_controller->capture();
+        auto &window  = capture.annotationWindow();
+        int   commits = 0;
+        QObject::connect(&window, &Gui::AnnotationWindow::selectionCommitted, &window, [&commits](const QRect &) { ++commits; });
+
+        capture.startInteractive(App::CaptureIntent::Annotate);
+        auto *overlay = visibleCaptureOverlay();
+        ASSERT_NE(overlay, nullptr) << "开始框选之后没铺出遮罩";
+
+        const QPoint origin = overlay->geometry().topLeft();
+        QMouseEvent   press{QEvent::MouseButtonPress, QPointF{5, 5}, QPointF{origin + QPoint{5, 5}}, Qt::LeftButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &press);
+        QMouseEvent move{QEvent::MouseMove, QPointF{40, 30}, QPointF{origin + QPoint{40, 30}}, Qt::NoButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &move);
+        QMouseEvent release{QEvent::MouseButtonRelease, QPointF{40, 30}, QPointF{origin + QPoint{40, 30}}, Qt::LeftButton, Qt::NoButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &release);
+
+        auto *view = window.findChild<Gui::AnnotationView *>();
+        ASSERT_NE(view, nullptr);
+        ASSERT_TRUE(waitUntil([&] { return window.isVisible() && !view->lastPaintRegionForTesting().isEmpty(); }, 3000)) << "全屏层没画出来";
+
+        const QRect initial = view->stageSelectionForTesting();
+        EXPECT_EQ(initial, QRect(5, 5, 36, 26)) << "初始选框与遮罩交下来的不是同一块";
+        const auto callsBefore = m_source->screenCalls;
+
+        const QPoint  pressLocal  = view->mapFromGlobal(initial.center());
+        const QPointF pressGlobal = view->mapToGlobal(pressLocal);
+        QMouseEvent   stagePress{QEvent::MouseButtonPress, QPointF{pressLocal}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(view, &stagePress);
+        QMouseEvent stageMove{QEvent::MouseMove, QPointF{pressLocal + QPoint{10, 0}}, pressGlobal + QPointF{10, 0}, Qt::NoButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(view, &stageMove);
+        QMouseEvent stageRelease{QEvent::MouseButtonRelease, QPointF{pressLocal + QPoint{10, 0}}, pressGlobal + QPointF{10, 0}, Qt::LeftButton, Qt::NoButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(view, &stageRelease);
+        ASSERT_TRUE(waitUntil([&] { return commits > 0; }, 3000)) << "松手没有提交选框";
+
+        EXPECT_EQ(commits, 1) << "一次移动提交了多次";
+        EXPECT_EQ(view->stageSelectionForTesting(), initial.translated(10, 0));
+        EXPECT_EQ(m_source->screenCalls, callsBefore) << "移动选框又抓了一次屏";
+
+        auto *screen = QGuiApplication::primaryScreen();
+        ASSERT_NE(screen, nullptr);
+        const auto history = Core::loadRegionHistory(*m_settings);
+        ASSERT_TRUE(history.has_value());
+        ASSERT_FALSE(history->empty());
+        EXPECT_EQ(history->front().region, Core::screenLocalRegion(initial.translated(10, 0), screen->geometry().topLeft())) << "宿主没有按新选框更新捕获区域";
+
+        QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(&window, &escape);
+    }
+
 } // namespace GyanisScribe
