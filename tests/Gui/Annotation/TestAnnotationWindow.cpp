@@ -179,6 +179,61 @@ namespace
     }
 
     /**
+     * @brief 数视图的绘制事件与最大脏区
+     * @details 静止层拖动只该重绘新旧边界带与图形包围盒；最大脏区接近整屏就说明又退回整帧重绘了。
+     */
+    class PaintRegionWatcher final : public QObject
+    {
+    public:
+        explicit PaintRegionWatcher(QWidget *view) : QObject(view), m_view(view)
+        {
+            m_view->installEventFilter(this);
+        }
+
+        ~PaintRegionWatcher() override
+        {
+            m_view->removeEventFilter(this);
+        }
+
+        PaintRegionWatcher(const PaintRegionWatcher &)            = delete;
+        PaintRegionWatcher &operator=(const PaintRegionWatcher &) = delete;
+
+        [[nodiscard]] int count() const noexcept
+        {
+            return m_count;
+        }
+
+        [[nodiscard]] int maxArea() const noexcept
+        {
+            return m_maxArea;
+        }
+
+    protected:
+        bool eventFilter(QObject *watched, QEvent *event) override
+        {
+            if (watched == m_view && event->type() == QEvent::Paint)
+            {
+                ++m_count;
+                const auto *paint = static_cast<QPaintEvent *>(event);
+                // 按区域里各矩形的实际面积求和：两条细边界带的包围盒是整个选区，不能拿包围盒量脏区
+                int area = 0;
+                for (const auto &piece: paint->region())
+                {
+                    area += piece.width() * piece.height();
+                }
+                std::fprintf(stderr, "PAINTAREA %d\n", area);
+                m_maxArea = std::max(m_maxArea, area);
+            }
+            return QObject::eventFilter(watched, event);
+        }
+
+    private:
+        QWidget *m_view;          ///< 被观察的视图，不拥有
+        int      m_count   = 0;   ///< 绘制事件数
+        int      m_maxArea = 0;   ///< 单帧最大脏区面积
+    };
+
+    /**
      * @brief 数顶层窗口的挪位与改尺寸
      * @details 全屏静止层里窗口铺满屏幕、一步不挪：拖动选框期间出现任何一次 Move/Resize 都算破了。
      *          跟窗口一起销毁并摘掉过滤器，断言中途返回也不会留下悬空指针。
@@ -4495,4 +4550,105 @@ TEST_F(AnnotationWindowFixture, BlankCanvasKeepsTheExistingModel)
     EXPECT_FALSE(view->frozenStageActiveForTesting());
     EXPECT_EQ(window->geometry(), QRect(320, 160, 1280, 720)) << "空白画布没有居中在可用区";
     EXPECT_TRUE(window->toolbar().isWindow()) << "空白画布把工具栏收成了子控件";
+}
+
+/**
+ * @brief 钉住 4K 大选区拖动：顶层几何一次不动，单帧脏区远小于整屏
+ * @details 连续 40 步 1–8 像素的小位移，每一步都让事件循环画一帧；任何一次顶层 Move/Resize
+ *          或整屏级脏区都会让实机手感掉回「追窗口」。
+ */
+TEST_F(AnnotationWindowFixture, FourKSelectionDragNeverTouchesTheTopLevelGeometry)
+{
+    auto window = makeFrozenWindow(QSize{3840, 2160}, QRect{200, 200, 3200, 1600}, QRect{0, 0, 3840, 2160});
+    const QRect screen = window->geometry();
+    auto       *view   = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+
+    WindowMoveWatcher   geometryWatcher{window.get()};
+    PaintRegionWatcher  paintWatcher{view};
+    const QPoint        pressLocal{1800, 1000};
+    const QPointF       pressGlobal = view->mapToGlobal(pressLocal);
+    QMouseEvent         press{QEvent::MouseButtonPress, QPointF{pressLocal}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+
+    QPoint offset{};
+    for (int step = 0; step < 40; ++step)
+    {
+        offset += QPoint{(step % 8) + 1, step % 3};
+        QMouseEvent move{QEvent::MouseMove, QPointF{pressLocal + offset}, pressGlobal + QPointF{offset}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &move);
+        QApplication::processEvents();
+    }
+    const int maxDragArea = paintWatcher.maxArea();
+    EXPECT_GT(paintWatcher.count(), 0) << "40 步拖动一帧都没画";
+    EXPECT_LT(maxDragArea, screen.width() * screen.height() / 2) << "拖动一帧的脏区接近整屏";
+
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{pressLocal + offset}, pressGlobal + QPointF{offset}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    QApplication::processEvents();
+
+    EXPECT_EQ(window->geometry(), screen) << "4K 拖动把顶层窗口挪了";
+    EXPECT_EQ(geometryWatcher.count(), 0) << "拖动期间出现了顶层 Move/Resize";
+}
+
+/**
+ * @brief 钉住脏区 = 新旧边界带 + 图形包围盒：画过的图形在拖动后仍是新位置
+ */
+TEST_F(AnnotationWindowFixture, SelectionMovePaintRegionCoversOnlyBoundaryAndShapes)
+{
+    auto window = makeFrozenWindowWithShapeAtCanvas(QPoint{10, 10});
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    PaintRegionWatcher watcher{view};
+    const QPointF      pressGlobal = view->mapToGlobal(QPoint{150, 180});
+    QMouseEvent        press{QEvent::MouseButtonPress, QPointF{150, 180}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    QMouseEvent move{QEvent::MouseMove, QPointF{158, 180}, pressGlobal + QPointF{8, 0}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &move);
+    QApplication::processEvents();
+
+    const int maxArea = watcher.maxArea();
+    ASSERT_GT(watcher.count(), 0) << "拖动没有产生绘制";
+    EXPECT_LT(maxArea, window->width() * window->height() / 2) << "一帧脏区接近整屏";
+
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{158, 180}, pressGlobal + QPointF{8, 0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    QApplication::processEvents();
+
+    const QPoint shapeAfter = firstRedPixel(view->grab().toImage());
+    ASSERT_GE(shapeAfter.x(), 0) << "拖动后图形不见了";
+    EXPECT_LE(std::abs(shapeAfter.x() - 118), 1) << "图形没有在位移后的新位置重绘";
+    EXPECT_LE(std::abs(shapeAfter.y() - 110), 1) << "图形没有在位移后的新位置重绘";
+}
+
+/**
+ * @brief 钉住全屏层开窗只画整帧：没有先画半块再补，落定后也不再重绘
+ * @details 平台可能在首次暴露时再补一帧整屏；两帧都是完整画面，界面上看不到半成品。
+ */
+TEST_F(AnnotationWindowFixture, StageOpenPaintsOnlyWholeFrames)
+{
+    auto window = makeWindow();
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    PaintRegionWatcher watcher{view};
+    const QRect        screen{0, 0, 1920, 1080};
+
+    window->startAnnotation(makeFrozenCanvas(screen.size(), QRect{100, 100, 200, 100}), screen, screen, QRect{100, 100, 200, 100});
+    for (int round = 0; round < 20; ++round)
+    {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+
+    ASSERT_GE(watcher.count(), 1) << "开窗一帧都没画";
+    EXPECT_EQ(watcher.maxArea(), screen.width() * screen.height()) << "开窗画了不完整的帧";
+    EXPECT_LE(watcher.count(), 2) << "开窗出现了逐块补画";
+
+    const int afterOpen = watcher.count();
+    for (int round = 0; round < 10; ++round)
+    {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    EXPECT_EQ(watcher.count(), afterOpen) << "开窗落定后还在重绘";
 }

@@ -315,6 +315,14 @@ namespace GyanisScribe::Core
         [[nodiscard]] virtual std::optional<QRect> selectionBounds() const = 0;
 
         /**
+         * @brief 所有标注图形的联合包围盒
+         * @return 画布逻辑坐标；一条图形都没有时为空
+         * @details 全屏层滑选框时用它把「图形也跟着挪了」的那一块并进脏区：
+         *          只重绘选框新旧边界带的话，重叠区里挪过位置的图形会留下残影。
+         */
+        [[nodiscard]] virtual std::optional<QRect> contentBounds() const = 0;
+
+        /**
          * @brief 选中框的八枚手柄位置
          * @return 手柄点（画布逻辑坐标），次序与 SelectionHandle 的八个方向逐位对应；旋转过的图形跟着一起转
          * @details 只在恰好选中一条时给出：多选的手柄该按哪条算没有共识，界面对多选只画联合虚线框。

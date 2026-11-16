@@ -1167,9 +1167,8 @@ namespace GyanisScribe::Gui
                 const auto oldRect = currentDisplayRect();
                 m_stageSelection   = moved;
                 const auto newRect = currentDisplayRect();
-                QRegion    dirty{oldRect};
-                dirty += QRegion{newRect};
-                update(dirty);
+                // 缩放时图形钉在原处：变的只有新旧选框之间的那几条边界带
+                update((QRegion{oldRect} + QRegion{newRect}) - (QRegion{oldRect} & QRegion{newRect}));
                 emit stageSelectionMoved(moved);
             }
             event->accept();
@@ -1202,8 +1201,13 @@ namespace GyanisScribe::Gui
                 m_stageSelection    = moved;
                 m_stageCanvasOrigin = moved.topLeft();
                 const auto newRect  = currentDisplayRect();
-                QRegion    dirty{oldRect};
-                dirty += QRegion{newRect};
+                // 只重绘新旧选框的边界带；重叠区里图形也跟着挪了，再把图形的旧/新包围盒补进来
+                QRegion dirty = (QRegion{oldRect} + QRegion{newRect}) - (QRegion{oldRect} & QRegion{newRect});
+                if (const auto content = m_engine.contentBounds(); content)
+                {
+                    dirty += QRegion{content->translated(oldRect.topLeft())};
+                    dirty += QRegion{content->translated(newRect.topLeft())};
+                }
                 update(dirty);
                 emit stageSelectionMoved(moved);
             }

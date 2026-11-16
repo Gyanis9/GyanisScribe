@@ -159,6 +159,11 @@ runner 上需要显式提供的三项配置（Qt 路径、vcvars64、Conan 档�
 - **实测**：抓一帧中位 **7.3ms**（DXGI 桌面重复；同一次运行中 Qt 的 `grabWindow` 为 28.8ms）。整条框选链（铺遮罩 → 拖框 → 交付成品）中位 **8.5 / 10.4 / 10.9ms**（三次各 5 轮，最小值 7.3ms、最大值 34.4ms；34ms 为每轮第一次的冷启动开销）。
 - **方法**：两条均为专门的读数用例，均不断言时间。抓帧用例为 `QScreenCaptureSourceFixture.ReportsMedianGrabCostOfBothPrimitives`（12 轮中位，每轮先扰动桌面以保证取得新帧）；整链用例为 `CaptureServiceFixture.ReportsTheCostOfOneWholeInteractiveCapture`（实际铺遮罩、拖动选区并确认）。机器为 2560×1440、dpr 1.0、单屏，**Release 档**；同一抓帧用例在 Debug 档读到 Qt 39ms、DXGI 14ms，两档数据不可混用。
 
+### 标注窗全屏选框层拖动
+
+- **结构门禁**：4K（3840×2160）大选区连续 40 步拖动，顶层窗口 Move/Resize 必须为 0，单帧脏区小于半屏；开窗只画整帧，落定后不再重绘。用例为 `FourKSelectionDragNeverTouchesTheTopLevelGeometry`、`SelectionMovePaintRegionCoversOnlyBoundaryAndShapes`、`StageOpenPaintsOnlyWholeFrames`。
+- **方法**：离屏平台下的结构判据，不测绝对帧时间；实机手感由本人验收，不在自动门禁里代替。
+
 ### OCR 单张（要求 <1s）
 
 - **实测**：4K（3840×2160）识别一次中位 **428 / 431ms**（两次各 5 轮，最小值 424ms、最大值 446ms）。需求为 <1s，4K 上约有 2.3 倍余量。小图旧读数保留用于观察趋势：640×160 一次 43ms（含后端构造与 PNG 编解码），900×600 一次 337ms（含 Qt 应用与引擎初始化）。

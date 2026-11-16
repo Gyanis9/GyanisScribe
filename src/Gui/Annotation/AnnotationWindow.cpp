@@ -247,6 +247,11 @@ namespace GyanisScribe::Gui
         const QRect selection = m_fullScreenStage && captureRegion.isValid() && !captureRegion.isEmpty() ? captureRegion : QRect{};
         // 初摆几何：全屏层铺满捕获屏；小窗原位对齐截下来的那块区域，长图与超屏时多出来的靠平移看
         const QRect windowRect = m_fullScreenStage ? screenGeometry : Core::layoutAnnotationWindow(captured.logicalSize, captureRegion, screenGeometry, screenAvailable);
+        // 全屏层开窗是一整帧上屏：先把更新关掉，等窗口、工具栏、面板都摆好再一次性画
+        if (m_fullScreenStage)
+        {
+            setUpdatesEnabled(false);
+        }
         // 放大镜视野档与截图遮罩共用同一格配置：每轮读一次，读坏只记一条日志并按窄档走
         std::string magnifierComplaint;
         m_view->setMagnifierView(Core::magnifierViewOrDefault(
@@ -319,6 +324,11 @@ namespace GyanisScribe::Gui
         m_toolbar->raise();
         // 面板按这一轮的开关与来源决定去留：上一轮用户关掉的那块随新一轮重新评估
         updateInfoPanel();
+        if (m_fullScreenStage)
+        {
+            // 全部浮层就位后再开闸：重新打开更新本身就会补一整帧，不用再单独戳一次
+            setUpdatesEnabled(true);
+        }
 
         // 标记是一次性的：这一轮发完就清，下一张普通截图不会被顺带扫
         if (std::exchange(m_autoPrivacyOnLoad, false))
