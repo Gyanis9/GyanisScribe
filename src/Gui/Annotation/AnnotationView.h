@@ -314,6 +314,20 @@ namespace GyanisScribe::Gui
         void commitStageSelectionMove();
 
         /**
+         * @brief 全屏选框层里缩放落定：从冻屏裁出新画布，再把图形画布坐标反向平移
+         * @details 新画布原点相对旧画布挪了多少，图形坐标就反向挪多少，屏幕位置因此不变；
+         *          撤销按 recropCanvas 的现有语义清空。
+         */
+        void commitStageSelectionResize();
+
+        /**
+         * @brief 画布在控件里的矩形
+         * @return 小窗模式就是显示区；全屏层里按画布原点算，缩放期间原点停在起始选框上
+         * @details 图形的手柄与绘制都用这一份：缩放时选框在变、画布原点不动，图形才钉在屏幕上。
+         */
+        [[nodiscard]] QRect canvasDisplayRect() const;
+
+        /**
          * @brief 按内容行数调输入框的高度
          * @details 敲一行回车框就长一行，封顶在显示区高度之内——再多就盖住底图，
          *          看不见自己在给哪块写字（超出部分靠光标自带滚动）
@@ -448,12 +462,17 @@ namespace GyanisScribe::Gui
         QSize   m_frozenLogicalSize;         ///< 整屏逻辑尺寸
         QRect   m_stageSelection;            ///< 选框，全局逻辑坐标
         QPoint  m_stageScreenOrigin;         ///< 捕获屏原点，全局逻辑坐标
+        QPoint  m_stageCanvasOrigin;         ///< 画布原点的屏幕坐标：缩放期间停在起始选框，提交后跟到新选框
         qreal   m_frozenDevicePixelRatio = 1.0; ///< 冻屏的缩放因子：裁新画布时按它换算物理像素
         QString m_frozenScreenName;          ///< 冻屏所属屏幕，裁出来的画布继承这一格
         bool    m_stageMovingSelection = false; ///< 全屏层里正按着选框拖动
         bool    m_stageMoveMoved       = false; ///< 这一趟拖动已经超过手抖阈值
         QPoint  m_stageMoveStartGlobal;         ///< 选框拖动按下时的全局坐标
         QRect   m_stageMoveStartSelection;      ///< 按下前的选框，全局逻辑坐标
+        bool                 m_stageResizingSelection = false;                 ///< 全屏层里正拖着选框边框
+        Core::SelectionGrip  m_stageResizeGrip         = Core::SelectionGrip::None; ///< 拖的是哪条边或哪个角
+        QPoint               m_stageResizeStartGlobal;                         ///< 缩放按下时的全局坐标
+        QRect                m_stageResizeStartSelection;                      ///< 缩放按下前的选框
         QRegion m_lastPaintRegion;           ///< 最后一次绘制事件收到的区域，供用例读
         bool    m_firstFramePainted = false; ///< 首帧是否已经报出去
     };

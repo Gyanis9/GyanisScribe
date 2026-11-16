@@ -154,6 +154,23 @@ namespace
         QWidget *m_view; ///< 被观察的视图，不拥有
     };
 
+    /// 图里第一枚红像素：判标注图形的屏幕落点，颜色取工具栏默认那档红
+    [[nodiscard]] QPoint firstRedPixel(const QImage &image)
+    {
+        for (int y = 0; y < image.height(); ++y)
+        {
+            for (int x = 0; x < image.width(); ++x)
+            {
+                const auto color = image.pixelColor(x, y);
+                if (color.red() > 180 && color.green() < 100 && color.blue() < 100)
+                {
+                    return QPoint{x, y};
+                }
+            }
+        }
+        return QPoint{-1, -1};
+    }
+
     /// 取信息面板上某一项的文本：标签按对象名认，面板没建或找不到那一项时返回空串
     QString panelLabelText(const QWidget &panel, const char *objectName)
     {
@@ -321,6 +338,28 @@ namespace
                 QApplication::processEvents(QEventLoop::AllEvents, 20);
                 quiet = watcher.count == before ? quiet + 1 : 0;
             }
+        }
+
+        /// 开一轮全屏层并在画布给定点画一条矩形：标注跟着冻屏一起上屏，供屏幕锚定判据用
+        [[nodiscard]] std::unique_ptr<AnnotationWindow> makeFrozenWindowWithShapeAtCanvas(const QPoint &canvasPoint, const QSize &shapeSize = QSize{60, 40})
+        {
+            auto window = makeFrozenWindow();
+            EXPECT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
+            EXPECT_TRUE(engine().setPenParameters(PenParameters{.color = QColor(255, 0, 0), .lineWidth = 2, .fontSize = 16, .fillStyle = 0}).has_value());
+            engine().beginStroke(canvasPoint);
+            engine().moveStroke(canvasPoint + QPoint{shapeSize.width(), shapeSize.height()});
+            EXPECT_TRUE(engine().endStroke().has_value());
+            engine().clearSelection();
+            EXPECT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+            settleStagePaints(*window);
+            return window;
+        }
+
+        /// 图形在屏上最靠左上那枚红像素：缩放选框时它不许动
+        [[nodiscard]] static QPoint shapeScreenTopLeft(AnnotationWindow &window)
+        {
+            auto *view = window.findChild<GyanisScribe::Gui::AnnotationView *>();
+            return view != nullptr ? firstRedPixel(view->grab().toImage()) : QPoint{-1, -1};
         }
 
         /// 画一条并选中，返回选中项的包围盒
@@ -4199,4 +4238,168 @@ TEST_F(AnnotationWindowFixture, SelectionMovePaintRegionIsTheBoundaryRingPlusSha
 
     QMouseEvent release{QEvent::MouseButtonRelease, QPointF{200, 150}, pressGlobal + QPointF{50, 0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
     QApplication::sendEvent(view, &release);
+}
+
+/**
+ * @brief 钉住左边缘向外拖：选框变大、窗口不动，标注留在原屏幕位置
+ * @details 新露出来的那块从冻屏同一帧里取；画布原点左移多少，图形画布坐标就右移多少。
+ */
+TEST_F(AnnotationWindowFixture, DraggingTheLeftEdgeOutwardExpandsTheSelectionAndKeepsShapesOnScreen)
+{
+    auto window = makeFrozenWindowWithShapeAtCanvas(QPoint{10, 10});
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    const QPoint shapeBefore = shapeScreenTopLeft(*window);
+    ASSERT_GE(shapeBefore.x(), 0) << "冻屏层里找不到画上的图形";
+    const QRect windowBefore = window->geometry();
+
+    dragOnView(*view, QPoint{100, 150}, QPoint{60, 150});
+    QApplication::processEvents();
+
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(60, 100, 240, 100));
+    EXPECT_EQ(shapeScreenTopLeft(*window), shapeBefore) << "缩放时标注没有保持屏幕位置";
+    EXPECT_EQ(window->geometry(), windowBefore) << "缩放选框时窗口动了";
+    EXPECT_EQ(engine().canvas().logicalSize, QSize(240, 100));
+}
+
+/**
+ * @brief 钉住右边缘向内拖：选框变小，标注仍钉在屏幕原处
+ */
+TEST_F(AnnotationWindowFixture, ShrinkingTheRightEdgeKeepsShapesOnScreen)
+{
+    auto window = makeFrozenWindowWithShapeAtCanvas(QPoint{10, 10});
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    const QPoint shapeBefore = shapeScreenTopLeft(*window);
+    ASSERT_GE(shapeBefore.x(), 0) << "冻屏层里找不到画上的图形";
+
+    dragOnView(*view, QPoint{299, 150}, QPoint{259, 150});
+    QApplication::processEvents();
+
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(100, 100, 160, 100));
+    EXPECT_EQ(shapeScreenTopLeft(*window), shapeBefore) << "缩放时标注没有保持屏幕位置";
+    EXPECT_EQ(engine().canvas().logicalSize, QSize(160, 100));
+}
+
+/**
+ * @brief 钉住选框不越出冻屏：往外拖到屏幕外就停在屏边
+ */
+TEST_F(AnnotationWindowFixture, SelectionCannotLeaveTheFrozenScreen)
+{
+    auto window = makeFrozenWindow();
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+
+    dragOnView(*view, QPoint{100, 150}, QPoint{-200, 150});
+    QApplication::processEvents();
+
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(0, 100, 300, 100)) << "选框越出了冻屏左边";
+}
+
+/**
+ * @brief 钉住缩放下限：右上角往左收过头，停在 8 像素宽而不是收成一条线
+ */
+TEST_F(AnnotationWindowFixture, SelectionStopsAtEightPixels)
+{
+    auto window = makeFrozenWindow();
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+
+    dragOnView(*view, QPoint{299, 150}, QPoint{50, 150});
+    QApplication::processEvents();
+
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(100, 100, 8, 100)) << "宽度收过头没有停在 8";
+    EXPECT_EQ(engine().canvas().logicalSize, QSize(8, 100));
+}
+
+/**
+ * @brief 钉住边框优先于落笔：绘图工具按在选框边上，动的是选框，不是画一条
+ */
+TEST_F(AnnotationWindowFixture, CropGripWinsOverDrawingAtTheBorderInAnyTool)
+{
+    auto window = makeFrozenWindow();
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
+    const QRect windowBefore = window->geometry();
+
+    dragOnView(*view, QPoint{100, 150}, QPoint{80, 150});
+    QApplication::processEvents();
+
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(80, 100, 220, 100)) << "边框拖动没改成缩放选框";
+    EXPECT_FALSE(engine().canUndo()) << "按在边框上却落了一条图形";
+    EXPECT_EQ(window->geometry(), windowBefore);
+    EXPECT_EQ(engine().canvas().logicalSize, QSize(220, 100));
+}
+
+/**
+ * @brief 钉住框内仍能正常落笔：绘图工具在选框内一拖就是在画
+ */
+TEST_F(AnnotationWindowFixture, DrawingInsideTheSelectionStillStartsAStroke)
+{
+    auto window = makeFrozenWindow();
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
+
+    dragOnView(*view, QPoint{150, 150}, QPoint{200, 180});
+    QApplication::processEvents();
+
+    EXPECT_TRUE(engine().canUndo()) << "选框内没有落笔";
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(100, 100, 200, 100)) << "框内落笔却挪了选框";
+    EXPECT_EQ(engine().canvas().logicalSize, QSize(200, 100)) << "框内落笔却裁了画布";
+}
+
+/**
+ * @brief 钉住压暗区吞掉按下：不落笔、不挪选框、不搬窗口
+ */
+TEST_F(AnnotationWindowFixture, DimAreaPressIsSwallowed)
+{
+    auto window = makeFrozenWindow();
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
+    const QRect windowBefore = window->geometry();
+
+    dragOnView(*view, QPoint{500, 500}, QPoint{560, 540});
+    QApplication::processEvents();
+
+    EXPECT_FALSE(engine().canUndo()) << "压暗区落了一条图形";
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(100, 100, 200, 100)) << "压暗区拖动了选框";
+    EXPECT_EQ(window->geometry(), windowBefore) << "压暗区把窗口搬走了";
+}
+
+/**
+ * @brief 钉住图形手柄优先于选框边框：手柄正落在边框抓点带里时，缩放的是图形
+ */
+TEST_F(AnnotationWindowFixture, ShapeHandleBeatsSelectionGripInTheStage)
+{
+    auto window = makeFrozenWindow();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
+    ASSERT_TRUE(engine().setPenParameters(PenParameters{.color = QColor(255, 0, 0), .lineWidth = 2, .fontSize = 16, .fillStyle = 0}).has_value());
+    engine().beginStroke(QPoint{0, 0});
+    engine().moveStroke(QPoint{192, 90});
+    const auto shape = engine().endStroke();
+    ASSERT_TRUE(shape.has_value());
+    ASSERT_TRUE(engine().select(*shape).has_value());
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    settleStagePaints(*window);
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    const auto boundsBefore = engine().selectionBounds();
+    ASSERT_TRUE(boundsBefore.has_value());
+    // 图形右中手柄在画布 (192,45)，屏幕 (292,145)：离选框右边 7 像素，正落在抓点带里
+    dragOnView(*view, QPoint{292, 145}, QPoint{272, 145});
+    QApplication::processEvents();
+
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(100, 100, 200, 100)) << "拉图形手柄却缩放整个选框";
+    EXPECT_EQ(engine().canvas().logicalSize, QSize(200, 100)) << "拉图形手柄却裁了画布";
+    const auto boundsAfter = engine().selectionBounds();
+    ASSERT_TRUE(boundsAfter.has_value());
+    EXPECT_LT(boundsAfter->width(), boundsBefore->width()) << "图形手柄没有把图形缩小";
 }

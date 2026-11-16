@@ -131,6 +131,47 @@ namespace
         }
         return rect;
     }
+
+    /**
+     * @brief 全屏层缩放选框的最小尺寸夹取：允许向外扩，只在本屏范围内收
+     * @param candidate 按抓点与位移算出的选框，全局逻辑坐标
+     * @param limit 冻屏的屏幕范围，全局逻辑坐标
+     * @param grip 拖的是哪条边或哪个角
+     * @return 夹到屏幕内且宽高不小于 8 的选框
+     */
+    [[nodiscard]] QRect clampToMinimumStageSelection(const QRect &candidate, const QRect &limit, const GyanisScribe::Core::SelectionGrip grip)
+    {
+        using GyanisScribe::Core::SelectionGrip;
+        const auto pullsLeft   = grip == SelectionGrip::TopLeft || grip == SelectionGrip::Left || grip == SelectionGrip::BottomLeft;
+        const auto pullsRight  = grip == SelectionGrip::TopRight || grip == SelectionGrip::Right || grip == SelectionGrip::BottomRight;
+        const auto pullsTop    = grip == SelectionGrip::TopLeft || grip == SelectionGrip::Top || grip == SelectionGrip::TopRight;
+        const auto pullsBottom = grip == SelectionGrip::BottomLeft || grip == SelectionGrip::Bottom || grip == SelectionGrip::BottomRight;
+
+        QRect     rect         = candidate.intersected(limit);
+        const int minimumWidth = std::min(GyanisScribe::Gui::kMinimumCropSide, limit.width());
+        if (rect.width() < minimumWidth)
+        {
+            if (pullsLeft)
+            {
+                rect.setLeft(rect.right() - (minimumWidth - 1));
+            } else if (pullsRight)
+            {
+                rect.setRight(rect.left() + (minimumWidth - 1));
+            }
+        }
+        const int minimumHeight = std::min(GyanisScribe::Gui::kMinimumCropSide, limit.height());
+        if (rect.height() < minimumHeight)
+        {
+            if (pullsTop)
+            {
+                rect.setTop(rect.bottom() - (minimumHeight - 1));
+            } else if (pullsBottom)
+            {
+                rect.setBottom(rect.top() + (minimumHeight - 1));
+            }
+        }
+        return rect;
+    }
 } // namespace
 
 namespace GyanisScribe::Gui
@@ -218,9 +259,12 @@ namespace GyanisScribe::Gui
         m_frozenScreenName       = frozen.screenName;
         m_stageSelection         = globalSelection;
         m_stageScreenOrigin      = window() != nullptr ? window()->mapToGlobal(QPoint{0, 0}) : QPoint{};
+        m_stageCanvasOrigin      = globalSelection.topLeft();
         m_panOffset              = {};
         m_stageMovingSelection   = false;
         m_stageMoveMoved         = false;
+        m_stageResizingSelection = false;
+        m_stageResizeGrip        = Core::SelectionGrip::None;
         m_firstFramePainted      = false;
         update();
     }
@@ -234,8 +278,11 @@ namespace GyanisScribe::Gui
         m_frozenScreenName       = {};
         m_stageSelection         = {};
         m_stageScreenOrigin      = {};
+        m_stageCanvasOrigin      = {};
         m_stageMovingSelection   = false;
         m_stageMoveMoved         = false;
+        m_stageResizingSelection = false;
+        m_stageResizeGrip        = Core::SelectionGrip::None;
         m_firstFramePainted      = false;
         update();
     }
@@ -273,12 +320,23 @@ namespace GyanisScribe::Gui
         return {QPoint{x, y}, canvasSize};
     }
 
+    QRect AnnotationView::canvasDisplayRect() const
+    {
+        if (m_frozenStageActive)
+        {
+            // 画布原点单独记：缩放选框时选框在变、画布原点不动，图形才钉在屏幕上
+            return QRect{m_stageCanvasOrigin - m_stageScreenOrigin, m_engine.canvas().logicalSize};
+        }
+        return currentDisplayRect();
+    }
+
     void AnnotationView::paintEvent(QPaintEvent *event)
     {
         m_lastPaintRegion = event->region();
 
-        const auto &canvas = m_engine.canvas();
-        const auto  rect   = currentDisplayRect();
+        const auto &canvas     = m_engine.canvas();
+        const auto  rect       = currentDisplayRect();
+        const auto  canvasRect = canvasDisplayRect();
 
         QPainter painter{this};
         // 画布之外先铺主题窗口色：1:1 摆放下画布往往比视口小，露出的那圈不能是系统白底
@@ -323,9 +381,9 @@ namespace GyanisScribe::Gui
             painter.drawImage(QRectF{rect}, canvas.image, QRectF{{0.0, 0.0}, QSizeF{canvas.image.size()}});
         }
 
-        // 图形画在「显示区 + 逻辑坐标」这一层：工具的坐标记的就是逻辑值，1:1 下不再缩放
+        // 图形画在「画布原点 + 逻辑坐标」这一层：工具的坐标记的就是逻辑值，1:1 下不再缩放
         painter.save();
-        painter.translate(rect.topLeft());
+        painter.translate(canvasRect.topLeft());
         m_engine.paintShapes(painter);
         painter.restore();
 
@@ -336,8 +394,8 @@ namespace GyanisScribe::Gui
         if (const auto frame = m_engine.selectionFrame(); frame)
         {
             // 单条选中：画跟着图形一起转的定向框，四角连成多边形
-            const auto toWidget = [&rect, &canvas](const QPointF &canvasPoint)
-            { return QPointF{toWidgetPoint(QPoint{qRound(canvasPoint.x()), qRound(canvasPoint.y())}, rect, canvas.logicalSize)}; };
+            const auto toWidget = [&canvasRect, &canvas](const QPointF &canvasPoint)
+            { return QPointF{toWidgetPoint(QPoint{qRound(canvasPoint.x()), qRound(canvasPoint.y())}, canvasRect, canvas.logicalSize)}; };
 
             QPolygonF outline;
             for (const int node: {0, 2, 4, 6})
@@ -371,8 +429,8 @@ namespace GyanisScribe::Gui
             outline.setCapStyle(Qt::FlatCap);
             painter.setPen(outline);
             painter.setBrush(Qt::NoBrush);
-            const auto topLeft     = toWidgetPoint(bounds->topLeft(), rect, canvas.logicalSize);
-            const auto bottomRight = toWidgetPoint(bounds->bottomRight(), rect, canvas.logicalSize);
+            const auto topLeft     = toWidgetPoint(bounds->topLeft(), canvasRect, canvas.logicalSize);
+            const auto bottomRight = toWidgetPoint(bounds->bottomRight(), canvasRect, canvas.logicalSize);
             painter.drawRect(QRect{topLeft, bottomRight}.adjusted(0, 0, 1, 1));
         }
 
@@ -429,7 +487,7 @@ namespace GyanisScribe::Gui
 
         // 选择档下四角与四边中点摆出本地裁剪抓点：沿画布边界摆，只在光标靠近边界时显形；
         // 拖动期间改摆到窗口边缘（也就是新画布边界），让用户看得到正在确定的框
-        if (m_engine.activeTool() != Core::ToolKind::Select)
+        if (!m_frozenStageActive && m_engine.activeTool() != Core::ToolKind::Select)
         {
             return;
         }
@@ -471,7 +529,7 @@ namespace GyanisScribe::Gui
         bool visible = false;
         // 指针没进过视图就不判：开窗时视图会在载入与改尺寸里各算一次，
         // 那时记下的位置只是默认值，按它判会把抓点亮在第一帧上
-        if (m_pointerInside && m_engine.activeTool() == Core::ToolKind::Select && canvasFullyVisible())
+        if (m_pointerInside && (m_frozenStageActive || m_engine.activeTool() == Core::ToolKind::Select) && canvasFullyVisible())
         {
             const auto grip = Core::gripAt(currentDisplayRect(), m_mousePointWidget, Core::kSelectionGripTolerance);
             visible         = grip != Core::SelectionGrip::None && grip != Core::SelectionGrip::Inside;
@@ -591,9 +649,39 @@ namespace GyanisScribe::Gui
         }
 
         // 尺寸不变，只换底图：标注坐标不动、撤销历史保留，屏上位置仍按选框原点铺
-        m_panOffset = {};
+        m_panOffset         = {};
+        m_stageCanvasOrigin = m_stageSelection.topLeft();
         m_engine.refreshCanvas(*cropped);
         emit selectionCommitted(m_stageSelection);
+    }
+
+    void AnnotationView::commitStageSelectionResize()
+    {
+        const QRect startSelection = m_stageResizeStartSelection;
+        const QRect newSelection   = m_stageSelection;
+        // 新画布在旧画布里的局部矩形：左脚在起始选框，尺寸取新选框
+        const QRect localRect{newSelection.topLeft() - startSelection.topLeft(), newSelection.size()};
+
+        Base::CapturedImage frozen;
+        frozen.image            = m_frozenImage;
+        frozen.logicalSize      = m_frozenLogicalSize;
+        frozen.devicePixelRatio = m_frozenDevicePixelRatio;
+        frozen.screenName       = m_frozenScreenName;
+        frozen.logicalRegion    = QRect{QPoint{0, 0}, m_frozenLogicalSize};
+
+        const QRect localSelection = newSelection.translated(-m_stageScreenOrigin);
+        auto        cropped        = Core::cropToLogicalRect(frozen, localSelection);
+        if (!cropped)
+        {
+            Base::Logger::warning(std::format("缩放选框后裁不出新画布：{}", cropped.error().message));
+            return;
+        }
+
+        m_panOffset = {};
+        // 新画布原点相对旧画布挪了多少，图形坐标就反向挪多少：屏幕位置不变，撤销按现有语义清空
+        m_engine.recropCanvas(*cropped, -localRect.topLeft());
+        m_stageCanvasOrigin = newSelection.topLeft();
+        emit selectionCommitted(newSelection);
     }
 
     void AnnotationView::requestPanOffset(const QPoint &offset)
@@ -906,8 +994,8 @@ namespace GyanisScribe::Gui
         }
 
         // 命中图形之后才轮到画布边界：贴着画布边缘的图形仍可先选中。
-        // 只有画布整块看得见时才给抓点；长图与超屏只平移，不裁剪。
-        if (m_engine.activeTool() == Core::ToolKind::Select && canvasFullyVisible() && window() != nullptr)
+        // 只有画布整块看得见时才给抓点；长图与超屏只平移，不裁剪。全屏层的边框走下一条仲裁路。
+        if (!m_frozenStageActive && m_engine.activeTool() == Core::ToolKind::Select && canvasFullyVisible() && window() != nullptr)
         {
             const auto grip = Core::gripAt(currentDisplayRect(), event->pos(), Core::kSelectionGripTolerance);
             if (grip != Core::SelectionGrip::None && grip != Core::SelectionGrip::Inside)
@@ -926,22 +1014,42 @@ namespace GyanisScribe::Gui
             }
         }
 
-        // 全屏层选择档：框内按下开始滑选框，框外按下只清图形选中——
-        // 这两种都不许退到搬窗口那条路，静止层的窗口一步不挪
-        if (m_frozenStageActive && m_engine.activeTool() == Core::ToolKind::Select)
+        // 全屏层输入仲裁：图形手柄与图形命中之后是选框边框（任意工具），再是框内，最后压暗区吞掉
+        if (m_frozenStageActive)
         {
-            m_engine.clearSelection();
-            m_mousePointWidget = event->pos();
-            if (currentDisplayRect().contains(event->pos()))
+            const auto grip = Core::gripAt(currentDisplayRect(), event->pos(), Core::kSelectionGripTolerance);
+            if (grip != Core::SelectionGrip::None && grip != Core::SelectionGrip::Inside)
             {
-                m_stageMovingSelection    = true;
-                m_stageMoveMoved          = false;
-                m_stageMoveStartGlobal    = event->globalPosition().toPoint();
-                m_stageMoveStartSelection = m_stageSelection;
-                setCursor(Qt::ClosedHandCursor);
+                m_engine.clearSelection();
+                m_stageResizingSelection    = true;
+                m_stageResizeGrip           = grip;
+                m_stageResizeStartGlobal    = event->globalPosition().toPoint();
+                m_stageResizeStartSelection = m_stageSelection;
+                setCursor(Core::cursorForGrip(grip));
+                event->accept();
+                return;
             }
-            event->accept();
-            return;
+            if (grip == Core::SelectionGrip::Inside)
+            {
+                if (m_engine.activeTool() == Core::ToolKind::Select)
+                {
+                    m_engine.clearSelection();
+                    m_mousePointWidget        = event->pos();
+                    m_stageMovingSelection    = true;
+                    m_stageMoveMoved          = false;
+                    m_stageMoveStartGlobal    = event->globalPosition().toPoint();
+                    m_stageMoveStartSelection = m_stageSelection;
+                    setCursor(Qt::ClosedHandCursor);
+                    event->accept();
+                    return;
+                }
+                // 绘图工具在框内：落到下面的通用起笔路，不是裁剪也不是搬窗
+            } else
+            {
+                // 压暗区：不落笔、不挪选框、不搬窗口
+                event->accept();
+                return;
+            }
         }
 
         // 点空白：先清掉选中再起笔——选框不该留着指向「刚才那条」
@@ -1009,6 +1117,28 @@ namespace GyanisScribe::Gui
         const auto rect  = currentDisplayRect();
         const auto point = toCanvasPoint(event->pos(), rect, m_engine.canvas().logicalSize);
 
+        if (m_stageResizingSelection)
+        {
+            const auto  global = event->globalPosition().toPoint();
+            const auto  delta  = global - m_stageResizeStartGlobal;
+            const QRect bounds{m_stageScreenOrigin, m_frozenLogicalSize};
+            auto        moved = Core::dragRegionByGrip(m_stageResizeStartSelection, m_stageResizeGrip, delta, bounds);
+            moved             = clampToMinimumStageSelection(moved, bounds, m_stageResizeGrip);
+            if (moved != m_stageSelection)
+            {
+                // 缩放期间画布原点不动：新露出来的那块先压暗，图形钉在屏幕原处
+                const auto oldRect = currentDisplayRect();
+                m_stageSelection   = moved;
+                const auto newRect = currentDisplayRect();
+                QRegion    dirty{oldRect};
+                dirty += QRegion{newRect};
+                update(dirty);
+                emit stageSelectionMoved(moved);
+            }
+            event->accept();
+            return;
+        }
+
         if (m_stageMovingSelection)
         {
             const auto global = event->globalPosition().toPoint();
@@ -1031,9 +1161,10 @@ namespace GyanisScribe::Gui
             moved.moveTop(std::clamp(moved.top(), bounds.top(), std::max(bounds.top(), maxTop)));
             if (moved != m_stageSelection)
             {
-                const auto oldRect = currentDisplayRect();
-                m_stageSelection   = moved;
-                const auto newRect = currentDisplayRect();
+                const auto oldRect  = currentDisplayRect();
+                m_stageSelection    = moved;
+                m_stageCanvasOrigin = moved.topLeft();
+                const auto newRect  = currentDisplayRect();
                 QRegion    dirty{oldRect};
                 dirty += QRegion{newRect};
                 update(dirty);
@@ -1074,7 +1205,21 @@ namespace GyanisScribe::Gui
             return;
         }
 
-        if (m_engine.activeTool() == Core::ToolKind::Select)
+        if (m_frozenStageActive)
+        {
+            // 全屏层：边框抓点任意工具都认；框内选择档给移动光标，绘图工具给十字，压暗区回到箭头
+            const auto grip = Core::gripAt(rect, event->pos(), Core::kSelectionGripTolerance);
+            if (grip != Core::SelectionGrip::None && grip != Core::SelectionGrip::Inside)
+            {
+                setCursor(Core::cursorForGrip(grip));
+            } else if (m_engine.activeTool() == Core::ToolKind::Select)
+            {
+                setCursor(grip == Core::SelectionGrip::Inside ? Qt::SizeAllCursor : Qt::ArrowCursor);
+            } else
+            {
+                setCursor(grip == Core::SelectionGrip::Inside ? Qt::CrossCursor : Qt::ArrowCursor);
+            }
+        } else if (m_engine.activeTool() == Core::ToolKind::Select)
         {
             // 画布整块看得见时边界上给抓点；长图溢出时左拖是平移，光标提示成抓手
             setCursor(canvasFullyVisible() ? Core::cursorForGrip(Core::gripAt(rect, event->pos(), Core::kSelectionGripTolerance)) : Qt::OpenHandCursor);
@@ -1139,6 +1284,16 @@ namespace GyanisScribe::Gui
             // 与松手同一条收口：按当前矩形提交，失败时内部退回原几何
             commitLocalCrop();
         }
+        if (m_stageResizingSelection)
+        {
+            // 失活时收不到抬起：缩放按当前落点提交，别把标志留给下一轮
+            m_stageResizingSelection = false;
+            setCursor(Qt::ArrowCursor);
+            if (m_stageSelection != m_stageResizeStartSelection)
+            {
+                commitStageSelectionResize();
+            }
+        }
         if (m_stageMovingSelection)
         {
             // 失活时收不到抬起：滑到一半的选框按当前落点提交，别把标志留给下一轮
@@ -1164,6 +1319,21 @@ namespace GyanisScribe::Gui
             return;
         }
 
+        if (m_stageResizingSelection)
+        {
+            m_stageResizingSelection = false;
+            setCursor(Qt::ArrowCursor);
+            if (m_stageSelection != m_stageResizeStartSelection)
+            {
+                commitStageSelectionResize();
+            } else
+            {
+                update(currentDisplayRect());
+            }
+            event->accept();
+            return;
+        }
+
         if (m_stageMovingSelection)
         {
             m_stageMovingSelection = false;
@@ -1174,7 +1344,7 @@ namespace GyanisScribe::Gui
                 commitStageSelectionMove();
             } else
             {
-                update();
+                update(currentDisplayRect());
             }
             event->accept();
             return;
@@ -1468,7 +1638,7 @@ namespace GyanisScribe::Gui
 
     QPointF AnnotationView::rotateHandlePointWidget(const std::array<QPointF, 8> &frame) const
     {
-        const auto rect     = currentDisplayRect();
+        const auto rect     = canvasDisplayRect();
         const auto toWidget = [this, &rect](const QPointF &canvasPoint)
         { return QPointF{toWidgetPoint(QPoint{qRound(canvasPoint.x()), qRound(canvasPoint.y())}, rect, m_engine.canvas().logicalSize)}; };
 
@@ -1500,7 +1670,7 @@ namespace GyanisScribe::Gui
             return Core::SelectionHandle::None;
         }
 
-        const auto            rect         = currentDisplayRect();
+        const auto            rect         = canvasDisplayRect();
         Core::SelectionHandle best         = Core::SelectionHandle::None;
         qreal                 bestDistance = kHandleHitRadiusWidget;
 
