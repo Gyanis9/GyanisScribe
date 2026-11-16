@@ -287,6 +287,20 @@ namespace GyanisScribe::Gui
         update();
     }
 
+    void AnnotationView::refreshFrozenScreen(const Base::FrozenScreen &frozen)
+    {
+        if (!m_frozenStageActive)
+        {
+            return;
+        }
+        m_frozenImage            = frozen.image;
+        m_frozenLogicalSize      = frozen.logicalSize;
+        m_frozenDevicePixelRatio = frozen.devicePixelRatio;
+        m_frozenScreenName       = frozen.screenName;
+        // 选框与画布原点都不动：刷新只换屏幕上的背景，编辑现场原样留着
+        update();
+    }
+
     bool AnnotationView::frozenStageActiveForTesting() const noexcept
     {
         return m_frozenStageActive;

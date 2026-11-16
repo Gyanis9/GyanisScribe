@@ -732,6 +732,11 @@ namespace GyanisScribe::App
         // 来源仍停在开轮时那一份：F5 只换底图，不重取应用与捕获时刻
         m_lastCapture = *frame;
         m_annotationWindow->refreshCapture(*frame);
+        // 全屏层再换整屏冻屏：之后滑选框/缩放取的是刷新后的背景，不是开窗时那一张
+        if (m_annotationWindow->isFullScreenStage() && frame->frozenScreen)
+        {
+            m_annotationWindow->refreshFrozenScreen(*frame->frozenScreen);
+        }
     }
 
     void CaptureCoordinator::onCanvasCropped(const QRect &localCanvasRect)

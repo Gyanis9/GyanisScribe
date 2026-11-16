@@ -184,6 +184,19 @@ namespace GyanisScribe::Gui
         /**
          * @brief 这一轮是不是全屏静止选框层
          * @return 带整屏冻帧的截图（交互框选、整屏、最近区域）为真
+         */
+        [[nodiscard]] bool isFullScreenStage() const noexcept;
+
+        /**
+         * @brief 换上重新抓到的整屏冻屏
+         * @param frozen 新冻屏，应与本轮是同一块屏
+         * @details 只在全屏层里生效；选框、画布与标注都不动
+         */
+        void refreshFrozenScreen(const Base::FrozenScreen &frozen);
+
+        /**
+         * @brief 这一轮是不是全屏静止选框层
+         * @return 带整屏冻帧的截图（交互框选、整屏、最近区域）为真
          * @details 全屏层里窗口铺满捕获屏、选框是屏上一块区域；长图、空白画布与窗口截图仍走小窗
          */
         [[nodiscard]] bool fullScreenStageForTesting() const noexcept;

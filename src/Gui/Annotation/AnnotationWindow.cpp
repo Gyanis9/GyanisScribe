@@ -644,6 +644,20 @@ namespace GyanisScribe::Gui
         return m_roundActive;
     }
 
+    bool AnnotationWindow::isFullScreenStage() const noexcept
+    {
+        return m_fullScreenStage;
+    }
+
+    void AnnotationWindow::refreshFrozenScreen(const Base::FrozenScreen &frozen)
+    {
+        if (!m_fullScreenStage)
+        {
+            return;
+        }
+        m_view->refreshFrozenScreen(frozen);
+    }
+
     bool AnnotationWindow::fullScreenStageForTesting() const noexcept
     {
         return m_fullScreenStage;

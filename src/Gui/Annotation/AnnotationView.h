@@ -270,6 +270,13 @@ namespace GyanisScribe::Gui
         /// 退出全屏选框层，回到小窗模型
         void clearFrozenStage();
 
+        /**
+         * @brief 换上重新抓到的整屏冻屏
+         * @param frozen 新冻屏：逻辑尺寸、倍比与屏名要与本轮一致
+         * @details 只换背景这一份，选框、画布原点与图形都不动；首帧交接已经完成，不重报。
+         */
+        void refreshFrozenScreen(const Base::FrozenScreen &frozen);
+
         /// 当前是否在全屏静止选框层
         [[nodiscard]] bool frozenStageActiveForTesting() const noexcept;
 
