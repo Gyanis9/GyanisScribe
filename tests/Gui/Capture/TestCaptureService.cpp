@@ -14,6 +14,7 @@
 #include <QImage>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QScreen>
 #include <QString>
 #include <QThread>
 #include <QVariant>
@@ -2089,4 +2090,47 @@ TEST_F(CaptureServiceFixture, ReportsTheCostOfOneWholeInteractiveCapture)
     std::ranges::sort(milliseconds);
     std::printf("[读数] 一次框选全链（铺遮罩→拖框→交付成品）中位 %.1fms（%d 轮，min %.1f / max %.1f）\n", milliseconds[static_cast<std::size_t>(kRounds) / 2U], kRounds,
                 milliseconds.front(), milliseconds.back());
+}
+
+/**
+ * @brief 报一次实时取景 tick 的代价（应用新帧 + 整窗重绘），不给通过线
+ * @details 与既有的 DXGI 抓帧读数合看：Debug 档只用于定位回归，Release 读数才代表用户机器。
+ */
+TEST_F(CaptureServiceFixture, ReportsTheCostOfOneLivePreviewTick)
+{
+    if (QGuiApplication::screens().isEmpty())
+    {
+        GTEST_SKIP() << "这个环境没有屏幕可枚举，铺不出遮罩";
+    }
+    SettingsStore           settings(m_iniFile);
+    FakeCaptureSource       source;
+    FakePlatformIntegration fake;
+    source.supportsNonBlocking              = true;
+    fake.capabilitiesValue.captureExclusion = true;
+    CaptureService service(source, settings, fake);
+    service.startInteractive();
+    auto *overlay = findOverlay();
+    ASSERT_NE(overlay, nullptr);
+
+    const auto screen = QGuiApplication::primaryScreen();
+    ASSERT_NE(screen, nullptr);
+    QImage frame{screen->geometry().size(), QImage::Format_ARGB32_Premultiplied};
+    frame.fill(QColor(30, 30, 30));
+    QElapsedTimer clock;
+    std::vector<qint64> samples;
+    for (int index = 0; index < 10; ++index)
+    {
+        frame.setPixelColor(index, 0, QColor(index * 20, 0, 0));
+        source.tryGrabResult = makeFrame();
+        source.tryGrabResult->image = frame;
+        source.tryGrabResult->logicalSize = screen->geometry().size();
+        source.tryGrabResult->devicePixelRatio = 1.0;
+        clock.start();
+        service.refreshLiveFrames();
+        QApplication::processEvents();
+        samples.push_back(clock.nsecsElapsed() / 1000);
+    }
+    std::ranges::sort(samples);
+    std::fprintf(stderr, "[读数] 一次实时取景 tick（换底图 + 整窗重绘）中位 %lldµs（%zu 轮）\n", static_cast<long long>(samples[samples.size() / 2]), samples.size());
+    service.cancelInteractive();
 }
