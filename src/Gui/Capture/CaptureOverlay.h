@@ -98,6 +98,21 @@ namespace GyanisScribe::Gui
         void confirmSelection();
 
         /**
+         * @brief 换一张实时帧当底图
+         * @param frame 该屏的实时帧，按契约是 DPR 1.0 的物理像素图；空帧原样丢掉
+         * @details 只替换底图本身，不给整帧设 devicePixelRatio：那是按对象存的标记，逐帧设一次会深拷贝整帧。
+         *          新帧必须整窗重绘一次——只刷局部会把新旧两帧拼在同一张画面上。
+         */
+        void setLiveBackground(const QImage &frame);
+
+        /**
+         * @brief 此刻当底图的那一帧（只给用例读）
+         * @return 冻帧或最近一次换上的实时帧；还没有底图时为空图
+         * @details 交给判据读的就是绘制与取色共用的那一份：另存一份比对，比出的是拷贝对不对。
+         */
+        [[nodiscard]] const QImage &backgroundImage() const noexcept;
+
+        /**
          * @brief 交给遮罩的窗口候选
          * @param globalRects 全局逻辑矩形，按压盖顺序从最上面排到最下面
          * @details 空一份就是不启用「光标压在哪个窗口上」：平台给不出候选时遮罩照旧只做框选。
@@ -401,8 +416,8 @@ namespace GyanisScribe::Gui
         /**
          * @brief 按当前点重算「光标压在哪个候选上」
          * @details 只在还没有选区时算：用户已经框出一块之后再亮一个别的矩形，会把「这就是要截的那块」
-         *          这句已经确定的话改成疑问句。有元素链时优先在链里选（按层数从最深往上），
-         *          链取完或没有链时退回窗口候选。
+         *          这句已经确定的话改成疑问句。有元素链时从当前位次往上找第一个含住光标的矩形；
+         *          链上都不含或没有链时退回窗口候选。
          */
         void refreshHoveredRegion();
 

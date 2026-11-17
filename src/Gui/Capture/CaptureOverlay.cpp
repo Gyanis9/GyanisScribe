@@ -96,9 +96,7 @@ namespace GyanisScribe::Gui
     CaptureOverlay::CaptureOverlay(const QImage &background, const QRect &screenGeometry, qreal devicePixelRatio, Core::ISettingsStore &settings, QWidget *parent) :
         QWidget(parent), m_settings(settings), m_screenGeometry(screenGeometry), m_devicePixelRatio(devicePixelRatio)
     {
-        // 物理像素图按该屏缩放因子标记一次，之后的绘制一律用逻辑坐标，读数与选区才对得上同一个点
         m_background = background;
-        m_background.setDevicePixelRatio(devicePixelRatio);
 
         // 视野档在这一轮开始时读一次：读坏了只记一条日志，而不是每帧绘制都刷一句同样的话
         std::string complaint;
@@ -152,6 +150,22 @@ namespace GyanisScribe::Gui
             return;
         }
         emit regionSelected(region);
+    }
+
+    void CaptureOverlay::setLiveBackground(const QImage &frame)
+    {
+        if (frame.isNull())
+        {
+            return;
+        }
+        m_background = frame;
+        // 新帧必须整窗重绘一次：只刷局部会把新旧两帧拼在同一张画面上
+        update();
+    }
+
+    const QImage &CaptureOverlay::backgroundImage() const noexcept
+    {
+        return m_background;
     }
 
     void CaptureOverlay::setWindowCandidates(const std::vector<QRect> &globalRects)
@@ -538,14 +552,19 @@ namespace GyanisScribe::Gui
 
         if (!m_elementChain.empty())
         {
-            // 链按「最深在前」存，位次就是下标：链换了长度也还指得着同一档，用户按到哪一档就一直停在那一档
+            // 链按「最深在前」存，位次就是下标：链换了长度也还指得着同一档，用户按到哪一档就一直停在那一档。
+            // 位次上那一档不含光标（按了 `,` 或光标挪走了）就继续往上找：非空的悬停框必须含住当前光标，
+            // 否则亮出来的是用户已经离开的那块地方
             const auto count = m_elementChain.size();
-            if (m_elementAscent < count)
+            for (auto rung = m_elementAscent; rung < count; ++rung)
             {
-                m_hoveredRegion = m_elementChain[m_elementAscent];
-                return;
+                if (m_elementChain[rung].contains(m_cursorPoint))
+                {
+                    m_hoveredRegion = m_elementChain[rung];
+                    return;
+                }
             }
-            // 升到最深一级元素还往外一层：把整扇窗口当成链的更外一层，正好接上窗口候选
+            // 链上没有任何一层含住光标：退回窗口候选，绝不把旧元素留在原地
         }
         m_hoveredRegion = Core::regionAtPoint(m_cursorPoint, m_windowCandidates);
     }
@@ -712,7 +731,7 @@ namespace GyanisScribe::Gui
         // 还没框的时候把悬停认出的那一块当预览画出来：不亮这块，用户就只能靠猜知道点一下会不会中
         const auto shown = region.isNull() ? m_hoveredRegion.value_or(QRect{}) : region;
 
-        painter.drawImage(0, 0, m_background);
+        painter.drawImage(QRect{QPoint{0, 0}, size()}, m_background);
 
         // 压暗层用四块矩形围出选区，而不是建偶奇路径：四块矩形是这里最省事也最不容易画错形状的做法
         painter.setPen(Qt::NoPen);

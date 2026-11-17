@@ -1602,3 +1602,40 @@ TEST_F(CaptureOverlayFixture, ReleasingAGripAdjustmentDoesNotConfirm)
 
     EXPECT_EQ(emitted, 0) << "拖抓点松手被当成了确认";
 }
+
+TEST_F(CaptureOverlayFixture, LiveBackgroundSwapsPixelsAndRepaintsTheWholeOverlay)
+{
+    auto overlay = makeOverlay();
+    overlay->show();
+    QApplication::processEvents();
+
+    QImage next(kScreenGeometry.size(), QImage::Format_ARGB32_Premultiplied);
+    next.fill(QColor(0, 0, 255));
+    overlay->setLiveBackground(next);
+    QApplication::processEvents();
+
+    ASSERT_FALSE(overlay->backgroundImage().isNull());
+    EXPECT_EQ(overlay->backgroundImage().pixelColor(0, 0), QColor(0, 0, 255)) << "底图没换成新帧";
+    EXPECT_EQ(overlay->lastPaintRegionForTesting().boundingRect(), overlay->rect()) << "新帧没有整窗重绘，局部刷新会留下新旧混合";
+
+    moveOver(*overlay, QPoint{200, 160});
+    EXPECT_EQ(overlay->colorUnderCursor(), QColor(0, 0, 255)) << "放大镜读数还取着旧帧的颜色";
+}
+
+TEST_F(CaptureOverlayFixture, HoverFallsBackToTheContainingAncestorWhenTheCursorLeavesThePinnedElement)
+{
+    auto overlay = makeOverlay();
+    overlay->setWindowCandidates(kCandidates);
+    overlay->setElementChain(kElementChainGlobal);
+
+    // (135,145) 在中间层 (130,140,100,60)，但不在最深一级 (140,150,80,40)
+    moveOver(*overlay, QPoint{135, 145});
+    ASSERT_TRUE(overlay->hoveredRegion().has_value());
+    EXPECT_EQ(*overlay->hoveredRegion(), QRect(130, 140, 100, 60)) << "光标已经离开最深元素，高亮还停在旧元素上";
+
+    // (390,250) 只在窗口候选 (100,100,300,200) 里，不在元素链任何一层里
+    moveOver(*overlay, QPoint{390, 250});
+    ASSERT_TRUE(overlay->hoveredRegion().has_value());
+    EXPECT_EQ(*overlay->hoveredRegion(), QRect(100, 100, 300, 200)) << "没有元素包含光标时没有退回整窗";
+    EXPECT_TRUE(overlay->hoveredRegion()->contains(QPoint{390, 250})) << "悬停矩形没包含当前光标";
+}
