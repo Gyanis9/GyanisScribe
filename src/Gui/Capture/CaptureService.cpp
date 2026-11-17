@@ -240,6 +240,10 @@ namespace GyanisScribe::Gui
                              if (!m_holdOverlaysAfterDelivery)
                              {
                                  closeOverlays();
+                             } else
+                             {
+                                 // 回溯帧本来就不开实时取景；这里只保持两个暂留分支同形，防止以后接上流式来源时漏停
+                                 m_liveTimer.stop();
                              }
                              // 从回溯帧裁：再抓一次屏就把「现在」交出去了，与用户选中的那一帧不是同一张
                              auto cropped = Core::cropToLogicalRect(frame, region);
@@ -367,6 +371,11 @@ namespace GyanisScribe::Gui
                                  {
                                      // 标注层要拿同一张冻帧：暂留期间停掉实时取景，遮罩画面不再变
                                      m_liveTimer.stop();
+                                     // 已经排队的 timeout 仍会来：槽位不标停，暂留的遮罩就会被再刷一帧
+                                     for (auto &state: m_overlays)
+                                     {
+                                         state.live = false;
+                                     }
                                  } else
                                  {
                                      closeOverlays();

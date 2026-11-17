@@ -2207,6 +2207,52 @@ TEST_F(CaptureServiceFixture, HeldOverlayStaysUpUntilReleased)
 }
 
 /**
+ * @brief 钉住「实时取景 + 标注暂留」的交接：确认时停掉实时取景，交付最后一帧实时帧与整屏冻屏
+ */
+TEST_F(CaptureServiceFixture, HeldLiveOverlayStopsRefreshingAndDeliversTheLastLiveFrame)
+{
+    if (QGuiApplication::screens().isEmpty())
+    {
+        GTEST_SKIP() << "这个环境没有屏幕可枚举，铺不出遮罩";
+    }
+
+    SettingsStore           settings(m_iniFile);
+    FakeCaptureSource       source;
+    FakePlatformIntegration fake;
+    source.supportsNonBlocking              = true;
+    fake.capabilitiesValue.captureExclusion = true;
+    CaptureService service(source, settings, fake);
+    Outcome        outcome;
+    wire(service, outcome);
+
+    service.holdOverlaysAfterDelivery();
+    service.startInteractive();
+    auto *overlay = findOverlay();
+    ASSERT_NE(overlay, nullptr) << "开始框选之后没铺出遮罩";
+    ASSERT_TRUE(service.livePreviewActiveForTesting()) << "前置：实时取景没启动";
+
+    source.tryGrabResult = makeFrameWith(QColor(0, 0, 255));
+    service.refreshLiveFrames();
+    ASSERT_EQ(overlay->backgroundImage().pixelColor(0, 0), QColor(0, 0, 255)) << "前置：实时帧没换到遮罩上";
+
+    dragAndConfirm(*overlay, QPoint{10, 10}, QPoint{30, 20});
+
+    ASSERT_TRUE(outcome.image.has_value()) << "确认后没有交付成品";
+    EXPECT_EQ(outcome.image->image.pixelColor(0, 0), QColor(0, 0, 255)) << "成品不是最后一帧实时帧";
+    ASSERT_TRUE(outcome.image->frozenScreen.has_value()) << "没有把整屏冻屏交给标注层";
+    EXPECT_EQ(outcome.image->frozenScreen->image.pixelColor(0, 0), QColor(0, 0, 255)) << "冻屏不是最后一帧实时帧";
+    EXPECT_FALSE(service.livePreviewActiveForTesting()) << "确认后实时取景还在跑，暂留的遮罩会继续变";
+    EXPECT_TRUE(service.overlayVisibleForTesting()) << "标注首帧之前遮罩被提前收了";
+
+    const auto grabsBefore = source.tryGrabScreens.size();
+    service.refreshLiveFrames();
+    EXPECT_EQ(source.tryGrabScreens.size(), grabsBefore) << "暂留期间还能抓到实时帧";
+
+    service.releaseOverlays();
+    EXPECT_FALSE(service.overlayVisibleForTesting()) << "释放后遮罩还压着屏幕";
+}
+
+/**
  * @brief 不 hold 的普通交付仍要立刻收遮罩
  */
 TEST_F(CaptureServiceFixture, DirectDeliveryStillClosesTheOverlayWithoutHold)
