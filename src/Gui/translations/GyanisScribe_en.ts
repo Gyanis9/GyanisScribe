@@ -5788,6 +5788,10 @@
             <translation>DXGI capture: the read came back as an empty image. Try again</translation>
         </message>
         <message>
+            <source>实时取景这一帧拿不到 DXGI 画面（受保护内容或远程会话），不回落 Qt 以免阻塞界面</source>
+            <translation>Live preview could not get a DXGI frame (protected content or remote session); not falling back to Qt to avoid blocking the interface.</translation>
+        </message>
+        <message>
             <source>抓「{}」这块屏拿到了空图：本平台可能不允许直接抓取屏幕。请检查会话类型（远程会话、Wayland 沙箱）后重试</source>
             <translation>Capturing screen "{}" returned an empty image: this platform may not allow grabbing the screen directly. Check the session type (remote session, Wayland sandbox) and retry.</translation>
         </message>
