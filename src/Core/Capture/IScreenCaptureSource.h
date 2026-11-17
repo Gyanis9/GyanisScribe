@@ -57,6 +57,16 @@ namespace GyanisScribe::Core
         }
 
         /**
+         * @brief 这份来源的 tryGrabScreen() 会不会阻塞
+         * @return true 表示 0 超时抓帧不会卡住调用线程；默认假
+         * @details 实时取景只在真时启用：Qt 的 GDI 回落一次要几十毫秒，按 30fps 排会把界面拖住。
+         */
+        [[nodiscard]] virtual bool supportsNonBlockingGrab() const noexcept
+        {
+            return false;
+        }
+
+        /**
          * @brief 抓一个窗口
          * @param windowHandle 平台窗口句柄（Qt 的 WId）
          * @return 成功返回该窗口的帧，逻辑尺寸按所在屏的缩放因子算

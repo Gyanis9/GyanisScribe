@@ -87,6 +87,29 @@ namespace
             return cursorSprite;
         }
 
+        /// 默认说「不保证不阻塞」：既有用例因此一律走冻帧那条路，行为一个字都不变
+        [[nodiscard]] bool supportsNonBlockingGrab() const noexcept override
+        {
+            return supportsNonBlocking;
+        }
+
+        [[nodiscard]] Expected<CapturedImage> tryGrabScreen(const QString &screenName) const override
+        {
+            tryGrabScreens.push_back(screenName);
+            if (!tryQueue.empty())
+            {
+                auto next = tryQueue.front();
+                tryQueue.erase(tryQueue.begin());
+                return next;
+            }
+            return tryGrabResult;
+        }
+
+        bool                               supportsNonBlocking = false;
+        mutable std::vector<QString>       tryGrabScreens;
+        mutable std::vector<CapturedImage> tryQueue;
+        Expected<CapturedImage>            tryGrabResult{makeFrame()};
+
         mutable std::vector<CapturedImage>              screenQueue;
         mutable std::vector<QString>                    requestedScreens;
         mutable std::vector<QString>                    requestedCursorScreens;
@@ -867,6 +890,17 @@ namespace
             return elementInfoChain;
         }
 
+        [[nodiscard]] Expected<void> excludeWindowFromCapture(quintptr windowHandle) const override
+        {
+            ++excludeCalls;
+            lastExcludedWindow = windowHandle;
+            if (excludeResult)
+            {
+                return std::unexpected(*excludeResult);
+            }
+            return {};
+        }
+
         GyanisScribe::Platform::PlatformCapabilities       capabilitiesValue;
         std::vector<GyanisScribe::Platform::ScreenWindow>  windows; ///< 这一轮让平台「列」出来的窗口，默认空
         Expected<std::vector<QRect>>                       elementChain{std::vector<QRect>{}};
@@ -876,6 +910,9 @@ namespace
         mutable std::vector<quintptr>                      excludedHandles;
         mutable std::vector<QPoint>                        elementInfoQueriedPoints;
         mutable std::vector<quintptr>                      elementInfoExcludedHandles;
+        mutable int                                        excludeCalls       = 0;
+        mutable quintptr                                   lastExcludedWindow = 0;
+        std::optional<Error>                               excludeResult;
     };
 
     /// 找这一轮铺出来的遮罩：它是一张顶层控件，按类型认出来
@@ -950,6 +987,26 @@ namespace
         QMouseEvent move{QEvent::MouseMove, QPointF{to}, QPointF{global + to}, Qt::NoButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
         QApplication::sendEvent(&overlay, &move);
     }
+
+    /// 造一帧与 makeFrame() 同形状的图，只把颜色换掉：实时帧换没换底图从像素颜色上直接看得出来
+    CapturedImage makeFrameWith(const QColor &color)
+    {
+        auto frame = makeFrame();
+        frame.image.fill(color);
+        return frame;
+    }
+
+    /// 在遮罩上拖一块并松手确认：走 regionSelected 那条真实交付链
+    void dragAndConfirm(CaptureOverlay &overlay, const QPoint &from, const QPoint &to)
+    {
+        const auto  global = overlay.geometry().topLeft();
+        QMouseEvent press{QEvent::MouseButtonPress, QPointF{from}, QPointF{global + from}, Qt::LeftButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(&overlay, &press);
+        QMouseEvent move{QEvent::MouseMove, QPointF{to}, QPointF{global + to}, Qt::NoButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(&overlay, &move);
+        QMouseEvent release{QEvent::MouseButtonRelease, QPointF{to}, QPointF{global + to}, Qt::LeftButton, Qt::NoButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(&overlay, &release);
+    }
 } // namespace
 
 /**
@@ -997,6 +1054,180 @@ TEST_F(CaptureServiceFixture, HoverAsksThePlatformAndFeedsTheChainBackToTheOverl
     QApplication::sendEvent(overlay, &move);
     pumpEventsFor(120);
     EXPECT_EQ(fake.queriedPoints.size(), 1U) << "同一个点被问了两次，每次都是一串跨进程调用";
+}
+
+/**
+ * @brief 钉住实时取景：三种条件都满足时按屏名抓一帧，真的换到遮罩上
+ * @details 定时器与用例共用 refreshLiveFrames：判据不必等 33ms 的节拍。抓帧要带屏名——
+ *          空串等于「光标所在那块」，多显示器下会把邻屏的画面换到这块遮罩上。
+ */
+TEST_F(CaptureServiceFixture, LivePreviewRefreshesTheOverlayOnDemand)
+{
+    if (QGuiApplication::screens().isEmpty())
+    {
+        GTEST_SKIP() << "这个环境没有屏幕可枚举，铺不出遮罩";
+    }
+    SettingsStore           settings(m_iniFile);
+    FakeCaptureSource       source;
+    FakePlatformIntegration fake;
+    source.supportsNonBlocking              = true;
+    fake.capabilitiesValue.captureExclusion = true;
+    source.tryGrabResult                    = makeFrameWith(QColor(0, 0, 255));
+    CaptureService service(source, settings, fake);
+
+    service.startInteractive();
+    auto *overlay = findOverlay();
+    ASSERT_NE(overlay, nullptr) << "开始框选之后没铺出遮罩";
+    ASSERT_TRUE(service.livePreviewActiveForTesting()) << "三种条件都满足，实时取景没启动";
+
+    service.refreshLiveFrames();
+    ASSERT_EQ(source.tryGrabScreens.size(), static_cast<std::size_t>(QGuiApplication::screens().size())) << "没有按屏名去取实时帧";
+    EXPECT_EQ(overlay->backgroundImage().pixelColor(0, 0), QColor(0, 0, 255)) << "新帧没有换到遮罩上";
+    service.cancelInteractive();
+}
+
+/**
+ * @brief 钉住同像素不换底图：遮罩每换一次底图就整窗重绘，拖选框时每帧都来一次就白烧
+ * @details 24H2 上被排除窗口自己更新也会返回「新缓冲、同像素」的帧，缓存键换了不等于画面变了；
+ *          反过来像素真的变了就必须换，只验「没换」会把「永远不换」也放过。
+ */
+TEST_F(CaptureServiceFixture, LivePreviewSkipsIdenticalFrames)
+{
+    if (QGuiApplication::screens().isEmpty())
+    {
+        GTEST_SKIP() << "这个环境没有屏幕可枚举，铺不出遮罩";
+    }
+    SettingsStore           settings(m_iniFile);
+    FakeCaptureSource       source;
+    FakePlatformIntegration fake;
+    source.supportsNonBlocking              = true;
+    fake.capabilitiesValue.captureExclusion = true;
+    CaptureService service(source, settings, fake);
+
+    service.startInteractive();
+    auto *overlay = findOverlay();
+    ASSERT_NE(overlay, nullptr);
+    const auto before = overlay->backgroundImage().cacheKey();
+
+    // 新缓冲、同像素：24H2 上被排除窗口自己更新也会返回这种帧
+    source.tryGrabResult = makeFrameWith(QColor(255, 0, 0));
+    service.refreshLiveFrames();
+    EXPECT_EQ(overlay->backgroundImage().cacheKey(), before) << "同像素帧也换了底图，拖选框时每帧都会白白整窗重绘";
+
+    source.tryGrabResult = makeFrameWith(QColor(0, 0, 255));
+    service.refreshLiveFrames();
+    EXPECT_NE(overlay->backgroundImage().cacheKey(), before) << "像素真的变了，底图没换";
+    EXPECT_EQ(overlay->backgroundImage().pixelColor(0, 0), QColor(0, 0, 255));
+    service.cancelInteractive();
+}
+
+/**
+ * @brief 钉住「确认时取最后一帧实时帧」：交出去的必须是遮罩上此刻那一张，而不是铺遮罩前的冻帧
+ * @details 实时取景开着时，冻帧与确认那一刻的画面可能已经差了好几秒；取错就是用户看着 A 截到 B。
+ */
+TEST_F(CaptureServiceFixture, ConfirmedCaptureUsesTheLatestLiveFrame)
+{
+    if (QGuiApplication::screens().isEmpty())
+    {
+        GTEST_SKIP() << "这个环境没有屏幕可枚举，铺不出遮罩";
+    }
+    SettingsStore           settings(m_iniFile);
+    FakeCaptureSource       source;
+    FakePlatformIntegration fake;
+    source.supportsNonBlocking              = true;
+    fake.capabilitiesValue.captureExclusion = true;
+    source.tryGrabResult                    = makeFrameWith(QColor(0, 0, 255));
+    CaptureService service(source, settings, fake);
+    Outcome        outcome;
+    wire(service, outcome);
+
+    service.startInteractive();
+    auto *overlay = findOverlay();
+    ASSERT_NE(overlay, nullptr);
+    service.refreshLiveFrames();
+    dragAndConfirm(*overlay, QPoint{10, 10}, QPoint{30, 20});
+
+    ASSERT_TRUE(outcome.image.has_value()) << "确认后没有交付图像";
+    EXPECT_EQ(outcome.image->image.pixelColor(0, 0), QColor(0, 0, 255)) << "成品取的是冻帧，不是最后一帧实时帧";
+}
+
+/**
+ * @brief 钉住四道门：少任何一条都不启动实时取景，也一帧都不去抓
+ * @details 设置关、平台不能排除（遮罩会被拍进下一帧）、来源不支持非阻塞（30ms 一次会拖住界面）、
+ *          排除调用失败——后者要整轮回落冻帧，而不是「排除失败照样抓」。
+ */
+TEST_F(CaptureServiceFixture, LivePreviewStaysOffWhenAnyConditionIsMissing)
+{
+    if (QGuiApplication::screens().isEmpty())
+    {
+        GTEST_SKIP() << "这个环境没有屏幕可枚举，铺不出遮罩";
+    }
+    struct Case
+    {
+        const char *name;
+        bool        liveSetting;
+        bool        platformCapability;
+        bool        sourceSupport;
+        bool        exclusionFails;
+    };
+    const Case cases[] = {
+            {"设置关", false, true, true, false},
+            {"平台不能排除", true, false, true, false},
+            {"来源不支持非阻塞", true, true, false, false},
+            {"排除调用失败", true, true, true, true},
+    };
+    for (const auto &entry: cases)
+    {
+        SettingsStore settings(m_iniFile);
+        ASSERT_TRUE(settings.setValue(GyanisScribe::Core::kCaptureLivePreview, entry.liveSetting).has_value());
+        FakeCaptureSource       source;
+        FakePlatformIntegration fake;
+        source.supportsNonBlocking              = entry.sourceSupport;
+        fake.capabilitiesValue.captureExclusion = entry.platformCapability;
+        if (entry.exclusionFails)
+        {
+            fake.excludeResult = Error{ErrorCode::PlatformUnsupported, "替身拒绝排除"};
+        }
+        CaptureService service(source, settings, fake);
+        service.startInteractive();
+        auto *overlay = findOverlay();
+        ASSERT_NE(overlay, nullptr) << entry.name << "：没铺出遮罩";
+        EXPECT_FALSE(service.livePreviewActiveForTesting()) << entry.name << "：不该启动实时取景";
+        service.refreshLiveFrames();
+        EXPECT_TRUE(source.tryGrabScreens.empty()) << entry.name << "：不该去抓实时帧";
+        service.cancelInteractive();
+    }
+}
+
+/**
+ * @brief 钉住实时取景的起止边界：收遮罩就停，长截图首帧要冻帧所以不准开
+ * @details 收掉遮罩还在抓帧等于白耗 GPU 与 CPU；长截图每一帧都从冻帧起算，开实时取景会把首帧换掉。
+ */
+TEST_F(CaptureServiceFixture, LivePreviewStopsAfterCancelAndDoesNotRunForLongCapture)
+{
+    if (QGuiApplication::screens().isEmpty())
+    {
+        GTEST_SKIP() << "这个环境没有屏幕可枚举，铺不出遮罩";
+    }
+    SettingsStore           settings(m_iniFile);
+    FakeCaptureSource       source;
+    FakePlatformIntegration fake;
+    source.supportsNonBlocking              = true;
+    fake.capabilitiesValue.captureExclusion = true;
+    CaptureService service(source, settings, fake);
+
+    service.startInteractive();
+    ASSERT_TRUE(findOverlay() != nullptr);
+    ASSERT_TRUE(service.livePreviewActiveForTesting());
+    service.cancelInteractive();
+    const auto grabbed = source.tryGrabScreens.size();
+    service.refreshLiveFrames();
+    EXPECT_EQ(source.tryGrabScreens.size(), grabbed) << "遮罩收掉之后还在抓帧";
+    EXPECT_FALSE(service.livePreviewActiveForTesting());
+
+    service.startLongCapture();
+    EXPECT_FALSE(service.livePreviewActiveForTesting()) << "长截图首帧要冻帧，不该开实时取景";
+    service.cancelLongCapture();
 }
 
 /**

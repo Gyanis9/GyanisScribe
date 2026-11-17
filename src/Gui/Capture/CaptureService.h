@@ -185,7 +185,28 @@ namespace GyanisScribe::Gui
          */
         [[nodiscard]] int longTimerConsumerCountForTesting() const;
 
+        /**
+         * @brief 抓一轮实时帧（计时器与用例共用）
+         * @details 只动 live 槽位；同缓存帧/同像素帧不换底图；连续失败到上限就把该槽位关掉。
+         */
+        void refreshLiveFrames();
+
+        /// 实时取景计时器此刻是否在跑（只给用例用）
+        [[nodiscard]] bool livePreviewActiveForTesting() const;
+
     private:
+        /// 一块屏的遮罩连同它的实时取景状态：屏名、几何与最后一帧都留在这里，收遮罩时一起清
+        struct OverlayState
+        {
+            QPointer<CaptureOverlay> overlay;
+            QString                  screenName;
+            QRect                    screenGeometry;
+            qreal                    devicePixelRatio = 1.0;
+            Base::CapturedImage      latest;
+            int                      consecutiveFailures = 0;
+            bool                     live                = false;
+        };
+
         /// 把 QObject 的 protected receivers 露出来的定时器：只服务用例里那一条连接数判据
         struct ReceiverCountingTimer final : QTimer
         {
@@ -294,8 +315,9 @@ namespace GyanisScribe::Gui
         const Core::IScreenCaptureSource     &m_source;                         ///< 抓帧来源
         Core::ISettingsStore                 &m_settings;                       ///< 「上次区域」的读写处
         const Platform::IPlatformIntegration &m_integration;                    ///< 窗口候选与界面元素的来源，不拥有
-        std::vector<QPointer<CaptureOverlay>> m_overlays;                       ///< 在屏的遮罩，每块屏一张；窗口自己析构后要认得空指针
+        std::vector<OverlayState>             m_overlays;                       ///< 在屏的遮罩与各自的实时取景槽位，每块屏一张；窗口自己析构后要认得空指针
         ReceiverCountingTimer                 m_longTimer;                      ///< 滚动拼接的取帧节拍，只在有选区之后跑
+        QTimer                                m_liveTimer;                      ///< 实时取景的刷新节拍，只在有 live 槽位时跑
         QTimer                                m_hoverQueryTimer;                ///< 悬停查询的合并窗口：连发移动只查最后一次
         QPointer<CaptureOverlay>              m_pendingHoverOverlay;            ///< 等着查询的那张遮罩，销毁后为空
         std::optional<QPoint>                 m_pendingHoverPoint;              ///< 窗口内最后一次悬停点，空即没有待查

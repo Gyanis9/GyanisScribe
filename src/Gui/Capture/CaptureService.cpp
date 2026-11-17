@@ -27,6 +27,12 @@ namespace
     /// 悬停查询的合并窗口，毫秒：比连续两下鼠标移动的间隔长，又不至于让悬停框明显滞后
     constexpr int kHoverQueryCoalesceMs = 40;
 
+    /// 实时取景的刷新节拍，毫秒：30fps；1440p 下单次抓帧约 6ms，留出足够余量给鼠标事件
+    constexpr int kLivePreviewIntervalMs = 33;
+
+    /// 连续抓帧失败几次就关掉实时取景：锁屏/拔屏时不该无限重试
+    constexpr int kLivePreviewFailureLimit = 3;
+
     /// 比例锁落盘的那一处：空尺寸＝解开，把配置里这一档清掉（下一次开遮罩就是自由的）
     void rememberAspectRatio(GyanisScribe::Core::ISettingsStore &settings, const QSize &ratio)
     {
@@ -53,6 +59,10 @@ namespace GyanisScribe::Gui
         m_hoverQueryTimer.setSingleShot(true);
         m_hoverQueryTimer.setInterval(kHoverQueryCoalesceMs);
         QObject::connect(&m_hoverQueryTimer, &QTimer::timeout, this, &CaptureService::flushPendingHoverQuery);
+
+        // 实时取景的节拍也只在这一处接一次：精准计时器按 33ms 排，收遮罩时只 stop
+        m_liveTimer.setTimerType(Qt::PreciseTimer);
+        QObject::connect(&m_liveTimer, &QTimer::timeout, this, &CaptureService::refreshLiveFrames);
     }
 
     CaptureService::~CaptureService()
@@ -60,6 +70,7 @@ namespace GyanisScribe::Gui
         closeOverlays();
         // 析构时还在接：计时器与控制条一起收，别留下一个每 250ms 抓一次屏的孤儿
         m_longTimer.stop();
+        m_liveTimer.stop();
         closeLongHud();
     }
 
@@ -213,7 +224,8 @@ namespace GyanisScribe::Gui
                          });
         QObject::connect(overlay, &CaptureOverlay::dismissed, this, &CaptureService::cancelInteractive);
 
-        m_overlays.emplace_back(overlay);
+        // 槽位照记，但这一轮不取实时帧：回溯帧是历史画面，它就是这一轮的「最新帧」
+        m_overlays.push_back(OverlayState{overlay, screen->name(), frame.logicalRegion, frame.devicePixelRatio, frame, 0, false});
         overlay->show();
         overlay->activateWindow();
     }
@@ -233,6 +245,11 @@ namespace GyanisScribe::Gui
                     Base::Error{Base::ErrorCode::InvalidArgument, GyanisScribe::Base::uiTextUtf8("滚动长截图还在接：请先在控制条上点击「完成」或「取消」，再开始下一次截图")})));
             return;
         }
+
+        // 实时取景的四道门：长截图首帧要冻帧、设置里开着、平台能把遮罩排除在捕获之外、来源的 0 超时抓帧不阻塞。
+        // 任何一条不满足就整轮按冻帧走：不开表，也一帧都不去抓
+        const bool liveRequested = !longCapture && m_settings.boolValue(Core::kCaptureLivePreview, Core::kDefaultCaptureLivePreview) && m_integration.capabilities().captureExclusion
+                                   && m_source.supportsNonBlockingGrab();
 
         closeOverlays();
 
@@ -307,6 +324,16 @@ namespace GyanisScribe::Gui
             QObject::connect(overlay, &CaptureOverlay::regionSelected, this,
                              [this, screenName, longCapture, frame](const QRect &region)
                              {
+                                 // 先按屏名把这一块的最新帧取出来：槽位在 closeOverlays() 里就清空了
+                                 Base::CapturedImage finalFrame = frame ? *frame : Base::CapturedImage{};
+                                 for (const auto &state: m_overlays)
+                                 {
+                                     if (state.screenName == screenName && !state.latest.image.isNull())
+                                     {
+                                         finalFrame = state.latest;
+                                         break;
+                                     }
+                                 }
                                  closeOverlays();
                                  // 同一层遮罩两条去处：长截图先把这一块当成开头接住，普通截图当场交成品
                                  if (longCapture)
@@ -315,8 +342,9 @@ namespace GyanisScribe::Gui
                                      captureLongRegion(region, screenName, &*frame);
                                      return;
                                  }
-                                 // 普通截图从遮罩那张冻帧里裁：再抓一次屏会把遮罩自己/刚切的桌面抓进去
-                                 const auto full = withCursorIfWanted(frame);
+                                 // 普通截图从遮罩最新那一帧里裁：实时取景开着时它就是最后一帧实时帧，
+                                 // 没开时它仍是铺遮罩之前那张冻帧
+                                 const auto full = withCursorIfWanted(Base::Expected<Base::CapturedImage>{finalFrame});
                                  if (!full)
                                  {
                                      deliver(full);
@@ -342,9 +370,34 @@ namespace GyanisScribe::Gui
                                      }
                                  });
             }
-            m_overlays.emplace_back(overlay);
+            // 槽位连同屏名、几何与这一张冻帧一起记：确认时从这里取最新一帧，收遮罩时一起清
+            m_overlays.push_back(OverlayState{overlay, screenName, screen->geometry(), screen->devicePixelRatio(), *frame, 0, false});
             overlay->show();
             overlay->activateWindow();
+        }
+
+        if (liveRequested)
+        {
+            // 遮罩是盖满全屏的顶层窗口，不排除就会被自己的下一次抓帧拍进去：下一帧里全是遮罩，
+            // 实时取景等于把冻帧一遍遍换回来。任何一张排除失败就整轮回落冻帧，不半开半关
+            bool liveReady = true;
+            for (auto &state: m_overlays)
+            {
+                if (const auto excluded = m_integration.excludeWindowFromCapture(static_cast<quintptr>(state.overlay->winId())); !excluded)
+                {
+                    liveReady = false;
+                    Base::Logger::warning(std::format("遮罩没排除在捕获之外，这一轮实时取景回落到冻帧：{}", excluded.error().message));
+                    break;
+                }
+            }
+            if (liveReady)
+            {
+                for (auto &state: m_overlays)
+                {
+                    state.live = true;
+                }
+                m_liveTimer.start(kLivePreviewIntervalMs);
+            }
         }
     }
 
@@ -408,6 +461,8 @@ namespace GyanisScribe::Gui
 
     void CaptureService::closeOverlays()
     {
+        // 遮罩都没了就不该再有实时帧：节拍先停，逐张收窗的这段时间里不会再抓屏
+        m_liveTimer.stop();
         // 还压着的那一次悬停查询跟着这一轮作废：遮罩都要收了，查出来也没处送
         m_hoverQueryTimer.stop();
         m_pendingHoverOverlay = nullptr;
@@ -416,15 +471,62 @@ namespace GyanisScribe::Gui
         m_elementPickMode = false;
 
         // 逐张收掉并清向量：遮罩是顶层窗口，留着不关就会一直压住屏幕
-        for (auto &overlay: m_overlays)
+        for (auto &state: m_overlays)
         {
-            if (overlay)
+            if (state.overlay)
             {
-                overlay->close();
-                overlay->deleteLater();
+                state.overlay->close();
+                state.overlay->deleteLater();
             }
         }
         m_overlays.clear();
+    }
+
+    void CaptureService::refreshLiveFrames()
+    {
+        bool anyLive = false;
+        for (auto &state: m_overlays)
+        {
+            if (!state.live || !state.overlay)
+            {
+                continue;
+            }
+            const auto frame = m_source.tryGrabScreen(state.screenName);
+            if (!frame)
+            {
+                if (++state.consecutiveFailures >= kLivePreviewFailureLimit)
+                {
+                    state.live = false;
+                    Base::Logger::warning(std::format("实时取景连续 {} 次抓帧失败，这块屏回落到冻帧：{}", state.consecutiveFailures, frame.error().message));
+                }
+                anyLive = anyLive || state.live;
+                continue;
+            }
+            state.consecutiveFailures = 0;
+            if (state.latest.image.cacheKey() == frame->image.cacheKey())
+            {
+                anyLive = true;
+                continue;
+            }
+            if (!(state.latest.image == frame->image))
+            {
+                state.latest = *frame;
+                state.overlay->setLiveBackground(state.latest.image);
+            } else
+            {
+                state.latest = *frame;
+            }
+            anyLive = true;
+        }
+        if (!anyLive)
+        {
+            m_liveTimer.stop();
+        }
+    }
+
+    bool CaptureService::livePreviewActiveForTesting() const
+    {
+        return m_liveTimer.isActive();
     }
 
     void CaptureService::captureLongRegion(const QRect &logicalRegion, const QString &screenName, const Base::CapturedImage *frozenFrame)
@@ -733,12 +835,12 @@ namespace GyanisScribe::Gui
     {
         std::vector<quintptr> handles;
         handles.reserve(m_overlays.size());
-        for (const auto &overlay: m_overlays)
+        for (const auto &state: m_overlays)
         {
-            if (overlay)
+            if (state.overlay)
             {
                 // winId() 对已 show 的窗口不会新建原生窗口，只是把句柄取出来
-                handles.push_back(static_cast<quintptr>(overlay->winId()));
+                handles.push_back(static_cast<quintptr>(state.overlay->winId()));
             }
         }
         return handles;

@@ -79,6 +79,12 @@ namespace GyanisScribe::Plugins
         [[nodiscard]] Base::Expected<Base::CapturedImage> tryGrabScreen(const QString &screenName) const override;
 
         /**
+         * @brief 0 超时抓帧不阻塞，见 Core::IScreenCaptureSource::supportsNonBlockingGrab()
+         * @return 恒真：主路径走 DXGI 的 0 超时取帧，静态画面直接交缓存
+         */
+        [[nodiscard]] bool supportsNonBlockingGrab() const noexcept override;
+
+        /**
          * @brief 抓一个窗口，见 Core::IScreenCaptureSource::grabWindow()
          * @param windowHandle 平台窗口句柄
          * @return 转发给 Qt 那一份的结果

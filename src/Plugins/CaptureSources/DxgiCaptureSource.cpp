@@ -478,6 +478,12 @@ namespace GyanisScribe::Plugins
         return grabScreenImpl(screenName, kTryGrabTimeoutMs, "回溯抓帧", FallbackLogMode::OnTransition);
     }
 
+    bool DxgiCaptureSource::supportsNonBlockingGrab() const noexcept
+    {
+        // 桌面重复的 0 超时抓帧在静态画面直接交缓存；即使内部回落到 Qt，能力位仍描述这条主路径
+        return true;
+    }
+
     Base::Expected<Base::CapturedImage> DxgiCaptureSource::grabScreenImpl(const QString &screenName, const unsigned int timeoutMs, const std::string_view logTag,
                                                                           const FallbackLogMode logMode) const
     {
