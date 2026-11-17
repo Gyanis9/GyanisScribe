@@ -285,8 +285,10 @@ TEST_F(DxgiCaptureSourceFixture, ExcludedTopMostWindowIsMissingFromDxgiCapture)
 
     const auto physical = [dpr, screenGeometry](const QRect &logical)
     {
+        // 原点与尺寸都要按缩放放大：窗口摆在逻辑坐标上，而帧是物理像素的整屏图（dpr 已被归一成 1），
+        // 只放大尺寸会让 200% 缩放下的矩形整体偏出窗口，用例假红成「环境证不了排除」
         const auto local = logical.translated(-screenGeometry.topLeft());
-        return QRect{local.topLeft(), QSize{qRound(local.width() * dpr), qRound(local.height() * dpr)}};
+        return QRect{QPoint{qRound(local.x() * dpr), qRound(local.y() * dpr)}, QSize{qRound(local.width() * dpr), qRound(local.height() * dpr)}};
     };
     const auto probeRect  = physical(probeLogical);
     const auto signalRect = physical(signalLogical);
