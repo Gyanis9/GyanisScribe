@@ -6,12 +6,18 @@
 
 #ifdef Q_OS_WIN
 #include <QApplication>
+#include <QColor>
 #include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QImage>
+#include <QPainter>
 #include <QScreen>
+#include <QThread>
+#include <QWidget>
 
 #include <gtest/gtest.h>
+
+#include <Windows.h>
 
 #include <algorithm>
 #include <iostream>
@@ -90,6 +96,33 @@ namespace
         {
             application.reset();
         }
+    };
+
+    /// 一块实心色置顶窗：用来验证「被捕获/未被捕获」，像素颜色就是判据
+    class SolidWindow final : public QWidget
+    {
+    public:
+        explicit SolidWindow(const QColor &color) : m_color(color)
+        {
+            setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
+            setAttribute(Qt::WA_OpaquePaintEvent);
+        }
+
+        void setColor(const QColor &color)
+        {
+            m_color = color;
+            update();
+        }
+
+    protected:
+        void paintEvent(QPaintEvent *) override
+        {
+            QPainter painter{this};
+            painter.fillRect(rect(), m_color);
+        }
+
+    private:
+        QColor m_color;
     };
 } // namespace
 
@@ -207,5 +240,105 @@ TEST_F(RewindCaptureGate, P99Under16Ms)
     std::ranges::sort(elapsedUs);
     printPercentiles("Rewind capture gate us", elapsedUs);
     EXPECT_LE(percentileUs(elapsedUs, 99), kGateP99LimitUs) << "1440p 下 GUI 线程单次抓帧 p99 超过 16ms，要改用专用抓帧线程";
+}
+
+/**
+ * @brief 钉住 WDA_EXCLUDEFROMCAPTURE 在 DXGI 抓帧里的效果
+ * @details 先不排除：置顶的品红窗必须出现在帧里（对照组，证明探针抓的是当前桌面）；
+ *          再排除它、把另一块置顶窗从青改成黄强制出一帧：品红必须从帧里消失。
+ *          抓不到新帧就跳过：那种环境证不了排除与否，不能把「没验到」当「通过」。
+ */
+TEST_F(DxgiCaptureSourceFixture, ExcludedTopMostWindowIsMissingFromDxgiCapture)
+{
+    if (QGuiApplication::screens().isEmpty())
+    {
+        GTEST_SKIP() << "这个环境没有屏幕可抓";
+    }
+    auto *screen = QGuiApplication::primaryScreen();
+    ASSERT_NE(screen, nullptr);
+    DxgiCaptureSource source;
+    if (!source.isUsable())
+    {
+        GTEST_SKIP() << "本机建不起 DXGI 抓帧来源";
+    }
+
+    const auto  screenGeometry = screen->geometry();
+    const qreal dpr            = screen->devicePixelRatio();
+    const QRect probeLogical{screenGeometry.topLeft() + QPoint{160, 160}, QSize{220, 140}};
+    const QRect signalLogical{screenGeometry.topLeft() + QPoint{440, 160}, QSize{220, 140}};
+
+    // 预热一帧并丢弃：桌面重复刚开起来时那一帧偶发全黑，源会改用 Qt 抓一次，
+    // 那一次的图当对照组就是拿 GDI 的读数证明 DXGI 的行为，对照组等于没立起来
+    const auto warmup = source.grabScreen(screen->name());
+    ASSERT_TRUE(warmup.has_value()) << warmup.error().message;
+
+    SolidWindow probe{QColor(255, 0, 255)};
+    probe.setGeometry(probeLogical);
+    probe.show();
+    SolidWindow signal{QColor(0, 255, 255)};
+    signal.setGeometry(signalLogical);
+    signal.show();
+    probe.raise();
+    signal.raise();
+    QApplication::processEvents();
+    QThread::msleep(120);
+
+    const auto physical = [dpr, screenGeometry](const QRect &logical)
+    {
+        const auto local = logical.translated(-screenGeometry.topLeft());
+        return QRect{local.topLeft(), QSize{qRound(local.width() * dpr), qRound(local.height() * dpr)}};
+    };
+    const auto probeRect  = physical(probeLogical);
+    const auto signalRect = physical(signalLogical);
+    const auto hasColor   = [](const QImage &image, const QRect &rect, const QColor &color)
+    {
+        const auto clipped = rect.intersected(image.rect());
+        for (int y = clipped.top(); y <= clipped.bottom(); y += 4)
+        {
+            for (int x = clipped.left(); x <= clipped.right(); x += 4)
+            {
+                if (image.pixelColor(x, y) == color)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    const auto captureWhenSignalIs = [&](const QColor &color, QImage &out)
+    {
+        for (int attempt = 0; attempt < 40; ++attempt)
+        {
+            const auto frame = source.grabScreen(screen->name());
+            if (!frame)
+            {
+                return false;
+            }
+            if (hasColor(frame->image, signalRect, color))
+            {
+                out = frame->image;
+                return true;
+            }
+            QThread::msleep(50);
+            QApplication::processEvents();
+        }
+        return false;
+    };
+
+    QImage control;
+    ASSERT_TRUE(captureWhenSignalIs(QColor(0, 255, 255), control)) << "没能抓到包含探针窗口的新帧，本环境证不了排除";
+    EXPECT_TRUE(hasColor(control, probeRect, QColor(255, 0, 255))) << "对照组：未排除的置顶窗没出现在 DXGI 帧里，探针无效";
+
+    ASSERT_TRUE(SetWindowDisplayAffinity(reinterpret_cast<HWND>(probe.winId()), WDA_EXCLUDEFROMCAPTURE)) << "SetWindowDisplayAffinity 失败";
+    signal.setColor(QColor(255, 255, 0));
+    QApplication::processEvents();
+
+    QImage excluded;
+    ASSERT_TRUE(captureWhenSignalIs(QColor(255, 255, 0), excluded)) << "排除后没能强制出一帧新画面";
+    EXPECT_FALSE(hasColor(excluded, probeRect, QColor(255, 0, 255))) << "WDA_EXCLUDEFROMCAPTURE 没有把置顶遮罩窗从 DXGI 帧里排除";
+
+    probe.hide();
+    signal.hide();
+    QApplication::processEvents();
 }
 #endif
