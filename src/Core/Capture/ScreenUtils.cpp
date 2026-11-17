@@ -342,6 +342,18 @@ namespace GyanisScribe::Core
         }}};
     }
 
+    QImage applyCaptureCornerShape(const QImage &image, const int logicalRadius)
+    {
+        if (image.isNull() || logicalRadius <= 0)
+        {
+            return image;
+        }
+        const auto dpr      = image.devicePixelRatio() > 0.0 ? image.devicePixelRatio() : 1.0;
+        const auto shape    = cornerShapeForRadius(static_cast<qreal>(logicalRadius));
+        const auto physical = static_cast<int>(std::lround(static_cast<double>(logicalRadius) * dpr));
+        return roundedCornerImage(image, physical, shape.smoothing);
+    }
+
     QImage roundedCornerImage(const QImage &image, const int radiusPhysical, const qreal smoothing)
     {
         if (image.isNull() || radiusPhysical <= 0)

@@ -940,6 +940,20 @@ namespace GyanisScribe::Core
         return united;
     }
 
+    std::optional<QRect> AnnotationEngine::contentBounds() const
+    {
+        std::optional<QRect> united;
+        for (const auto &tool: m_tools)
+        {
+            for (int index = 0; index < tool->shapeCount(); ++index)
+            {
+                const auto box = tool->boundingBoxOf(tool->shapeAt(index));
+                united         = united ? united->united(box) : box;
+            }
+        }
+        return united;
+    }
+
     std::optional<std::array<QPointF, 8>> AnnotationEngine::selectionFrame() const
     {
         // 多选不给手柄：八个把手该按哪一条的框摆没有共识，界面对多选只画联合虚线框

@@ -194,6 +194,19 @@ namespace GyanisScribe::Gui
         /// 实时取景计时器此刻是否在跑（只给用例用）
         [[nodiscard]] bool livePreviewActiveForTesting() const;
 
+        /**
+         * @brief 交付后先不收遮罩，等标注层画完首帧再收
+         * @details 全屏选框层与初始遮罩是同一张冻屏；先收遮罩会露出实时桌面的一帧。
+         *          标记只作用于接下来这一次交付；releaseOverlays 或取消会清掉它。
+         */
+        void holdOverlaysAfterDelivery();
+
+        /// 收起暂留的遮罩并清掉暂留标记
+        void releaseOverlays();
+
+        /// 屏上是否还有可见遮罩（只给用例用）
+        [[nodiscard]] bool overlayVisibleForTesting() const;
+
     private:
         /// 一块屏的遮罩连同它的实时取景状态：屏名、最后一帧与失败计数都留在这里，收遮罩时一起清
         struct OverlayState
@@ -314,6 +327,7 @@ namespace GyanisScribe::Gui
         Core::ISettingsStore                 &m_settings;                       ///< 「上次区域」的读写处
         const Platform::IPlatformIntegration &m_integration;                    ///< 窗口候选与界面元素的来源，不拥有
         std::vector<OverlayState>             m_overlays;                       ///< 在屏的遮罩与各自的实时取景槽位，每块屏一张；窗口自己析构后要认得空指针
+        bool                                  m_holdOverlaysAfterDelivery = false; ///< 交付后先不收遮罩，等标注层首帧
         ReceiverCountingTimer                 m_longTimer;                      ///< 滚动拼接的取帧节拍，只在有选区之后跑
         QTimer                                m_liveTimer;                      ///< 实时取景的刷新节拍，只在有 live 槽位时跑
         QTimer                                m_hoverQueryTimer;                ///< 悬停查询的合并窗口：连发移动只查最后一次

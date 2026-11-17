@@ -12,11 +12,15 @@
 #include "Core/Annotation/IAnnotationEngine.h"
 #include "Core/Capture/ScreenUtils.h"
 #include "Core/Pick/PickGeometry.h"
+#include "Base/Types.h"
 
+#include <QImage>
 #include <QPoint>
 #include <QPointF>
 #include <QRect>
+#include <QRegion>
 #include <QSize>
+#include <QString>
 #include <QTimer>
 #include <QWidget>
 
@@ -190,6 +194,19 @@ namespace GyanisScribe::Gui
         /// 挪窗松手：宿主冲刷最后一帧，并把选区落到最终窗口几何上
         void windowMoveFinished();
 
+        /// 全屏选框层首帧画完：宿主据此收起初始遮罩，交接过程中不露实时桌面
+        void firstFramePainted();
+
+        /// 全屏选框层里选框正在被拖动：每帧报一次新选框，工具栏与信息面板跟着重摆
+        void stageSelectionMoved(const QRect &globalSelection);
+
+        /**
+         * @brief 全屏选框层里选框落定：新画布已从冻屏裁好，标注与撤销历史都留着
+         * @param globalSelection 提交后的选框，全局逻辑坐标
+         * @details 宿主据此更新捕获区域与区域历史，不重抓屏
+         */
+        void selectionCommitted(const QRect &globalSelection);
+
     public:
         /**
          * @brief 放弃这一趟挪窗：清掉图内空白按下的两个标志并把光标交回箭头
@@ -204,6 +221,12 @@ namespace GyanisScribe::Gui
          *          旧起点接着拖，看起来像画布自己跟着走。没在拖的时候什么也不做。
          */
         void cancelInterruptedDrags();
+
+        /**
+         * @brief 装上这一轮预览用的圆角半径
+         * @param logicalRadius 逻辑半径；0 表示圆角关着，不画角上的遮罩
+         */
+        void setCaptureCornerRadius(int logicalRadius);
 
         /**
          * @brief 装上这一轮的放大镜视野档
@@ -243,6 +266,32 @@ namespace GyanisScribe::Gui
         /// 画布此刻在控件里的矩形
         [[nodiscard]] QRect canvasDisplayRectForTesting() const;
 
+        /**
+         * @brief 进入全屏静止选框层：整屏冻帧 + 初始选框
+         * @param frozen 整屏冻帧（屏幕坐标上的静态背景）
+         * @param globalSelection 初始选框，全局逻辑坐标
+         */
+        void setFrozenStage(const Base::FrozenScreen &frozen, const QRect &globalSelection);
+
+        /// 退出全屏选框层，回到小窗模型
+        void clearFrozenStage();
+
+        /**
+         * @brief 换上重新抓到的整屏冻屏
+         * @param frozen 新冻屏：逻辑尺寸、倍比与屏名要与本轮一致
+         * @details 只换背景这一份，选框、画布原点与图形都不动；首帧交接已经完成，不重报。
+         */
+        void refreshFrozenScreen(const Base::FrozenScreen &frozen);
+
+        /// 当前是否在全屏静止选框层
+        [[nodiscard]] bool frozenStageActiveForTesting() const noexcept;
+
+        /// 全屏选框层的选框（全局逻辑坐标）
+        [[nodiscard]] QRect stageSelectionForTesting() const;
+
+        /// 最后一次绘制事件实际重绘的区域（只给用例用）
+        [[nodiscard]] QRegion lastPaintRegionForTesting() const noexcept;
+
     private:
         /**
          * @brief 文字的行内输入框：按下处在首行基线上摆一个多行的
@@ -269,6 +318,27 @@ namespace GyanisScribe::Gui
 
         /// 收起输入框：销毁补刀与清成员只此一处，免得两条收场路各漏一半
         void closeTextEditor();
+
+        /**
+         * @brief 全屏选框层里选框落定：从冻屏裁出新画布换给引擎
+         * @details 用 refreshCanvas 而不是 loadCanvas：尺寸不变，标注坐标与撤销历史都留着；
+         *          裁失败只记日志，选框停在这一处，不回退也不动窗口
+         */
+        void commitStageSelectionMove();
+
+        /**
+         * @brief 全屏选框层里缩放落定：从冻屏裁出新画布，再把图形画布坐标反向平移
+         * @details 新画布原点相对旧画布挪了多少，图形坐标就反向挪多少，屏幕位置因此不变；
+         *          撤销按 recropCanvas 的现有语义清空。
+         */
+        void commitStageSelectionResize();
+
+        /**
+         * @brief 画布在控件里的矩形
+         * @return 小窗模式就是显示区；全屏层里按画布原点算，缩放期间原点停在起始选框上
+         * @details 图形的手柄与绘制都用这一份：缩放时选框在变、画布原点不动，图形才钉在屏幕上。
+         */
+        [[nodiscard]] QRect canvasDisplayRect() const;
 
         /**
          * @brief 按内容行数调输入框的高度
@@ -399,6 +469,26 @@ namespace GyanisScribe::Gui
         QSize               m_panCanvasSize;                     ///< 上一张画布的尺寸：换了尺寸就把偏移清零
         QPoint              m_pendingPanOffset;                  ///< 待落的那一帧平移偏移
         bool                m_hasPendingPanOffset = false;       ///< 有没有一帧偏移还没落
+
+        bool    m_frozenStageActive = false; ///< 全屏静止选框层是否启用
+        QImage  m_frozenImage;               ///< 整屏冻帧，屏幕坐标上的静态背景
+        QSize   m_frozenLogicalSize;         ///< 整屏逻辑尺寸
+        int     m_captureCornerRadius = 0;   ///< 预览圆角半径，逻辑像素；0 表示不画
+        QRect   m_stageSelection;            ///< 选框，全局逻辑坐标
+        QPoint  m_stageScreenOrigin;         ///< 捕获屏原点，全局逻辑坐标
+        QPoint  m_stageCanvasOrigin;         ///< 画布原点的屏幕坐标：缩放期间停在起始选框，提交后跟到新选框
+        qreal   m_frozenDevicePixelRatio = 1.0; ///< 冻屏的缩放因子：裁新画布时按它换算物理像素
+        QString m_frozenScreenName;          ///< 冻屏所属屏幕，裁出来的画布继承这一格
+        bool    m_stageMovingSelection = false; ///< 全屏层里正按着选框拖动
+        bool    m_stageMoveMoved       = false; ///< 这一趟拖动已经超过手抖阈值
+        QPoint  m_stageMoveStartGlobal;         ///< 选框拖动按下时的全局坐标
+        QRect   m_stageMoveStartSelection;      ///< 按下前的选框，全局逻辑坐标
+        bool                 m_stageResizingSelection = false;                 ///< 全屏层里正拖着选框边框
+        Core::SelectionGrip  m_stageResizeGrip         = Core::SelectionGrip::None; ///< 拖的是哪条边或哪个角
+        QPoint               m_stageResizeStartGlobal;                         ///< 缩放按下时的全局坐标
+        QRect                m_stageResizeStartSelection;                      ///< 缩放按下前的选框
+        QRegion m_lastPaintRegion;           ///< 最后一次绘制事件收到的区域，供用例读
+        bool    m_firstFramePainted = false; ///< 首帧是否已经报出去
     };
 
 } // namespace GyanisScribe::Gui

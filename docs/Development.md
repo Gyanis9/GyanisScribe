@@ -166,6 +166,11 @@ runner 上需要显式提供的三项配置（Qt 路径、vcvars64、Conan 档�
 - **条件**：遮罩是盖满全屏的顶层窗口，必须先以 `WDA_EXCLUDEFROMCAPTURE` 把自己排除在捕获之外，否则下一帧拍到的就是遮罩自己。设置关着（`Capture/LivePreview`，默认开）、平台不支持该能力、来源不支持非阻塞抓帧，或任一遮罩排除失败时，整轮回落冻帧，一帧都不去抓。
 - **方法**：读数用例 `CaptureServiceFixture.ReportsTheCostOfOneLivePreviewTick`，真实铺遮罩，每轮改动一处桌面像素后再刷新一次，10 轮取中位；只报数，不断言时间。
 
+### 标注窗全屏选框层拖动
+
+- **结构门禁**：4K（3840×2160）大选区连续 40 步拖动，顶层窗口 Move/Resize 必须为 0，单帧脏区小于半屏；开窗只画整帧，落定后不再重绘。用例为 `FourKSelectionDragNeverTouchesTheTopLevelGeometry`、`SelectionMovePaintRegionCoversOnlyBoundaryAndShapes`、`StageOpenPaintsOnlyWholeFrames`。
+- **方法**：离屏平台下的结构判据，不测绝对帧时间；实机手感由本人验收，不在自动门禁里代替。
+
 ### OCR 单张（要求 <1s）
 
 - **实测**：4K（3840×2160）识别一次中位 **428 / 431ms**（两次各 5 轮，最小值 424ms、最大值 446ms）。需求为 <1s，4K 上约有 2.3 倍余量。小图旧读数保留用于观察趋势：640×160 一次 43ms（含后端构造与 PNG 编解码），900×600 一次 337ms（含 Qt 应用与引擎初始化）。

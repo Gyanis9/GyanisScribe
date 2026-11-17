@@ -237,6 +237,16 @@ namespace GyanisScribe::Core
     [[nodiscard]] QImage roundedCornerImage(const QImage &image, int radiusPhysical, qreal smoothing);
 
     /**
+     * @brief 按逻辑半径把一张成品切圆四角
+     * @param image 成品图；倍比标在图上，物理半径按它换算
+     * @param logicalRadius 逻辑半径；非正时原样交回
+     * @return 四角切圆后的 ARGB 图
+     * @details 标注成品交付与屏幕预览共用这一份形状：100% 与 200% 屏上角的弯法一致，
+     *          屏幕上看的那一刀与盘上/剪贴板里那一刀不会两种样子。
+     */
+    [[nodiscard]] QImage applyCaptureCornerShape(const QImage &image, int logicalRadius);
+
+    /**
      * @brief 三分网格的两竖两横，摆在选区里当构图参考线
      * @param region 选区（该屏内的逻辑坐标）
      * @return 两条竖线与两条横线：竖在宽的三分之一与三分之二处、横在高的同比例处

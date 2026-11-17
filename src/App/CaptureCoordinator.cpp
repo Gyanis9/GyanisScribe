@@ -119,11 +119,16 @@ namespace GyanisScribe::App
                          });
 
         // 标注窗的各出口：动作只有一个入口，界面不需要知道用户是点了按钮还是按了键盘
-        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::copyRequested, this, &CaptureCoordinator::copyToClipboard);
-        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::saveRequested, &m_dependencies.delivery,
-                         &GyanisScribe::App::DeliveryCoordinator::saveAndReport);
+        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::copyRequested, this,
+                         [this](const QImage &image) { copyToClipboard(m_dependencies.delivery.applyAnnotationCornerShape(image)); });
+        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::saveRequested, this,
+                         [this](const QImage &image) { m_dependencies.delivery.saveAndReport(m_dependencies.delivery.applyAnnotationCornerShape(image)); });
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::pinRequested, this,
-                         [this](const QImage &image) { m_dependencies.pins.pinAt(image, m_annotationWindow->geometry().topLeft()); });
+                         [this](const QImage &image)
+                         {
+                             // 贴图落在当前选框左上角：全屏层里窗口铺满屏幕，不能拿窗口几何当落点
+                             m_dependencies.pins.pinAt(m_dependencies.delivery.applyAnnotationCornerShape(image), m_lastSelection.topLeft());
+                         });
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::ocrRequested, &m_dependencies.ocr, &GyanisScribe::App::OcrCoordinator::requestRecognition);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::scanRequested, this, &CaptureCoordinator::scanImage);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::shareRequested, this, &CaptureCoordinator::shareImage);
@@ -131,6 +136,10 @@ namespace GyanisScribe::App
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::printRequested, this, &CaptureCoordinator::printImage);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::refreshRequested, this, &CaptureCoordinator::refreshLastCapture);
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::canvasCropped, this, &CaptureCoordinator::onCanvasCropped);
+        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::selectionCommitted, this, &CaptureCoordinator::onSelectionCommitted);
+        // 全屏层画出第一帧之后才收框选遮罩：中间不露实时桌面，交接看不出接缝
+        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::firstFramePainted, this,
+                         [this] { m_capture->releaseOverlays(); });
         // 标注窗一关就是这一轮流程的终点：回溯协调器要在这里恢复抓帧
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::closed, this, &CaptureCoordinator::finishCaptureFlow);
     }
@@ -163,6 +172,7 @@ namespace GyanisScribe::App
                 {
                     m_captureFlowActive = true;
                     m_captureKind       = GyanisScribe::Core::CaptureKind::InteractiveRegion;
+                    holdOverlaysForAnnotationIntent();
                     m_capture->startInteractive();
                 });
     }
@@ -224,6 +234,7 @@ namespace GyanisScribe::App
         noteForegroundSource();
         m_captureFlowActive = true;
         m_captureKind       = GyanisScribe::Core::CaptureKind::InteractiveRegion;
+        holdOverlaysForAnnotationIntent();
         m_capture->startElementPick();
     }
 
@@ -238,6 +249,7 @@ namespace GyanisScribe::App
         m_sourceInfo  = {};
         m_rewindRound = true;
         m_captureKind = GyanisScribe::Core::CaptureKind::InteractiveRegion;
+        holdOverlaysForAnnotationIntent();
         m_capture->startInteractiveWithFrame(frame);
     }
 
@@ -289,6 +301,7 @@ namespace GyanisScribe::App
                 [this]
                 {
                     m_captureKind = GyanisScribe::Core::CaptureKind::FullScreen;
+                    holdOverlaysForAnnotationIntent();
                     m_capture->captureFullScreen();
                 });
     }
@@ -300,6 +313,7 @@ namespace GyanisScribe::App
                 [this]
                 {
                     m_captureKind = GyanisScribe::Core::CaptureKind::LastRegion;
+                    holdOverlaysForAnnotationIntent();
                     m_capture->captureLastRegion();
                 });
     }
@@ -383,6 +397,7 @@ namespace GyanisScribe::App
                 [this, screenName]
                 {
                     m_captureKind = GyanisScribe::Core::CaptureKind::FullScreen;
+                    holdOverlaysForAnnotationIntent();
                     m_capture->captureFullScreen(screenName);
                 });
     }
@@ -543,8 +558,19 @@ namespace GyanisScribe::App
         }
     }
 
+    void CaptureCoordinator::holdOverlaysForAnnotationIntent()
+    {
+        // 遮罩只给交互框选：整屏/最近区域没有遮罩，hold 也不会多做动作
+        if (m_intent == GyanisScribe::App::CaptureIntent::Annotate)
+        {
+            m_capture->holdOverlaysAfterDelivery();
+        }
+    }
+
     void CaptureCoordinator::finishCaptureFlow()
     {
+        // 任何收场都要把暂留的遮罩交出去：抓帧失败、找不到标注屏、非标注去向都不会再等首帧
+        m_capture->releaseOverlays();
         if (!m_captureFlowActive)
         {
             return;
@@ -711,6 +737,11 @@ namespace GyanisScribe::App
         // 来源仍停在开轮时那一份：F5 只换底图，不重取应用与捕获时刻
         m_lastCapture = *frame;
         m_annotationWindow->refreshCapture(*frame);
+        // 全屏层再换整屏冻屏：之后滑选框/缩放取的是刷新后的背景，不是开窗时那一张
+        if (m_annotationWindow->isFullScreenStage() && frame->frozenScreen)
+        {
+            m_annotationWindow->refreshFrozenScreen(*frame->frozenScreen);
+        }
     }
 
     void CaptureCoordinator::onCanvasCropped(const QRect &localCanvasRect)
@@ -729,6 +760,25 @@ namespace GyanisScribe::App
         }
 
         m_lastSelection  = GyanisScribe::Core::regionAfterCanvasCrop(m_lastSelection, localCanvasRect);
+        const auto local = GyanisScribe::Core::screenLocalRegion(m_lastSelection, screen->geometry().topLeft());
+        GyanisScribe::Core::rememberRegion(m_dependencies.settings, GyanisScribe::Core::RegionHistoryEntry{local, m_lastCapture.screenName});
+    }
+
+    void CaptureCoordinator::onSelectionCommitted(const QRect &globalSelection)
+    {
+        // 没有记账区域（空白画布、没有区域的窗口截图）：选框只改画布，不凭空造一个区域
+        if (m_lastSelection.isEmpty() || globalSelection.isEmpty())
+        {
+            return;
+        }
+        auto *const screen = screenFor(m_lastCapture.screenName);
+        if (screen == nullptr)
+        {
+            GyanisScribe::Base::Logger::warning(std::format("选框移动时找不到捕获屏幕 {}，区域记账跳过", m_lastCapture.screenName.toStdString()));
+            return;
+        }
+
+        m_lastSelection  = globalSelection;
         const auto local = GyanisScribe::Core::screenLocalRegion(m_lastSelection, screen->geometry().topLeft());
         GyanisScribe::Core::rememberRegion(m_dependencies.settings, GyanisScribe::Core::RegionHistoryEntry{local, m_lastCapture.screenName});
     }

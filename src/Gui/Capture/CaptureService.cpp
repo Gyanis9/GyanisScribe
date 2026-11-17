@@ -44,6 +44,18 @@ namespace
 
     /// 长图的逻辑高度上限：接到这里就地收口，免得在一条没有底的页面上把内存吃光
     constexpr int kLongCaptureMaximumLogicalHeight = 40000;
+
+    /// 从整屏帧做一份全屏冻屏：区域按屏内 0,0 记，屏名与 dpr 跟帧走
+    GyanisScribe::Base::FrozenScreen frozenScreenOf(const GyanisScribe::Base::CapturedImage &full)
+    {
+        GyanisScribe::Base::FrozenScreen frozen;
+        frozen.image          = full.image;
+        frozen.logicalSize    = full.logicalSize;
+        frozen.logicalRegion  = QRect{QPoint{0, 0}, full.logicalSize};
+        frozen.screenName     = full.screenName;
+        frozen.devicePixelRatio = full.devicePixelRatio;
+        return frozen;
+    }
 } // namespace
 
 namespace GyanisScribe::Gui
@@ -76,7 +88,15 @@ namespace GyanisScribe::Gui
 
     void CaptureService::captureFullScreen(const QString &screenName)
     {
-        deliver(withCursorIfWanted(m_source.grabScreen(screenName)));
+        const auto full = withCursorIfWanted(m_source.grabScreen(screenName));
+        if (!full)
+        {
+            deliver(full);
+            return;
+        }
+        auto frame          = *full;
+        frame.frozenScreen = frozenScreenOf(*full);
+        deliver(frame);
     }
 
     void CaptureService::captureRegion(const QRect &logicalRegion, const QString &screenName)
@@ -120,15 +140,20 @@ namespace GyanisScribe::Gui
     Base::Expected<Base::CapturedImage> CaptureService::grabRegionNow(const QRect &logicalRegion, const QString &screenName)
     {
         // 指针先画进整帧再裁：选区里带不带指针由选区自己决定，不必裁完再来一次坐标换算
-        const auto frame = withCursorIfWanted(m_source.grabScreen(screenName));
-        if (!frame)
+        const auto full = withCursorIfWanted(m_source.grabScreen(screenName));
+        if (!full)
         {
             // 整帧都没抓到就谈不上裁剪：原因交回
-            return std::unexpected(frame.error());
+            return std::unexpected(full.error());
         }
 
-        // 裁完直接交：整帧只在这一步用，不留在产物里
-        return Core::cropToLogicalRect(*frame, logicalRegion);
+        // 整帧还要留给标注层做全屏冻屏：裁完的成品带着它，标注层不需要再抓一次屏
+        auto cropped = Core::cropToLogicalRect(*full, logicalRegion);
+        if (cropped)
+        {
+            cropped->frozenScreen = frozenScreenOf(*full);
+        }
+        return cropped;
     }
 
     void CaptureService::captureWindow(quintptr windowHandle)
@@ -212,7 +237,10 @@ namespace GyanisScribe::Gui
         QObject::connect(overlay, &CaptureOverlay::regionSelected, this,
                          [this, frame](const QRect &region)
                          {
-                             closeOverlays();
+                             if (!m_holdOverlaysAfterDelivery)
+                             {
+                                 closeOverlays();
+                             }
                              // 从回溯帧裁：再抓一次屏就把「现在」交出去了，与用户选中的那一帧不是同一张
                              auto cropped = Core::cropToLogicalRect(frame, region);
                              if (!cropped)
@@ -220,6 +248,7 @@ namespace GyanisScribe::Gui
                                  deliver(cropped);
                                  return;
                              }
+                             cropped->frozenScreen = frozenScreenOf(frame);
                              finishRegion(std::move(cropped), region);
                          });
         QObject::connect(overlay, &CaptureOverlay::dismissed, this, &CaptureService::cancelInteractive);
@@ -334,7 +363,14 @@ namespace GyanisScribe::Gui
                                          break;
                                      }
                                  }
-                                 closeOverlays();
+                                 if (m_holdOverlaysAfterDelivery)
+                                 {
+                                     // 标注层要拿同一张冻帧：暂留期间停掉实时取景，遮罩画面不再变
+                                     m_liveTimer.stop();
+                                 } else
+                                 {
+                                     closeOverlays();
+                                 }
                                  // 同一层遮罩两条去处：长截图先把这一块当成开头接住，普通截图当场交成品
                                  if (longCapture)
                                  {
@@ -350,7 +386,14 @@ namespace GyanisScribe::Gui
                                      deliver(full);
                                      return;
                                  }
-                                 finishRegion(Core::cropToLogicalRect(*full, region), region);
+                                 auto cropped = Core::cropToLogicalRect(*full, region);
+                                 if (!cropped)
+                                 {
+                                     deliver(cropped);
+                                     return;
+                                 }
+                                 cropped->frozenScreen = frozenScreenOf(*full);
+                                 finishRegion(std::move(cropped), region);
                              });
             // 比例锁开/关或换档：落盘的那一处就这一条，锁着的档因此跨轮次记得住
             QObject::connect(overlay, &CaptureOverlay::aspectRatioLockChanged, this, [this](const QSize &ratio) { rememberAspectRatio(m_settings, ratio); });
@@ -405,6 +448,7 @@ namespace GyanisScribe::Gui
     {
         const auto hadOverlays = !m_overlays.empty();
         closeOverlays();
+        m_holdOverlaysAfterDelivery = false;
         if (hadOverlays)
         {
             emit captureCancelled();
@@ -526,6 +570,29 @@ namespace GyanisScribe::Gui
     bool CaptureService::livePreviewActiveForTesting() const
     {
         return m_liveTimer.isActive();
+    }
+
+    void CaptureService::holdOverlaysAfterDelivery()
+    {
+        m_holdOverlaysAfterDelivery = true;
+    }
+
+    void CaptureService::releaseOverlays()
+    {
+        closeOverlays();
+        m_holdOverlaysAfterDelivery = false;
+    }
+
+    bool CaptureService::overlayVisibleForTesting() const
+    {
+        for (const auto &state: m_overlays)
+        {
+            if (state.overlay && state.overlay->isVisible())
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     void CaptureService::captureLongRegion(const QRect &logicalRegion, const QString &screenName, const Base::CapturedImage *frozenFrame)

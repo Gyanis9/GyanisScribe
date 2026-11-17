@@ -15,6 +15,7 @@
 #include "Core/Steps/StepSession.h"
 #include "Core/Steps/StepTypes.h"
 #include "Gui/Annotation/AnnotationWindow.h"
+#include "Gui/Annotation/AnnotationView.h"
 #include "Gui/BugReport/BugReportDialog.h"
 #include "Gui/Capture/CaptureOverlay.h"
 #include "Gui/Share/ShareDialog.h"
@@ -455,6 +456,66 @@ namespace GyanisScribe
                 frame.screenName       = screenName;
                 frame.logicalRegion    = logicalRegion;
                 return frame;
+            }
+
+            /// 造一帧左右两半不同颜色的假屏：框到的位置不同，F5 后的画布颜色就不同
+            [[nodiscard]] static Base::CapturedImage makeTwoToneFrame(const QString &screenName, const QRect &logicalRegion, const QColor &left, const QColor &right)
+            {
+                auto frame = makeFrame(screenName, logicalRegion);
+                for (int y = 0; y < frame.image.height(); ++y)
+                {
+                    for (int x = 0; x < frame.image.width(); ++x)
+                    {
+                        frame.image.setPixelColor(x, y, x < frame.image.width() / 2 ? left : right);
+                    }
+                }
+                return frame;
+            }
+
+            /// 开一轮交互截图并框一块：返回画布视图，选框写进 selection
+            Gui::AnnotationView *openFrozenStage(App::CaptureCoordinator &capture, QRect &selection, const QPoint &dragTo = QPoint{30, 25})
+            {
+                capture.startInteractive(App::CaptureIntent::Annotate);
+                auto *overlay = visibleCaptureOverlay();
+                if (overlay == nullptr)
+                {
+                    return nullptr;
+                }
+                const QPoint origin = overlay->geometry().topLeft();
+                QMouseEvent   press{QEvent::MouseButtonPress, QPointF{5, 5}, QPointF{origin + QPoint{5, 5}}, Qt::LeftButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+                QApplication::sendEvent(overlay, &press);
+                QMouseEvent move{QEvent::MouseMove, QPointF{dragTo}, QPointF{origin + dragTo}, Qt::NoButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+                QApplication::sendEvent(overlay, &move);
+                QMouseEvent release{QEvent::MouseButtonRelease, QPointF{dragTo}, QPointF{origin + dragTo}, Qt::LeftButton, Qt::NoButton, Qt::KeyboardModifiers{}};
+                QApplication::sendEvent(overlay, &release);
+
+                auto &window = capture.annotationWindow();
+                auto *view   = window.findChild<Gui::AnnotationView *>();
+                if (view == nullptr)
+                {
+                    return nullptr;
+                }
+                if (!waitUntil([&] { return window.isVisible() && !view->lastPaintRegionForTesting().isEmpty(); }, 3000))
+                {
+                    return nullptr;
+                }
+                selection = view->stageSelectionForTesting();
+                return view;
+            }
+
+            /// 在视图上把选框滑一段再松手：提交后画布与记账一起走
+            static void dragSelectionInView(Gui::AnnotationView &view, const QPoint &delta)
+            {
+                const QRect   selection   = view.stageSelectionForTesting();
+                const QPoint  pressLocal  = view.mapFromGlobal(selection.center());
+                const QPointF pressGlobal = view.mapToGlobal(pressLocal);
+                QMouseEvent   press{QEvent::MouseButtonPress, QPointF{pressLocal}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+                QApplication::sendEvent(&view, &press);
+                QMouseEvent move{QEvent::MouseMove, QPointF{pressLocal + delta}, pressGlobal + QPointF{delta}, Qt::NoButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+                QApplication::sendEvent(&view, &move);
+                QMouseEvent release{QEvent::MouseButtonRelease, QPointF{pressLocal + delta}, pressGlobal + QPointF{delta}, Qt::LeftButton, Qt::NoButton, Qt::KeyboardModifiers{}};
+                QApplication::sendEvent(&view, &release);
+                QApplication::processEvents();
             }
 
             /// 造一帧铺满整块屏的假屏：帧里的区域按屏内坐标记，刷新按屏几何比对
@@ -1812,12 +1873,15 @@ namespace GyanisScribe
     /**
      * @brief 钉住 F5 换上新帧之后，本地裁剪裁的是新帧，且裁剪只缩画布不重抓
      * @details 裁剪改成从当前引擎画布本地裁：F5 之后画布已经是新帧，裁出来自然也是新帧；
-     *          宿主只按 canvasCropped 记账，不再藏窗重抓。
+     *          宿主只按 canvasCropped 记账，不再藏窗重抓。这一轮走窗口截图：不铺整屏静止层，
+     *          本地裁剪仍是小窗那条路（全屏层的选框缩放另有用例）。
      */
     TEST_F(AppControllerFixture, RefreshThenCropUsesTheRefreshedFrame)
     {
         m_frameScreenName = m_realScreenName;
         m_frameColor      = QColor(220, 0, 0);
+        m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+        m_afterAction     = App::CaptureIntent::Annotate;
         makeController();
 
         auto *screen = QGuiApplication::primaryScreen();
@@ -1826,11 +1890,12 @@ namespace GyanisScribe
         const QRect  region = QRect{0, 0, kFrameWidth, kFrameHeight};
         const QColor red    = QColor(220, 0, 0);
         const QColor green  = QColor(0, 200, 0);
-        Core::rememberRegion(*m_settings, Core::RegionHistoryEntry{region, screen->name()});
 
-        auto &window = m_controller->capture().annotationWindow();
-        m_controller->capture().startLastRegion(App::CaptureIntent::Annotate);
+        auto &capture = m_controller->capture();
+        capture.captureForegroundWindow();
+        auto &window = capture.annotationWindow();
         ASSERT_TRUE(window.isVisible()) << "标注窗没开起来，后面的判据无从谈起";
+        EXPECT_FALSE(window.fullScreenStageForTesting()) << "窗口截图不该铺整屏静止层";
         ASSERT_EQ(window.canvas().image.pixelColor(kFrameWidth / 2, kFrameHeight / 2), red) << "起始帧不是那一张红的";
 
         m_source->setFrame(makeFrame(m_frameScreenName, region, green));
@@ -3634,5 +3699,348 @@ namespace GyanisScribe
         EXPECT_TRUE(newToastText(before).isEmpty()) << "没有清场能力时还弹了一条恢复提示，用户无从处理";
         ASSERT_NE(mainWindowOnDesk(), nullptr) << "清标记把启动也阻断掉了";
     }
+
+    /**
+     * @brief 钉住首帧交接：标注窗画出第一帧之前，框选遮罩不许收
+     * @details 遮罩与标注层同源同选框；遮罩先收而标注窗还没画，中间会露出实时桌面，
+     *          看起来就是闪一下。顺序只能靠首帧信号与遮罩可见态这一对现场来判。
+     */
+    TEST_F(AppControllerFixture, OverlayClosesOnlyAfterTheAnnotationFirstFrame)
+    {
+        m_frameScreenName = m_realScreenName;
+        m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+        makeController();
+
+        auto &capture = m_controller->capture();
+        auto &window  = capture.annotationWindow();
+
+        int firstFrames = 0;
+        QObject::connect(&window, &Gui::AnnotationWindow::firstFramePainted, &window, [&] { ++firstFrames; });
+
+        capture.startInteractive(App::CaptureIntent::Annotate);
+        auto *overlay = visibleCaptureOverlay();
+        ASSERT_NE(overlay, nullptr) << "开始框选之后没铺出遮罩";
+
+        const QPoint origin = overlay->geometry().topLeft();
+        QMouseEvent   press{QEvent::MouseButtonPress, QPointF{5, 5}, QPointF{origin + QPoint{5, 5}}, Qt::LeftButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &press);
+        QMouseEvent move{QEvent::MouseMove, QPointF{40, 30}, QPointF{origin + QPoint{40, 30}}, Qt::NoButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &move);
+        QMouseEvent release{QEvent::MouseButtonRelease, QPointF{40, 30}, QPointF{origin + QPoint{40, 30}}, Qt::LeftButton, Qt::NoButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &release);
+
+        ASSERT_TRUE(window.isVisible()) << "框完没把标注窗开起来";
+        EXPECT_TRUE(window.fullScreenStageForTesting()) << "带冻屏的截图没进全屏静止层";
+        auto *view = window.findChild<Gui::AnnotationView *>();
+        ASSERT_NE(view, nullptr);
+        const QRect selected = QRect{origin + QPoint{5, 5}, origin + QPoint{40, 30}}.normalized();
+        EXPECT_EQ(view->stageSelectionForTesting(), selected) << "标注层与遮罩不是同一块选框";
+        if (firstFrames == 0)
+        {
+            EXPECT_NE(visibleCaptureOverlay(), nullptr) << "标注窗首帧还没画，遮罩就收了：中间会露实时桌面";
+        }
+
+        ASSERT_TRUE(waitUntil([&] { return firstFrames > 0; })) << "标注窗一直没有画首帧";
+        EXPECT_TRUE(waitUntil([] { return visibleCaptureOverlay() == nullptr; })) << "首帧之后遮罩仍留着";
+
+        QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(&window, &escape);
+    }
+
+    /**
+     * @brief 钉住选框移动的提交：只报一次、区域记账跟着走、不重抓屏
+     * @details 选框在冻屏上滑完，画布从同一张冻屏里裁出来；宿主拿到的就是新区域，
+     *          既不改窗口也不触发第二次抓屏。
+     */
+    TEST_F(AppControllerFixture, SelectionMoveCommitsOnceAndUpdatesTheRegion)
+    {
+        m_frameScreenName = m_realScreenName;
+        m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+        makeController();
+
+        auto &capture = m_controller->capture();
+        auto &window  = capture.annotationWindow();
+        int   commits = 0;
+        QObject::connect(&window, &Gui::AnnotationWindow::selectionCommitted, &window, [&commits](const QRect &) { ++commits; });
+
+        capture.startInteractive(App::CaptureIntent::Annotate);
+        auto *overlay = visibleCaptureOverlay();
+        ASSERT_NE(overlay, nullptr) << "开始框选之后没铺出遮罩";
+
+        const QPoint origin = overlay->geometry().topLeft();
+        QMouseEvent   press{QEvent::MouseButtonPress, QPointF{5, 5}, QPointF{origin + QPoint{5, 5}}, Qt::LeftButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &press);
+        QMouseEvent move{QEvent::MouseMove, QPointF{40, 30}, QPointF{origin + QPoint{40, 30}}, Qt::NoButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &move);
+        QMouseEvent release{QEvent::MouseButtonRelease, QPointF{40, 30}, QPointF{origin + QPoint{40, 30}}, Qt::LeftButton, Qt::NoButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &release);
+
+        auto *view = window.findChild<Gui::AnnotationView *>();
+        ASSERT_NE(view, nullptr);
+        ASSERT_TRUE(waitUntil([&] { return window.isVisible() && !view->lastPaintRegionForTesting().isEmpty(); }, 3000)) << "全屏层没画出来";
+
+        const QRect initial = view->stageSelectionForTesting();
+        EXPECT_EQ(initial, QRect(5, 5, 36, 26)) << "初始选框与遮罩交下来的不是同一块";
+        const auto callsBefore = m_source->screenCalls;
+
+        const QPoint  pressLocal  = view->mapFromGlobal(initial.center());
+        const QPointF pressGlobal = view->mapToGlobal(pressLocal);
+        QMouseEvent   stagePress{QEvent::MouseButtonPress, QPointF{pressLocal}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(view, &stagePress);
+        QMouseEvent stageMove{QEvent::MouseMove, QPointF{pressLocal + QPoint{10, 0}}, pressGlobal + QPointF{10, 0}, Qt::NoButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(view, &stageMove);
+        QMouseEvent stageRelease{QEvent::MouseButtonRelease, QPointF{pressLocal + QPoint{10, 0}}, pressGlobal + QPointF{10, 0}, Qt::LeftButton, Qt::NoButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(view, &stageRelease);
+        ASSERT_TRUE(waitUntil([&] { return commits > 0; }, 3000)) << "松手没有提交选框";
+
+        EXPECT_EQ(commits, 1) << "一次移动提交了多次";
+        EXPECT_EQ(view->stageSelectionForTesting(), initial.translated(10, 0));
+        EXPECT_EQ(m_source->screenCalls, callsBefore) << "移动选框又抓了一次屏";
+
+        auto *screen = QGuiApplication::primaryScreen();
+        ASSERT_NE(screen, nullptr);
+        const auto history = Core::loadRegionHistory(*m_settings);
+        ASSERT_TRUE(history.has_value());
+        ASSERT_FALSE(history->empty());
+        EXPECT_EQ(history->front().region, Core::screenLocalRegion(initial.translated(10, 0), screen->geometry().topLeft())) << "宿主没有按新选框更新捕获区域";
+
+        QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(&window, &escape);
+    }
+
+    /**
+     * @brief 钉住移动选框后的 F5：按新选框重抓、窗口不动、标注不丢
+     * @details 整屏重抓后从同一张新帧里裁当前选框；如果还按旧区域裁，颜色会落在左半边。
+     */
+    TEST_F(AppControllerFixture, RefreshAfterSelectionMoveRegrabsTheNewRectAndKeepsTheStageStill)
+    {
+        m_frameScreenName = m_realScreenName;
+        m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+        makeController();
+
+        m_source->setFrame(makeTwoToneFrame(m_frameScreenName, m_frameRegion, QColor(200, 0, 0), QColor(0, 180, 0)));
+        auto &capture = m_controller->capture();
+        auto &window  = capture.annotationWindow();
+
+        QRect initial;
+        auto *view = openFrozenStage(capture, initial);
+        ASSERT_NE(view, nullptr) << "全屏层没画出来";
+        ASSERT_EQ(initial, QRect(5, 5, 26, 21)) << "初始选框与遮罩交下来的不是同一块";
+
+        dragSelectionInView(*view, QPoint{30, 0});
+        const QRect movedSelection = initial.translated(30, 0);
+        ASSERT_EQ(view->stageSelectionForTesting(), movedSelection) << "选框没有右移";
+
+        m_source->setFrame(makeTwoToneFrame(m_frameScreenName, m_frameRegion, QColor(200, 200, 0), QColor(0, 200, 200)));
+        const QRect geometry = window.geometry();
+        const auto  calls    = m_source->screenCalls;
+        window.refreshRequested();
+        ASSERT_TRUE(waitUntil([&] { return m_source->screenCalls == calls + 1; }, 3000)) << "F5 没有重抓屏";
+        QApplication::processEvents();
+
+        EXPECT_EQ(window.geometry(), geometry) << "F5 把全屏层窗口挪了";
+        EXPECT_EQ(view->stageSelectionForTesting(), movedSelection) << "F5 改动了选框";
+        const auto canvas = window.canvas().image;
+        EXPECT_EQ(canvas.pixelColor(canvas.width() / 2, canvas.height() / 2), QColor(0, 200, 200)) << "F5 后画布不是新选框里那块";
+    }
+
+    /**
+     * @brief 钉住 F5 换的是整张冻屏：之后再滑选框，背景取自刷新后的那一帧
+     */
+    TEST_F(AppControllerFixture, RefreshUpdatesTheWholeFrozenScreenForLaterMoves)
+    {
+        m_frameScreenName = m_realScreenName;
+        m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+        makeController();
+
+        m_source->setFrame(makeFrame(m_frameScreenName, m_frameRegion, QColor(30, 60, 160)));
+        auto &capture = m_controller->capture();
+        auto &window  = capture.annotationWindow();
+
+        QRect initial;
+        auto *view = openFrozenStage(capture, initial);
+        ASSERT_NE(view, nullptr) << "全屏层没画出来";
+
+        const QColor freshColor{220, 0, 220};
+        m_source->setFrame(makeFrame(m_frameScreenName, m_frameRegion, freshColor));
+        const auto calls = m_source->screenCalls;
+        window.refreshRequested();
+        ASSERT_TRUE(waitUntil([&] { return m_source->screenCalls == calls + 1; }, 3000)) << "F5 没有重抓屏";
+        QApplication::processEvents();
+
+        dragSelectionInView(*view, QPoint{5, 0});
+
+        const QRect movedSelection = view->stageSelectionForTesting();
+        const auto  shot           = view->grab().toImage();
+        EXPECT_EQ(shot.pixelColor(movedSelection.center()), freshColor) << "F5 之后滑选框，背景还是旧的冻屏";
+    }
+
+    /**
+     * @brief 钉住 F5 不动区域历史：移动选框记账的是新区域，刷新只换图不换记账
+     */
+    TEST_F(AppControllerFixture, RefreshAfterSelectionMoveKeepsTheRegionHistoryInSync)
+    {
+        m_frameScreenName = m_realScreenName;
+        m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+        makeController();
+
+        m_source->setFrame(makeFrame(m_frameScreenName, m_frameRegion, QColor(30, 60, 160)));
+        auto &capture = m_controller->capture();
+        auto &window  = capture.annotationWindow();
+
+        QRect initial;
+        auto *view = openFrozenStage(capture, initial);
+        ASSERT_NE(view, nullptr) << "全屏层没画出来";
+
+        dragSelectionInView(*view, QPoint{10, 0});
+
+        auto *screen = QGuiApplication::primaryScreen();
+        ASSERT_NE(screen, nullptr);
+        const QRect movedSelection = initial.translated(10, 0);
+        const auto  expectedLocal  = Core::screenLocalRegion(movedSelection, screen->geometry().topLeft());
+        auto        history        = Core::loadRegionHistory(*m_settings);
+        ASSERT_TRUE(history.has_value());
+        ASSERT_FALSE(history->empty());
+        ASSERT_EQ(history->front().region, expectedLocal) << "移动选框没有更新区域历史";
+
+        const auto calls = m_source->screenCalls;
+        window.refreshRequested();
+        ASSERT_TRUE(waitUntil([&] { return m_source->screenCalls == calls + 1; }, 3000)) << "F5 没有重抓屏";
+
+        history = Core::loadRegionHistory(*m_settings);
+        ASSERT_TRUE(history.has_value());
+        ASSERT_FALSE(history->empty());
+        EXPECT_EQ(history->front().region, expectedLocal) << "F5 改动了区域历史";
+    }
+
+
+/**
+ * @brief 钉住复制品按最终选框切圆角：选框移动过也不是采集时那张的角
+ * @details 画布本身保持方角，切圆发生在交付；复制出去的四角必须透明。
+ */
+TEST_F(AppControllerFixture, CopiedAnnotatedImageKeepsRoundedCornersAtTheFinalSelection)
+{
+    m_frameScreenName = m_realScreenName;
+    m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+    makeController();
+    ASSERT_TRUE(m_settings->setValue(Core::kCaptureRoundCorners, true).has_value()) << "写入圆角开关失败";
+
+    m_source->setFrame(makeFrame(m_frameScreenName, m_frameRegion, QColor(30, 60, 160)));
+    auto &capture = m_controller->capture();
+    auto &window  = capture.annotationWindow();
+
+    QRect initial;
+    auto *view = openFrozenStage(capture, initial);
+    ASSERT_NE(view, nullptr) << "全屏层没画出来";
+    dragSelectionInView(*view, QPoint{10, 0});
+
+    QGuiApplication::clipboard()->clear();
+    QKeyEvent copy{QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier};
+    QApplication::sendEvent(&window, &copy);
+    QApplication::processEvents();
+
+    const QImage copied = QGuiApplication::clipboard()->image();
+    ASSERT_FALSE(copied.isNull()) << "复制没有进剪贴板";
+    EXPECT_EQ(copied.pixelColor(0, 0).alpha(), 0) << "复制品的角还是方的";
+    EXPECT_NE(copied.pixelColor(copied.width() / 2, copied.height() / 2).alpha(), 0) << "切圆把内里也吃掉了";
+    EXPECT_NE(window.canvas().image.pixelColor(0, 0).alpha(), 0) << "画布被提前切了圆角：交付那一层就没得选了";
+}
+
+/**
+ * @brief 钉住保存与贴图用的是同一份圆角装饰：两处都按最终成品切角
+ * @details 保存与贴图各自关窗；两轮之间重开一次全屏层，判据落在盘上那份与贴图窗口里的图上。
+ */
+TEST_F(AppControllerFixture, SavedAndPinnedImagesUseTheSameDecoration)
+{
+    m_frameScreenName = m_realScreenName;
+    m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+    makeController();
+    ASSERT_TRUE(m_settings->setValue(Core::kCaptureRoundCorners, true).has_value()) << "写入圆角开关失败";
+
+    m_source->setFrame(makeFrame(m_frameScreenName, m_frameRegion, QColor(30, 60, 160)));
+    auto &capture = m_controller->capture();
+    auto &window  = capture.annotationWindow();
+
+    // 保存：Ctrl+S 交付后关窗，盘上那一份的角该是透明的
+    QRect initial;
+    auto *view = openFrozenStage(capture, initial);
+    ASSERT_NE(view, nullptr) << "全屏层没画出来";
+    EXPECT_NE(window.canvas().image.pixelColor(0, 0).alpha(), 0) << "画布被提前切了圆角";
+    QKeyEvent save{QEvent::KeyPress, Qt::Key_S, Qt::ControlModifier};
+    QApplication::sendEvent(&window, &save);
+    QApplication::processEvents();
+
+    const auto shotsDirectory = m_root / "shots";
+    QImage     saved;
+    for (int round = 0; round < 50 && saved.isNull(); ++round)
+    {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        if (!std::filesystem::exists(shotsDirectory))
+        {
+            continue;
+        }
+        for (const auto &entry: std::filesystem::directory_iterator(shotsDirectory))
+        {
+            if (entry.is_regular_file())
+            {
+                saved = QImage{QString::fromStdString(entry.path().string())};
+                break;
+            }
+        }
+    }
+    ASSERT_FALSE(saved.isNull()) << "保存没有落盘";
+    EXPECT_EQ(saved.pixelColor(0, 0).alpha(), 0) << "保存的那份角还是方的";
+    EXPECT_NE(saved.pixelColor(saved.width() / 2, saved.height() / 2).alpha(), 0) << "保存那份的内里被切了";
+
+    // 贴图：重开一轮，Ctrl+D 的贴图窗口里应是同一份切角成品
+    view = openFrozenStage(capture, initial);
+    ASSERT_NE(view, nullptr) << "第二轮全屏层没画出来";
+    QKeyEvent pin{QEvent::KeyPress, Qt::Key_D, Qt::ControlModifier};
+    QApplication::sendEvent(&window, &pin);
+
+    QImage pinned;
+    for (int round = 0; round < 50 && pinned.isNull(); ++round)
+    {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        for (auto *widget: QApplication::topLevelWidgets())
+        {
+            auto *pinWindow = qobject_cast<Gui::PinWindow *>(widget);
+            if (pinWindow != nullptr && pinWindow->isVisible())
+            {
+                pinned = pinWindow->image();
+                break;
+            }
+        }
+    }
+    ASSERT_FALSE(pinned.isNull()) << "贴图没有贴上屏";
+    EXPECT_EQ(pinned.pixelColor(0, 0).alpha(), 0) << "贴图那张的角还是方的";
+    EXPECT_NE(pinned.pixelColor(pinned.width() / 2, pinned.height() / 2).alpha(), 0) << "贴图那张的内里被切了";
+}
+
+/**
+ * @brief 钉住窗口截图仍走小窗模型：没有冻屏就不铺整屏，工具栏也留在独立浮层
+ */
+TEST_F(AppControllerFixture, WindowCaptureWithoutFrozenKeepsTheSmallModel)
+{
+    m_frameScreenName = m_realScreenName;
+    m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+    m_afterAction     = App::CaptureIntent::Annotate;
+    makeController();
+
+    auto *screen = QGuiApplication::primaryScreen();
+    ASSERT_NE(screen, nullptr);
+    auto &capture = m_controller->capture();
+    auto &window  = capture.annotationWindow();
+
+    capture.captureForegroundWindow();
+    ASSERT_TRUE(window.isVisible()) << "窗口截图没把标注窗开起来";
+    EXPECT_FALSE(window.fullScreenStageForTesting()) << "窗口截图没有冻屏，却进了全屏层";
+    EXPECT_TRUE(window.toolbar().isWindow()) << "小窗模式的工具栏被收成了子控件";
+    const QRect expected = QRect{screen->geometry().topLeft() + m_frameRegion.topLeft(), m_frameRegion.size()};
+    EXPECT_EQ(window.geometry(), expected) << "窗口截图没有按区域原位开小窗";
+
+    QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+    QApplication::sendEvent(&window, &escape);
+}
 
 } // namespace GyanisScribe

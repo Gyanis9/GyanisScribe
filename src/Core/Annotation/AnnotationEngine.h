@@ -236,6 +236,7 @@ namespace GyanisScribe::Core
          * @details 重写基类接口：界面只拿到矩形，不需要认识工具与图形记录。
          */
         [[nodiscard]] std::optional<QRect> selectionBounds() const override;
+        [[nodiscard]] std::optional<QRect> contentBounds() const override;
 
         /**
          * @brief 选中框的八枚手柄位置，见 IAnnotationEngine::selectionFrame()
