@@ -31,6 +31,11 @@
 #include <optional>
 #include <vector>
 
+// 老 SDK 的 winuser.h 里没有这条显示亲和性（Win10 2004 起才给）：兜底成同值常量，免得整套实时取景编不过
+#ifndef WDA_EXCLUDEFROMCAPTURE
+constexpr DWORD WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+#endif
+
 namespace
 {
     using GyanisScribe::Base::Error;
@@ -564,6 +569,7 @@ namespace GyanisScribe::Platform
                 .sessionNotifications = m_sessionNotificationRegistered,
                 .stepRecorder         = true,
                 .sceneCleanup         = true,
+                .captureExclusion     = true,
         };
     }
 
@@ -678,6 +684,23 @@ namespace GyanisScribe::Platform
         // 这条命令什么也不做，不会像切换语义那样反而把窗口全收起来
         ShowWindow(icons, SW_SHOW);
         return shellMinimizeAll(false);
+    }
+
+    Base::Expected<void> WindowsIntegration::excludeWindowFromCapture(const quintptr windowHandle) const
+    {
+        const auto window = reinterpret_cast<HWND>(windowHandle);
+        if (window == nullptr)
+        {
+            return std::unexpected(Error{ErrorCode::InvalidArgument, Base::uiTextUtf8("要把窗口排除在捕获之外，但拿到的是空句柄")});
+        }
+        // 亲和性设在整扇顶层窗口上：交进来的必须是原生顶层句柄，Qt 的 WId 正是这个口径
+        if (SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE) == FALSE)
+        {
+            const DWORD code = GetLastError();
+            return std::unexpected(Error{ErrorCode::PlatformUnsupported,
+                                         Base::uiFormat(Base::uiTextUtf8("这个窗口不能排除在屏幕捕获之外（Windows 错误 {}）：请改用冻结画面框选"), code)});
+        }
+        return {};
     }
 
     IUIAutomation *WindowsIntegration::uiAutomation() const

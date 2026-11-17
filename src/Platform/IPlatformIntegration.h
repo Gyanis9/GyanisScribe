@@ -131,6 +131,19 @@ namespace GyanisScribe::Platform
         }
 
         /**
+         * @brief 把一个顶层窗口排除在屏幕捕获之外
+         * @param windowHandle Qt 的 WId（原生窗口句柄）
+         * @return 成功返回空载荷；平台不支持或系统调用失败时返回带中文原因的错误
+         * @details 实时取景时遮罩盖满屏，不排除就会被抓进下一帧。默认实现回绝；
+         *          Windows 那一份用 WDA_EXCLUDEFROMCAPTURE，让捕获看到窗口底下的真实桌面。
+         */
+        [[nodiscard]] virtual Base::Expected<void> excludeWindowFromCapture(quintptr windowHandle) const
+        {
+            static_cast<void>(windowHandle);
+            return std::unexpected(Base::Error{Base::ErrorCode::PlatformUnsupported, Base::uiTextUtf8("本平台不支持把窗口排除在屏幕捕获之外，请改用冻结画面框选")});
+        }
+
+        /**
          * @brief 光标处一摞界面元素，从最深一级往上排到所在窗口的根
          * @param globalLogicalPoint 全局逻辑坐标
          * @param excludeWindowHandles 命中到这几位里的窗口直接跳过：截图时把自家的遮罩窗交进来，

@@ -85,6 +85,17 @@ namespace GyanisScribe::Platform
         [[nodiscard]] Base::Expected<void> setSceneCleared(bool cleared) override;
 
         /**
+         * @brief 把顶层窗口排除在屏幕捕获之外，见 IPlatformIntegration::excludeWindowFromCapture()
+         * @param windowHandle Qt 的 WId（原生窗口句柄）
+         * @return 成功返回空载荷；句柄为空或系统调用失败时返回带中文原因的错误
+         * @details 覆写接口的默认实现（默认一律回「本平台不支持」）：置 WDA_EXCLUDEFROMCAPTURE 这条显示亲和性，
+         *          捕获拿到的是窗口底下的真实桌面而不是窗口自己。
+         * @note 系统拒绝时（老系统、受保护的窗口、当前会话没这个权限）不假装成功：文案指用户改用冻结画面框选，
+         *       实时取景这一档不可用，截图那条路照旧。
+         */
+        [[nodiscard]] Base::Expected<void> excludeWindowFromCapture(quintptr windowHandle) const override;
+
+        /**
          * @brief 光标处的界面元素，见 IPlatformIntegration::elementChainAtPoint()
          * @param globalLogicalPoint 全局逻辑坐标
          * @param excludeWindowHandles 命中到这几扇窗就直接跳过，往下找下一扇

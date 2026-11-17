@@ -632,3 +632,35 @@ TEST(Win32Autostart, QuotesTheExecutablePathForTheRunKey)
     EXPECT_TRUE(autostartCommandLine(QString{}).isEmpty()) << "取不到路径时交回空串，让调用方去报错";
     EXPECT_TRUE(autostartCommandLine(QStringLiteral("   ")).isEmpty()) << "纯空白不算路径";
 }
+
+/**
+ * @brief 钉住「把顶层窗口排除在屏幕捕获之外」的能力位与实际给果同解
+ * @details 实时取景的遮罩盖满整屏，不排除就会被抓进下一帧，用户看到的实时画面里永远压着一块假桌面。
+ *          判据是读回窗口的显示亲和性：报成功而系统里那一位没变，实时取景照样是糊的，
+ *          所以光看调用返回值不够，得问系统要回来。
+ */
+TEST(PlatformIntegration, CaptureExclusionCapabilityMatchesTheOutcome)
+{
+    ensureApplication();
+    if (QGuiApplication::screens().isEmpty())
+    {
+        GTEST_SKIP() << "这个环境没有屏幕，建不出可排除的顶层窗口";
+    }
+
+    const auto integration = createPlatformIntegration();
+    ASSERT_TRUE(integration->capabilities().captureExclusion) << "Windows 能力位没开：截图遮罩不会启用实时取景";
+
+    QWidget window;
+    window.setWindowTitle(QStringLiteral("GyanisScribe capture exclusion probe"));
+    window.resize(120, 80);
+    window.show();
+    QApplication::processEvents();
+    ASSERT_NE(window.winId(), 0U) << "窗口没有原生句柄，排除无处可落";
+
+    const auto excluded = integration->excludeWindowFromCapture(static_cast<quintptr>(window.winId()));
+    ASSERT_TRUE(excluded) << "排除调用失败：" << excluded.error().message;
+
+    DWORD affinity = 0;
+    ASSERT_TRUE(GetWindowDisplayAffinity(reinterpret_cast<HWND>(window.winId()), &affinity)) << "读不回窗口的显示亲和性";
+    EXPECT_EQ(affinity, static_cast<DWORD>(WDA_EXCLUDEFROMCAPTURE));
+}

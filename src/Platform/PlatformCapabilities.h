@@ -29,6 +29,7 @@ namespace GyanisScribe::Platform
         bool sessionNotifications = false; ///< 锁屏/解锁会话通知：回溯缓冲按它决定能不能安全启用
         bool stepRecorder         = false; ///< 记录操作步骤的全局输入监听：Windows 有低级鼠标钩子与前台窗口事件，界面按它决定要不要给记录入口
         bool sceneCleanup         = false; ///< 清场截图：Windows 能隐藏桌面图标并最小化全部窗口，其余平台按它把入口收起
+        bool captureExclusion     = false; ///< 能把顶层窗口排除在屏幕捕获之外：Windows 用 SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)，实时取景的遮罩靠它不被抓进下一帧
     };
 
 } // namespace GyanisScribe::Platform
