@@ -96,6 +96,30 @@ namespace
         [[nodiscard]] Expected<CapturedImage> tryGrabScreen(const QString &screenName) const override
         {
             tryGrabScreens.push_back(screenName);
+            return takeQueuedTryGrab();
+        }
+
+        /// 实时取景那条入口：默认与 tryGrabScreen 同解；tryGrabError 非空时直接交失败（判失败上限用）
+        [[nodiscard]] Expected<CapturedImage> tryGrabScreenNonBlocking(const QString &screenName) const override
+        {
+            tryGrabScreens.push_back(screenName);
+            if (tryGrabError)
+            {
+                return std::unexpected(*tryGrabError);
+            }
+            return takeQueuedTryGrab();
+        }
+
+        bool                               supportsNonBlocking = false;
+        mutable std::vector<QString>       tryGrabScreens;
+        mutable std::vector<CapturedImage> tryQueue;
+        Expected<CapturedImage>            tryGrabResult{makeFrame()};
+        std::optional<Error>               tryGrabError;
+
+    private:
+        /// 队列非空按帧交，否则交固定那份；两条实时入口共用同一套「下一帧」语义
+        [[nodiscard]] Expected<CapturedImage> takeQueuedTryGrab() const
+        {
             if (!tryQueue.empty())
             {
                 auto next = tryQueue.front();
@@ -105,10 +129,7 @@ namespace
             return tryGrabResult;
         }
 
-        bool                               supportsNonBlocking = false;
-        mutable std::vector<QString>       tryGrabScreens;
-        mutable std::vector<CapturedImage> tryQueue;
-        Expected<CapturedImage>            tryGrabResult{makeFrame()};
+    public:
 
         mutable std::vector<CapturedImage>              screenQueue;
         mutable std::vector<QString>                    requestedScreens;
@@ -1081,7 +1102,12 @@ TEST_F(CaptureServiceFixture, LivePreviewRefreshesTheOverlayOnDemand)
     ASSERT_TRUE(service.livePreviewActiveForTesting()) << "三种条件都满足，实时取景没启动";
 
     service.refreshLiveFrames();
-    ASSERT_EQ(source.tryGrabScreens.size(), static_cast<std::size_t>(QGuiApplication::screens().size())) << "没有按屏名去取实时帧";
+    const auto screens = QGuiApplication::screens();
+    ASSERT_EQ(source.tryGrabScreens.size(), static_cast<std::size_t>(screens.size())) << "没有按屏名去取实时帧";
+    for (auto index = 0; index < screens.size(); ++index)
+    {
+        EXPECT_EQ(source.tryGrabScreens[static_cast<std::size_t>(index)], screens[index]->name()) << "抓的不是这块屏，多显示器下会把邻屏的画面换上来";
+    }
     EXPECT_EQ(overlay->backgroundImage().pixelColor(0, 0), QColor(0, 0, 255)) << "新帧没有换到遮罩上";
     service.cancelInteractive();
 }
@@ -1228,6 +1254,44 @@ TEST_F(CaptureServiceFixture, LivePreviewStopsAfterCancelAndDoesNotRunForLongCap
     service.startLongCapture();
     EXPECT_FALSE(service.livePreviewActiveForTesting()) << "长截图首帧要冻帧，不该开实时取景";
     service.cancelLongCapture();
+}
+
+/**
+ * @brief 钉住失败上限：连续 3 次拿不到实时帧就停表，之后不再去抓
+ * @details 锁屏、拔屏、远程会话这类环境下抓帧会一直失败；每 33ms 重试一次既不产出画面，
+ *          还占着 GUI 线程。到上限之后槽位停在最后一帧，计时器必须停，且下一次 refresh 不再抓。
+ */
+TEST_F(CaptureServiceFixture, LivePreviewStopsAfterRepeatedGrabFailures)
+{
+    if (QGuiApplication::screens().isEmpty())
+    {
+        GTEST_SKIP() << "这个环境没有屏幕可枚举，铺不出遮罩";
+    }
+    SettingsStore           settings(m_iniFile);
+    FakeCaptureSource       source;
+    FakePlatformIntegration fake;
+    source.supportsNonBlocking              = true;
+    fake.capabilitiesValue.captureExclusion = true;
+    source.tryGrabError                     = Error{ErrorCode::ScreenUnavailable, "替身：实时帧拿不到"};
+    CaptureService service(source, settings, fake);
+
+    service.startInteractive();
+    ASSERT_TRUE(findOverlay() != nullptr);
+    ASSERT_TRUE(service.livePreviewActiveForTesting()) << "三种条件都满足，实时取景没启动";
+
+    // 前两次失败还不够：一次坏帧不该把整块屏停掉
+    service.refreshLiveFrames();
+    service.refreshLiveFrames();
+    EXPECT_TRUE(service.livePreviewActiveForTesting()) << "失败还没到上限就停了实时取景";
+
+    // 第三次到上限：这块屏停在最后一帧，计时器一起停
+    service.refreshLiveFrames();
+    EXPECT_FALSE(service.livePreviewActiveForTesting()) << "连续 3 次抓帧失败还在按 33ms 重试";
+
+    const auto grabs = source.tryGrabScreens.size();
+    service.refreshLiveFrames();
+    EXPECT_EQ(source.tryGrabScreens.size(), grabs) << "槽位已经停掉还在抓帧";
+    service.cancelInteractive();
 }
 
 /**

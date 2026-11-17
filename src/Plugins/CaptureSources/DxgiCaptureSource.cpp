@@ -470,12 +470,17 @@ namespace GyanisScribe::Plugins
 
     Base::Expected<Base::CapturedImage> DxgiCaptureSource::grabScreen(const QString &screenName) const
     {
-        return grabScreenImpl(screenName, kAcquireTimeoutMs, "DXGI 抓帧", FallbackLogMode::EveryOccurrence);
+        return grabScreenImpl(screenName, kAcquireTimeoutMs, "DXGI 抓帧", FallbackLogMode::EveryOccurrence, true);
     }
 
     Base::Expected<Base::CapturedImage> DxgiCaptureSource::tryGrabScreen(const QString &screenName) const
     {
-        return grabScreenImpl(screenName, kTryGrabTimeoutMs, "回溯抓帧", FallbackLogMode::OnTransition);
+        return grabScreenImpl(screenName, kTryGrabTimeoutMs, "回溯抓帧", FallbackLogMode::OnTransition, true);
+    }
+
+    Base::Expected<Base::CapturedImage> DxgiCaptureSource::tryGrabScreenNonBlocking(const QString &screenName) const
+    {
+        return grabScreenImpl(screenName, kTryGrabTimeoutMs, "实时取景抓帧", FallbackLogMode::OnTransition, false);
     }
 
     bool DxgiCaptureSource::supportsNonBlockingGrab() const noexcept
@@ -485,7 +490,7 @@ namespace GyanisScribe::Plugins
     }
 
     Base::Expected<Base::CapturedImage> DxgiCaptureSource::grabScreenImpl(const QString &screenName, const unsigned int timeoutMs, const std::string_view logTag,
-                                                                          const FallbackLogMode logMode) const
+                                                                          const FallbackLogMode logMode, const bool allowQtFallback) const
     {
         const auto resolved = resolveTargetScreen(screenName);
         if (!resolved)
@@ -508,6 +513,13 @@ namespace GyanisScribe::Plugins
                 Base::Logger::warning(message);
             }
         };
+        // 实时取景这条入口拿不到 DXGI 时交回原因，不回落 Qt：那一次 Qt 抓帧会阻塞界面线程，
+        // 按 30fps 排正好触发实时取景要防的卡顿。失败由调用方按连续失败计数收掉
+        const auto nonBlockingError = []
+        {
+            return Base::Expected<Base::CapturedImage>(std::unexpected(
+                    Base::Error{Base::ErrorCode::ScreenUnavailable, Base::uiTextUtf8("实时取景这一帧拿不到 DXGI 画面（受保护内容或远程会话），不回落 Qt 以免阻塞界面")}));
+        };
 
         // 原点按 Qt 报的原生坐标原样保留、只放大尺寸：DXGI 的输出坐标与它同一套原点
         const QRect physicalRect = Core::physicalScreenRect(target->geometry(), target->devicePixelRatio());
@@ -515,6 +527,11 @@ namespace GyanisScribe::Plugins
         const auto grabbed = m_duplicator->tryGrab(physicalRect, timeoutMs);
         if (!grabbed)
         {
+            if (!allowQtFallback)
+            {
+                reportFallback(std::format("{}拿不到 DXGI 画面，不回落 Qt：{}", logTag, grabbed.error().message));
+                return nonBlockingError();
+            }
             // 降级不是错误：这台机器/这一刻这套原语用不了，Qt 那一份能抓就给用户抓到
             reportFallback(std::format("{}回落到 Qt：{}", logTag, grabbed.error().message));
             return m_qtFallback->grabScreen(target->name());
@@ -522,6 +539,11 @@ namespace GyanisScribe::Plugins
 
         if (Dxgi::resolveFrameDisposition(Core::imageLooksAllBlack(*grabbed)) == Dxgi::FrameDisposition::FallbackToQt)
         {
+            if (!allowQtFallback)
+            {
+                reportFallback(std::format("{}拿到全黑帧，不回落 Qt", logTag));
+                return nonBlockingError();
+            }
             reportFallback(std::format("{}拿到全黑帧，改用 Qt 抓帧一次", logTag));
             const auto fallback = m_qtFallback->grabScreen(target->name());
             if (fallback)

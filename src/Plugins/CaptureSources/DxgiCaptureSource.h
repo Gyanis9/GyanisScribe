@@ -85,6 +85,15 @@ namespace GyanisScribe::Plugins
         [[nodiscard]] bool supportsNonBlockingGrab() const noexcept override;
 
         /**
+         * @brief 实时取景用的一帧，见 Core::IScreenCaptureSource::tryGrabScreenNonBlocking()
+         * @param screenName 目标屏幕名；空串表示「光标所在那块」
+         * @return 成功返回当前或最近一帧；DXGI 拿不到时交回原因，不回落 Qt
+         * @details 回落 Qt 的那一次抓帧会阻塞界面线程，正好毁掉实时取景要保的流畅；
+         *          这条入口因此只走 DXGI 的 0 超时取帧，拿不到就交给调用方按失败计数。
+         */
+        [[nodiscard]] Base::Expected<Base::CapturedImage> tryGrabScreenNonBlocking(const QString &screenName) const override;
+
+        /**
          * @brief 抓一个窗口，见 Core::IScreenCaptureSource::grabWindow()
          * @param windowHandle 平台窗口句柄
          * @return 转发给 Qt 那一份的结果
@@ -108,13 +117,15 @@ namespace GyanisScribe::Plugins
 
         /**
          * @brief 抓一块屏的公共实现
-         * @param screenName 目标屏幕名；空串表示光标所在那块
+         * @param screenName 目标屏幕名；空串表示「光标所在那块」
          * @param timeoutMs 等新帧的上限，毫秒；0 表示只取已就绪的帧
          * @param logTag 日志前缀，点名是哪条抓帧路径
          * @param logMode 回落日志的密度
-         * @return 成功返回整帧；DXGI 抓不到时回落 Qt，两者都失败时交回 Qt 的原因
+         * @param allowQtFallback 假表示 DXGI 拿不到就交回原因、不回落 Qt（实时取景那条路：Qt 抓帧会阻塞）
+         * @return 成功返回整帧；DXGI 抓不到时按 allowQtFallback 决定回落 Qt 还是交回原因
          */
-        [[nodiscard]] Base::Expected<Base::CapturedImage> grabScreenImpl(const QString &screenName, unsigned int timeoutMs, std::string_view logTag, FallbackLogMode logMode) const;
+        [[nodiscard]] Base::Expected<Base::CapturedImage> grabScreenImpl(const QString &screenName, unsigned int timeoutMs, std::string_view logTag, FallbackLogMode logMode,
+                                                                        bool allowQtFallback) const;
 
         std::unique_ptr<DxgiScreenDuplicator> m_duplicator;                    ///< 设备与每块屏的重复接口
         std::unique_ptr<QScreenCaptureSource> m_qtFallback;                    ///< 窗口抓取、指针与降级都走它

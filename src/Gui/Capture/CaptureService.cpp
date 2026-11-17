@@ -225,7 +225,7 @@ namespace GyanisScribe::Gui
         QObject::connect(overlay, &CaptureOverlay::dismissed, this, &CaptureService::cancelInteractive);
 
         // 槽位照记，但这一轮不取实时帧：回溯帧是历史画面，它就是这一轮的「最新帧」
-        m_overlays.push_back(OverlayState{overlay, screen->name(), frame.logicalRegion, frame.devicePixelRatio, frame, 0, false});
+        m_overlays.push_back(OverlayState{overlay, screen->name(), frame, 0, false});
         overlay->show();
         overlay->activateWindow();
     }
@@ -370,8 +370,8 @@ namespace GyanisScribe::Gui
                                      }
                                  });
             }
-            // 槽位连同屏名、几何与这一张冻帧一起记：确认时从这里取最新一帧，收遮罩时一起清
-            m_overlays.push_back(OverlayState{overlay, screenName, screen->geometry(), screen->devicePixelRatio(), *frame, 0, false});
+            // 槽位连同屏名与这一张冻帧一起记：确认时从这里取最新一帧，收遮罩时一起清
+            m_overlays.push_back(OverlayState{overlay, screenName, *frame, 0, false});
             overlay->show();
             overlay->activateWindow();
         }
@@ -491,13 +491,13 @@ namespace GyanisScribe::Gui
             {
                 continue;
             }
-            const auto frame = m_source.tryGrabScreen(state.screenName);
+            const auto frame = m_source.tryGrabScreenNonBlocking(state.screenName);
             if (!frame)
             {
                 if (++state.consecutiveFailures >= kLivePreviewFailureLimit)
                 {
                     state.live = false;
-                    Base::Logger::warning(std::format("实时取景连续 {} 次抓帧失败，这块屏回落到冻帧：{}", state.consecutiveFailures, frame.error().message));
+                    Base::Logger::warning(std::format("实时取景连续 {} 次抓帧失败，这块屏停在最后一帧，实时取景已停止：{}", state.consecutiveFailures, frame.error().message));
                 }
                 anyLive = anyLive || state.live;
                 continue;

@@ -195,13 +195,11 @@ namespace GyanisScribe::Gui
         [[nodiscard]] bool livePreviewActiveForTesting() const;
 
     private:
-        /// 一块屏的遮罩连同它的实时取景状态：屏名、几何与最后一帧都留在这里，收遮罩时一起清
+        /// 一块屏的遮罩连同它的实时取景状态：屏名、最后一帧与失败计数都留在这里，收遮罩时一起清
         struct OverlayState
         {
             QPointer<CaptureOverlay> overlay;
             QString                  screenName;
-            QRect                    screenGeometry;
-            qreal                    devicePixelRatio = 1.0;
             Base::CapturedImage      latest;
             int                      consecutiveFailures = 0;
             bool                     live                = false;
