@@ -1110,6 +1110,12 @@ TEST_F(CaptureServiceFixture, LivePreviewRefreshesTheOverlayOnDemand)
         EXPECT_EQ(source.tryGrabScreens[static_cast<std::size_t>(index)], screens[index]->name()) << "抓的不是这块屏，多显示器下会把邻屏的画面换上来";
     }
     EXPECT_EQ(overlay->backgroundImage().pixelColor(0, 0), QColor(0, 0, 255)) << "新帧没有换到遮罩上";
+    EXPECT_EQ(fake.excludeCalls, static_cast<int>(screens.size())) << "排除没有逐张遮罩去调，漏掉的那张会被拍进实时帧";
+    EXPECT_NE(fake.lastExcludedWindow, quintptr{0}) << "排除交的是空句柄，等于没排除";
+    // 缓存键没变的那一支：同一帧再来一次不能再换底图，否则每个 tick 都白整窗重绘
+    const auto backgroundKey = overlay->backgroundImage().cacheKey();
+    service.refreshLiveFrames();
+    EXPECT_EQ(overlay->backgroundImage().cacheKey(), backgroundKey) << "缓存键没变却换了底图";
     service.cancelInteractive();
 }
 

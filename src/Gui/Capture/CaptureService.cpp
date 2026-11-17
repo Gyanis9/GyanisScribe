@@ -508,13 +508,12 @@ namespace GyanisScribe::Gui
                 anyLive = true;
                 continue;
             }
-            if (!(state.latest.image == frame->image))
+            // 先按旧帧判像素，再把新帧收进槽位：先赋值会让两边指向同一份图，比较永远相等
+            const bool pixelsChanged = !(state.latest.image == frame->image);
+            state.latest             = *frame;
+            if (pixelsChanged)
             {
-                state.latest = *frame;
                 state.overlay->setLiveBackground(state.latest.image);
-            } else
-            {
-                state.latest = *frame;
             }
             anyLive = true;
         }

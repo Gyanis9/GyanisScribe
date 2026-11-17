@@ -731,7 +731,7 @@ namespace GyanisScribe::Gui
         // 还没框的时候把悬停认出的那一块当预览画出来：不亮这块，用户就只能靠猜知道点一下会不会中
         const auto shown = region.isNull() ? m_hoveredRegion.value_or(QRect{}) : region;
 
-        painter.drawImage(QRect{QPoint{0, 0}, size()}, m_background);
+        painter.drawImage(widgetRect, m_background);
 
         // 压暗层用四块矩形围出选区，而不是建偶奇路径：四块矩形是这里最省事也最不容易画错形状的做法
         painter.setPen(Qt::NoPen);

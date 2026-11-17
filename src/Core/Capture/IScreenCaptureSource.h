@@ -60,7 +60,8 @@ namespace GyanisScribe::Core
          * @brief 实时取景用的一帧：不落到会阻塞的回落路径
          * @param screenName 目标屏幕名；空串表示「光标所在那块」
          * @return 成功返回当前或最近一帧；DXGI 取不到时返回原因而不是回落 Qt
-         * @details 默认转调 tryGrabScreen()；只有 supportsNonBlockingGrab() 为真的来源才会被实时取景调用。
+         * @details 默认实现转调 tryGrabScreen()；只有 supportsNonBlockingGrab() 为真的来源才会被实时取景调用，
+         *          真正不阻塞的来源必须覆写这一条，不能靠默认实现。
          */
         [[nodiscard]] virtual Base::Expected<Base::CapturedImage> tryGrabScreenNonBlocking(const QString &screenName) const
         {
@@ -68,9 +69,11 @@ namespace GyanisScribe::Core
         }
 
         /**
-         * @brief 这份来源的 tryGrabScreen() 会不会阻塞
-         * @return true 表示 0 超时抓帧不会卡住调用线程；默认假
-         * @details 实时取景只在真时启用：Qt 的 GDI 回落一次要几十毫秒，按 30fps 排会把界面拖住。
+         * @brief 这份来源的 tryGrabScreenNonBlocking() 会不会阻塞
+         * @return true 表示 tryGrabScreenNonBlocking() 不会卡住调用线程；默认假
+         * @details 默认实现只是转调 tryGrabScreen()，可能落到会阻塞的抓帧路径；DXGI 的覆写为真，
+         *          它的实时取景入口取不到画面时返回失败、从不回落 Qt。实时取景只在真时启用：
+         *          Qt 的 GDI 回落一次要几十毫秒，按 30fps 排会把界面拖住。
          */
         [[nodiscard]] virtual bool supportsNonBlockingGrab() const noexcept
         {

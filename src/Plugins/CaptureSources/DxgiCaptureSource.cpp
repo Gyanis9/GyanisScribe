@@ -485,7 +485,8 @@ namespace GyanisScribe::Plugins
 
     bool DxgiCaptureSource::supportsNonBlockingGrab() const noexcept
     {
-        // 桌面重复的 0 超时抓帧在静态画面直接交缓存；即使内部回落到 Qt，能力位仍描述这条主路径
+        // 能力位描述的是实时取景入口：tryGrabScreenNonBlocking() 取不到 DXGI 画面就报失败，
+        // 从不回落 Qt，因此这条入口不会阻塞；tryGrabScreen() 的全黑回落仍会阻塞，与它无关
         return true;
     }
 

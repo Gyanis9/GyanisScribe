@@ -246,7 +246,9 @@ TEST_F(RewindCaptureGate, P99Under16Ms)
  * @brief 钉住 WDA_EXCLUDEFROMCAPTURE 在 DXGI 抓帧里的效果
  * @details 先不排除：置顶的品红窗必须出现在帧里（对照组，证明探针抓的是当前桌面）；
  *          再排除它、把另一块置顶窗从青改成黄强制出一帧：品红必须从帧里消失。
- *          抓不到新帧就跳过：那种环境证不了排除与否，不能把「没验到」当「通过」。
+ *          两次取样都走实时取景那条不回落 Qt 的入口：grabScreen 在 DXGI 失败或全黑时会改用
+ *          Qt/GDI 抓帧，那样的帧即便有信号色也只能证明 GDI 的行为，证不了 DXGI 是否会拍进遮罩。
+ *          抓不到新帧就判失败：那种环境证不了排除与否，不能把「没验到」当「通过」。
  */
 TEST_F(DxgiCaptureSourceFixture, ExcludedTopMostWindowIsMissingFromDxgiCapture)
 {
@@ -311,7 +313,8 @@ TEST_F(DxgiCaptureSourceFixture, ExcludedTopMostWindowIsMissingFromDxgiCapture)
     {
         for (int attempt = 0; attempt < 40; ++attempt)
         {
-            const auto frame = source.grabScreen(screen->name());
+            // 实时取景入口取不到 DXGI 时只报失败、不回落 Qt：能拿到帧就一定是 DXGI 拍的
+            const auto frame = source.tryGrabScreenNonBlocking(screen->name());
             if (!frame)
             {
                 return false;

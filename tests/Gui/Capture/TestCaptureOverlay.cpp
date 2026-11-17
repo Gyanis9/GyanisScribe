@@ -1608,6 +1608,11 @@ TEST_F(CaptureOverlayFixture, LiveBackgroundSwapsPixelsAndRepaintsTheWholeOverla
     auto overlay = makeOverlay();
     overlay->show();
     QApplication::processEvents();
+    // 先落一次局部重绘：show() 之后整窗区域会一直留在这里，若不把它盖掉，
+    // setLiveBackground 漏掉 update() 时下面那条「整窗」断言仍会读着上次的全量区域假绿
+    overlay->update(QRect{0, 0, 10, 10});
+    QApplication::processEvents();
+    ASSERT_NE(overlay->lastPaintRegionForTesting().boundingRect(), overlay->rect()) << "局部重绘没生效，整窗断言分不出「没重绘」";
 
     QImage next(kScreenGeometry.size(), QImage::Format_ARGB32_Premultiplied);
     next.fill(QColor(0, 0, 255));
