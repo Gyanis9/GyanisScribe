@@ -187,15 +187,17 @@ namespace
         /// globalHotkeys 默认给真值：这一份装置要测的是「能改」那一格，不能改的那一格由用例自己关掉它
         /// uiElements 默认关：动作条的元素拾取按钮只在能力位为真的平台上出现
         /// sceneCleanup 默认关：清场入口只在真有桌面操作后端的平台上出现
+        /// captureExclusion 默认关：实时取景那一格只在能把遮罩排除在捕获之外的平台上可点，要用例自己打开它
         /// 能力表同时留在 m_capabilities 里：动作条的用例要按同一份表算出应当落点的条目
-        void makeWindow(const bool globalHotkeys = true, const bool uiElements = false, const bool sceneCleanup = false)
+        void makeWindow(const bool globalHotkeys = true, const bool uiElements = false, const bool sceneCleanup = false, const bool captureExclusion = false)
         {
-            m_integration                = GyanisScribe::Platform::createPlatformIntegration();
-            m_capabilities               = GyanisScribe::Platform::PlatformCapabilities{};
-            m_capabilities.globalHotkeys = globalHotkeys;
-            m_capabilities.uiElements    = uiElements;
-            m_capabilities.sceneCleanup  = sceneCleanup;
-            m_window                     = std::make_unique<MainWindow>(*m_store, *m_theme, *m_icons, *m_historyStore, *m_memoryIndex, m_capabilities, *m_integration);
+            m_integration                   = GyanisScribe::Platform::createPlatformIntegration();
+            m_capabilities                  = GyanisScribe::Platform::PlatformCapabilities{};
+            m_capabilities.globalHotkeys    = globalHotkeys;
+            m_capabilities.uiElements       = uiElements;
+            m_capabilities.sceneCleanup     = sceneCleanup;
+            m_capabilities.captureExclusion = captureExclusion;
+            m_window                        = std::make_unique<MainWindow>(*m_store, *m_theme, *m_icons, *m_historyStore, *m_memoryIndex, m_capabilities, *m_integration);
             m_window->setAttribute(Qt::WA_DontShowOnScreen);
         }
 
@@ -307,7 +309,7 @@ namespace
         const std::vector<Expectation> expectations = {
                 Expectation{MainWindowPage::General, {"界面语言", "历史记录条数上限", "历史记录保留天数", "截图记忆", "左键单击", "中键单击", "导出配置", "导入配置"}, true},
                 Expectation{MainWindowPage::Capture,
-                            {"截图完成后", "截图延时", "截图输出目录", "颜色复制格式", "窗口检测排除程序", "自动保存所有截图", "截图音效", "输出边框", "输出投影"},
+                            {"截图完成后", "截图延时", "实时取景", "截图输出目录", "颜色复制格式", "窗口检测排除程序", "自动保存所有截图", "截图音效", "输出边框", "输出投影"},
                             true},
                 Expectation{MainWindowPage::Annotation, {"默认线宽", "默认字号", "空白画布背景"}, true},
                 Expectation{MainWindowPage::Pin, {"默认不透明度", "吸附距离", "禁止拖边调整大小"}, true},
@@ -1273,6 +1275,41 @@ namespace
 
         const auto cleared = makeStore();
         EXPECT_FALSE(cleared->boolValue(GyanisScribe::Core::kCaptureShowInfoPanel, true)) << "关掉没写回 Capture/ShowInfoPanel";
+    }
+
+    /**
+     * @brief 钉住「实时取景」默认开、并写进截图那一路要读的键
+     * @details 默认必须开：关掉即整屏冻结，框选时截到的是按下热键那一刻的画面。
+     *          写端写的是别的键也能全绿，所以两侧都用同一个常量名核对。
+     */
+    TEST_F(MainWindowFixture, LivePreviewRowDefaultsOnAndWritesTheKeyCaptureReads)
+    {
+        makeWindow(true, false, false, true);
+        m_window->open(MainWindowPage::Capture);
+        auto *check = qobject_cast<QCheckBox *>(controlInCurrentPage("实时取景"));
+        ASSERT_NE(check, nullptr) << "截图页没有「实时取景」这一格";
+        EXPECT_TRUE(check->isEnabled()) << "平台能排除窗口时这一格必须可点";
+        EXPECT_TRUE(check->isChecked()) << "默认档该是开：点截图后画面要实时变化";
+
+        check->setChecked(false);
+        EXPECT_FALSE(makeStore()->boolValue(GyanisScribe::Core::kCaptureLivePreview, true)) << "关掉没写进截图那一路读的键";
+
+        check->setChecked(true);
+        EXPECT_TRUE(makeStore()->boolValue(GyanisScribe::Core::kCaptureLivePreview, false)) << "重新打开没写回键";
+    }
+
+    /**
+     * @brief 钉住平台排不掉遮罩时这一格是灰的、且悬停能说出原因
+     * @details 能点但不起作用的开关比灰掉更糟：用户勾上以后会以为实时取景生效了。
+     */
+    TEST_F(MainWindowFixture, LivePreviewRowIsDisabledWithoutTheCaptureExclusionCapability)
+    {
+        makeWindow();
+        m_window->open(MainWindowPage::Capture);
+        auto *check = qobject_cast<QCheckBox *>(controlInCurrentPage("实时取景"));
+        ASSERT_NE(check, nullptr);
+        EXPECT_FALSE(check->isEnabled()) << "平台不支持排除时这一格还能点，用户会以为实时取景生效了";
+        EXPECT_FALSE(check->toolTip().isEmpty()) << "灰掉时必须说明原因与替代做法";
     }
 
     /**

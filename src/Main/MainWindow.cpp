@@ -763,6 +763,28 @@ namespace
     }
 
     /**
+     * @brief 「实时取景」那一格：平台排不掉遮罩时灰掉，并把原因写进悬停说明
+     * @param settings 配置存储
+     * @param capabilities 平台能力表：captureExclusion 为假时这一格不可点
+     * @return 归调用方所有的复选框
+     * @details 能点却不起作用的开关比灰掉更糟：用户勾上之后会以为实时取景生效了，
+     *          结果框选时画面照样冻着。所以能力位为假时连默认档也不提，直接换成原因。
+     */
+    QCheckBox *makeLivePreviewCheck(Core::ISettingsStore &settings, const GyanisScribe::Platform::PlatformCapabilities &capabilities)
+    {
+        auto *check = makeSettingCheck(settings, Core::kCaptureLivePreview, Core::kDefaultCaptureLivePreview,
+                                       GyanisScribe::Base::uiText("框选时持续刷新屏幕内容"), GyanisScribe::Base::uiText("实时取景"),
+                                       GyanisScribe::Base::uiText("开启后框选期间屏幕内容持续刷新，确认时取最新一帧；关闭后整屏冻结，可截住菜单与悬停提示。"
+                                                                  "需要平台支持把遮罩排除在屏幕捕获之外。"));
+        if (!capabilities.captureExclusion)
+        {
+            check->setEnabled(false);
+            check->setToolTip(GyanisScribe::Base::uiText("本平台不支持实时取景：框选时整屏冻结。"));
+        }
+        return check;
+    }
+
+    /**
      * @brief 界面语言下拉：档位读写都走 Gui/Theme/Language 的词表
      * @param settings 配置存储
      * @return 归调用方所有的下拉框
@@ -2729,6 +2751,7 @@ namespace GyanisScribe::Main
                                       GyanisScribe::Base::uiText("启用后，每次打开标注窗口都会在工具栏旁显示信息面板，包含应用、窗口标题、屏幕与捕获时间。"
                                                                  "默认关闭；面板仅在本机显示，不写入历史或日志。")));
         form->addRow(GyanisScribe::Base::uiText("截图延时"), makeCaptureDelaySpin(m_settings));
+        form->addRow(GyanisScribe::Base::uiText("实时取景"), makeLivePreviewCheck(m_settings, m_capabilities));
         form->addRow(GyanisScribe::Base::uiText("鼠标指针"), makeIncludeCursorCheck(m_settings));
         form->addRow(GyanisScribe::Base::uiText("自动保存"),
                      makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureAutoSave, false, GyanisScribe::Base::uiText("每张截图均保存到输出目录"),

@@ -56,16 +56,12 @@
             <translation>Saved and copied: {}</translation>
         </message>
         <message>
-            <source>本次截图未记录选区，无法刷新截图</source>
-            <translation>No region was recorded for this capture, so the screenshot cannot be refreshed</translation>
-        </message>
-        <message>
             <source>滚动长截图无法刷新截图，请重新截取</source>
             <translation>A scrolling capture cannot be refreshed; capture it again</translation>
         </message>
         <message>
-            <source>本次截图未记录屏幕或选区，无法调整截图范围</source>
-            <translation>No screen or selection was recorded for this round, so the capture range cannot be changed</translation>
+            <source>本次截图未记录选区，无法刷新截图</source>
+            <translation>No region was recorded for this capture, so the screenshot cannot be refreshed</translation>
         </message>
         <message>
             <source>已复制到剪贴板</source>
@@ -4576,6 +4572,22 @@
             <translation>Applies to full-screen and region shots. Scrolling capture stitches frames, so a pointer would repeat down the long image and is left out there. Non-Windows platforms cannot read the system pointer shape, so turning this on changes nothing</translation>
         </message>
         <message>
+            <source>框选时持续刷新屏幕内容</source>
+            <translation>Keep refreshing the screen while selecting</translation>
+        </message>
+        <message>
+            <source>实时取景</source>
+            <translation>Live preview</translation>
+        </message>
+        <message>
+            <source>开启后框选期间屏幕内容持续刷新，确认时取最新一帧；关闭后整屏冻结，可截住菜单与悬停提示。需要平台支持把遮罩排除在屏幕捕获之外。</source>
+            <translation>When on, the screen keeps refreshing while you select and the latest frame is captured on confirm; when off, the whole screen freezes, which catches menus and hover tips. Needs a platform that can exclude the overlay from screen capture.</translation>
+        </message>
+        <message>
+            <source>本平台不支持实时取景：框选时整屏冻结。</source>
+            <translation>Live preview is not available on this platform: the whole screen freezes while selecting.</translation>
+        </message>
+        <message>
             <source>界面语言</source>
             <translation>Interface language</translation>
         </message>
@@ -5464,6 +5476,10 @@
             <translation>This platform does not support scene-clear captures</translation>
         </message>
         <message>
+            <source>本平台不支持把窗口排除在屏幕捕获之外，请改用冻结画面框选</source>
+            <translation>This platform cannot exclude windows from screen capture; use freeze-frame selection instead</translation>
+        </message>
+        <message>
             <source>这台平台还不能列出光标下的界面元素</source>
             <translation>This platform cannot list the UI element under the cursor yet</translation>
         </message>
@@ -5674,6 +5690,14 @@
         <message>
             <source>找不到桌面视图，桌面图标没能放回来。可以在桌面右键 → 查看里勾选「显示桌面图标」，窗口按一次 Win+D 取回</source>
             <translation>The desktop view could not be found, so the desktop icons could not be restored. Enable Show desktop icons from the desktop right-click menu under View, and press Win+D once to bring the windows back.</translation>
+        </message>
+        <message>
+            <source>要把窗口排除在捕获之外，但拿到的是空句柄</source>
+            <translation>Tried to exclude a window from capture, but the window handle was empty</translation>
+        </message>
+        <message>
+            <source>这个窗口不能排除在屏幕捕获之外（Windows 错误 {}）：请改用冻结画面框选</source>
+            <translation>This window cannot be excluded from screen capture (Windows error {}): use freeze-frame selection instead</translation>
         </message>
         <message>
             <source>系统的 UI Automation 无法启动，不能识别界面元素。可继续使用悬停识别整个窗口，或直接框选目标区域。</source>
