@@ -180,7 +180,7 @@ namespace
 
     /**
      * @brief 数视图的绘制事件与最大脏区
-     * @details 静止层拖动只该重绘新旧边界带与图形包围盒；最大脏区接近整屏就说明又退回整帧重绘了。
+     * @details 选框拖动/缩放现在整视图重绘；最大脏区小于整屏就说明还有局部漏区。
      */
     class PaintRegionWatcher final : public QObject
     {
@@ -208,12 +208,6 @@ namespace
             return m_maxArea;
         }
 
-        /// 只并局部重绘（忽略整帧暴露）：整帧重绘会把旧边框顺带擦掉，混进来就判不出局部脏区漏算
-        [[nodiscard]] QRegion partialUnionRegion() const noexcept
-        {
-            return m_partialUnionRegion;
-        }
-
     protected:
         bool eventFilter(QObject *watched, QEvent *event) override
         {
@@ -227,10 +221,6 @@ namespace
                 {
                     area += piece.width() * piece.height();
                 }
-                if (paint->region().boundingRect() != m_view->rect())
-                {
-                    m_partialUnionRegion += paint->region();
-                }
                 std::fprintf(stderr, "PAINTAREA %d\n", area);
                 m_maxArea = std::max(m_maxArea, area);
             }
@@ -238,10 +228,9 @@ namespace
         }
 
     private:
-        QWidget *m_view;                 ///< 被观察的视图，不拥有
-        int      m_count          = 0;   ///< 绘制事件数
-        int      m_maxArea        = 0;   ///< 单帧最大脏区面积
-        QRegion  m_partialUnionRegion;   ///< 只含局部重绘的并集
+        QWidget *m_view;           ///< 被观察的视图，不拥有
+        int      m_count    = 0;   ///< 绘制事件数
+        int      m_maxArea  = 0;   ///< 单帧最大脏区面积
     };
 
     /**
@@ -4281,9 +4270,9 @@ TEST_F(AnnotationWindowFixture, SelectionMoveStaysInsideTheFrozenScreen)
 }
 
 /**
- * @brief 钉住选框拖动只重绘新旧选框那一圈，不做整屏重绘
+ * @brief 钉住选框拖动整视图重绘：任何旧边框/抓点/浮层旧位置都不会残留
  */
-TEST_F(AnnotationWindowFixture, SelectionMovePaintRegionIsTheBoundaryRingPlusShapes)
+TEST_F(AnnotationWindowFixture, SelectionMoveRepaintsTheWholeView)
 {
     auto window = makeFrozenWindow();
     auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
@@ -4299,59 +4288,27 @@ TEST_F(AnnotationWindowFixture, SelectionMovePaintRegionIsTheBoundaryRingPlusSha
 
     const auto region = view->lastPaintRegionForTesting();
     ASSERT_FALSE(region.isEmpty()) << "拖动选框之后一帧都没画";
-    EXPECT_LT(region.boundingRect().width(), window->width() / 2) << "重绘宽度接近整屏";
-    EXPECT_LT(region.boundingRect().height(), window->height() / 2) << "重绘高度接近整屏";
+    EXPECT_EQ(region.boundingRect(), view->rect()) << "拖动没有整视图重绘，旧边框/抓点可能残留";
 
     QMouseEvent release{QEvent::MouseButtonRelease, QPointF{200, 150}, pressGlobal + QPointF{50, 0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
     QApplication::sendEvent(view, &release);
 }
 
 /**
- * @brief 钉住选框移动/缩放脏区覆盖旧边框在重叠区里的那一段
- * @details 只按对称差重绘时，选框往右下移，旧选框的右/下边框落在新旧选框的重叠区里被跳过；
- *          连续拖动就会把每一帧的旧边框留在画面上。这里直接钉脏区几何，不受整帧暴露的时序影响。
+ * @brief 钉住缩放选框整视图重绘：旧边框与抓点不会留在重叠区里
  */
-TEST_F(AnnotationWindowFixture, SelectionMoveRegionCoversOldFrameInsideTheOverlap)
-{
-    const QRect oldRect{100, 100, 200, 100};
-    const int   ringWidth = GyanisScribe::Gui::kSelectionGripEdge / 2 + 1;
-
-    const QRect movedRect{150, 150, 200, 100};
-    const auto  moved = GyanisScribe::Gui::AnnotationView::stageSelectionMoveRegion(oldRect, movedRect, ringWidth);
-    EXPECT_TRUE(moved.contains(QPoint{oldRect.right(), oldRect.top() + oldRect.height() * 3 / 4}))
-            << "旧选框右边框落在重叠区里，没进移动时的重绘区域";
-    EXPECT_TRUE(moved.contains(QPoint{oldRect.left() + oldRect.width() * 3 / 4, oldRect.bottom()}))
-            << "旧选框下边框落在重叠区里，没进移动时的重绘区域";
-    const QPoint oldGrip{oldRect.right(), oldRect.top() - GyanisScribe::Gui::kSelectionGripEdge / 2};
-    EXPECT_TRUE(moved.contains(oldGrip)) << "旧选框角上的抓点方块外半截没进移动时的重绘区域";
-    const QPoint overlapInterior{180, 170};
-    EXPECT_FALSE(moved.contains(overlapInterior)) << "重叠区内部被整块并进了脏区，脏区退化成整块选区";
-
-    const QRect resizedRect{100, 100, 250, 100};
-    const auto  resized = GyanisScribe::Gui::AnnotationView::stageSelectionMoveRegion(oldRect, resizedRect, ringWidth);
-    EXPECT_TRUE(resized.contains(QPoint{oldRect.right(), oldRect.center().y()})) << "缩放时旧选框右边框落在重叠区里，没进缩放时的重绘区域";
-    EXPECT_FALSE(resized.contains(overlapInterior)) << "缩放时把旧选框内部整块并进了脏区";
-}
-
-/**
- * @brief 钉住缩放选框时旧边框在重叠区里也被重绘
- * @details 向右放大时旧选框整个落进新选框（重叠区），旧右边框只按对称差重绘会留在原处；
- *          判据与移动那条同口径。
- */
-TEST_F(AnnotationWindowFixture, ResizingTheSelectionRepaintsTheOldFrameInsideTheOverlap)
+TEST_F(AnnotationWindowFixture, ResizingTheSelectionRepaintsTheWholeView)
 {
     auto window = makeFrozenWindow();
     auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
 
-    const QRect oldSelection = view->stageSelectionForTesting();
-    const QRect oldLocal     = oldSelection.translated(-view->mapToGlobal(QPoint{0, 0}));
-    const QPoint oldRight{oldLocal.right(), oldLocal.center().y()};
-
-    PaintRegionWatcher watcher{view};
-    const QPointF      pressGlobal = view->mapToGlobal(oldRight);
-    QMouseEvent        press{QEvent::MouseButtonPress, QPointF{oldRight}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    const QRect   oldSelection = view->stageSelectionForTesting();
+    const QRect   oldLocal     = oldSelection.translated(-view->mapToGlobal(QPoint{0, 0}));
+    const QPoint  oldRight{oldLocal.right(), oldLocal.center().y()};
+    const QPointF pressGlobal = view->mapToGlobal(oldRight);
+    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{oldRight}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
     QApplication::sendEvent(view, &press);
     const QPoint  target{oldRight.x() + 50, oldRight.y()};
     const QPointF moveGlobal = view->mapToGlobal(target);
@@ -4359,9 +4316,7 @@ TEST_F(AnnotationWindowFixture, ResizingTheSelectionRepaintsTheOldFrameInsideThe
     QApplication::sendEvent(view, &move);
     QApplication::processEvents();
 
-    EXPECT_TRUE(watcher.partialUnionRegion().contains(oldRight)) << "缩放时旧选框右边框没进重绘区域，会留下蓝框拖影";
-    const QPoint oldGrip{oldLocal.right(), oldLocal.top() - GyanisScribe::Gui::kSelectionGripEdge / 2};
-    EXPECT_TRUE(watcher.partialUnionRegion().contains(oldGrip)) << "旧选框角上的抓点方块外半截没进重绘区域，会留下蓝框虚影";
+    EXPECT_EQ(view->lastPaintRegionForTesting().boundingRect(), view->rect()) << "缩放没有整视图重绘，旧边框/抓点可能残留";
 
     QMouseEvent release{QEvent::MouseButtonRelease, QPointF{target}, moveGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
     QApplication::sendEvent(view, &release);
@@ -4626,11 +4581,11 @@ TEST_F(AnnotationWindowFixture, BlankCanvasKeepsTheExistingModel)
 }
 
 /**
- * @brief 钉住 4K 大选区拖动：顶层几何一次不动，单帧脏区远小于整屏
+ * @brief 钉住 4K 大选区拖动：顶层几何一次不动，每一步整视图重绘
  * @details 连续 40 步 1–8 像素的小位移，每一步都让事件循环画一帧；任何一次顶层 Move/Resize
- *          或整屏级脏区都会让实机手感掉回「追窗口」。
+ *          都会让实机手感掉回「追窗口」；整帧重绘保证旧边框/抓点/浮层旧位置不残留。
  */
-TEST_F(AnnotationWindowFixture, FourKSelectionDragNeverTouchesTheTopLevelGeometry)
+TEST_F(AnnotationWindowFixture, FourKSelectionDragRepaintsWholeFramesWithoutMovingTheWindow)
 {
     auto window = makeFrozenWindow(QSize{3840, 2160}, QRect{200, 200, 3200, 1600}, QRect{0, 0, 3840, 2160});
     const QRect screen = window->geometry();
@@ -4655,7 +4610,7 @@ TEST_F(AnnotationWindowFixture, FourKSelectionDragNeverTouchesTheTopLevelGeometr
     }
     const int maxDragArea = paintWatcher.maxArea();
     EXPECT_GT(paintWatcher.count(), 0) << "40 步拖动一帧都没画";
-    EXPECT_LT(maxDragArea, screen.width() * screen.height() / 2) << "拖动一帧的脏区接近整屏";
+    EXPECT_EQ(maxDragArea, screen.width() * screen.height()) << "拖动没有整视图重绘，旧边框可能残留";
 
     QMouseEvent release{QEvent::MouseButtonRelease, QPointF{pressLocal + offset}, pressGlobal + QPointF{offset}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
     QApplication::sendEvent(view, &release);
@@ -4666,9 +4621,9 @@ TEST_F(AnnotationWindowFixture, FourKSelectionDragNeverTouchesTheTopLevelGeometr
 }
 
 /**
- * @brief 钉住脏区 = 新旧边界带 + 图形包围盒：画过的图形在拖动后仍是新位置
+ * @brief 钉住整视图重绘，且画过的图形在拖动后仍是新位置
  */
-TEST_F(AnnotationWindowFixture, SelectionMovePaintRegionCoversOnlyBoundaryAndShapes)
+TEST_F(AnnotationWindowFixture, SelectionMoveRepaintsTheWholeViewAndKeepsShapesAtTheNewPosition)
 {
     auto window = makeFrozenWindowWithShapeAtCanvas(QPoint{10, 10});
     auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
@@ -4684,7 +4639,7 @@ TEST_F(AnnotationWindowFixture, SelectionMovePaintRegionCoversOnlyBoundaryAndSha
 
     const int maxArea = watcher.maxArea();
     ASSERT_GT(watcher.count(), 0) << "拖动没有产生绘制";
-    EXPECT_LT(maxArea, window->width() * window->height() / 2) << "一帧脏区接近整屏";
+    EXPECT_EQ(maxArea, window->width() * window->height()) << "一帧没有整视图重绘";
 
     QMouseEvent release{QEvent::MouseButtonRelease, QPointF{158, 180}, pressGlobal + QPointF{8, 0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
     QApplication::sendEvent(view, &release);
