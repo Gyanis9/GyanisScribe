@@ -4314,7 +4314,7 @@ TEST_F(AnnotationWindowFixture, SelectionMovePaintRegionIsTheBoundaryRingPlusSha
 TEST_F(AnnotationWindowFixture, SelectionMoveRegionCoversOldFrameInsideTheOverlap)
 {
     const QRect oldRect{100, 100, 200, 100};
-    const int   ringWidth = 2;
+    const int   ringWidth = GyanisScribe::Gui::kSelectionGripEdge / 2 + 1;
 
     const QRect movedRect{150, 150, 200, 100};
     const auto  moved = GyanisScribe::Gui::AnnotationView::stageSelectionMoveRegion(oldRect, movedRect, ringWidth);
@@ -4322,6 +4322,8 @@ TEST_F(AnnotationWindowFixture, SelectionMoveRegionCoversOldFrameInsideTheOverla
             << "旧选框右边框落在重叠区里，没进移动时的重绘区域";
     EXPECT_TRUE(moved.contains(QPoint{oldRect.left() + oldRect.width() * 3 / 4, oldRect.bottom()}))
             << "旧选框下边框落在重叠区里，没进移动时的重绘区域";
+    const QPoint oldGrip{oldRect.right(), oldRect.top() - GyanisScribe::Gui::kSelectionGripEdge / 2};
+    EXPECT_TRUE(moved.contains(oldGrip)) << "旧选框角上的抓点方块外半截没进移动时的重绘区域";
     const QPoint overlapInterior{180, 170};
     EXPECT_FALSE(moved.contains(overlapInterior)) << "重叠区内部被整块并进了脏区，脏区退化成整块选区";
 
@@ -4358,6 +4360,8 @@ TEST_F(AnnotationWindowFixture, ResizingTheSelectionRepaintsTheOldFrameInsideThe
     QApplication::processEvents();
 
     EXPECT_TRUE(watcher.partialUnionRegion().contains(oldRight)) << "缩放时旧选框右边框没进重绘区域，会留下蓝框拖影";
+    const QPoint oldGrip{oldLocal.right(), oldLocal.top() - GyanisScribe::Gui::kSelectionGripEdge / 2};
+    EXPECT_TRUE(watcher.partialUnionRegion().contains(oldGrip)) << "旧选框角上的抓点方块外半截没进重绘区域，会留下蓝框虚影";
 
     QMouseEvent release{QEvent::MouseButtonRelease, QPointF{target}, moveGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
     QApplication::sendEvent(view, &release);

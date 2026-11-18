@@ -70,6 +70,17 @@ namespace
     /// 选框提示线的线宽，逻辑像素：绘制与脏区外扩同读这一档
     constexpr int kStageFramePenWidth = 2;
 
+    /**
+     * @brief 选框移动/缩放脏区的最小外扩
+     * @param cornerRadius 圆角预览半径，逻辑像素
+     * @return 至少盖住 8px 抓点方块压在选框外的那半截；开了圆角再按半径加
+     * @details 抓点方块以选框边线为中心，外扩只到 2px 时旧抓点的外半截会留在画面上。
+     */
+    [[nodiscard]] int stageSelectionRepaintOutset(const int cornerRadius)
+    {
+        return std::max(std::max(kStageFramePenWidth, GyanisScribe::Gui::kSelectionGripEdge / 2 + 1), cornerRadius);
+    }
+
     /// 滚轮一格的平移距离，逻辑像素：与多数的看图工具同档，一屏长图滚十来格就走完
     constexpr int kWheelPanStep = 48;
 
@@ -1190,7 +1201,7 @@ namespace GyanisScribe::Gui
                 m_stageSelection   = moved;
                 const auto newRect = currentDisplayRect();
                 // 缩放时图形钉在原处：变的只有新旧选框之间的边界带与选框边框环
-                update(stageSelectionMoveRegion(oldRect, newRect, std::max(kStageFramePenWidth, m_captureCornerRadius)));
+                update(stageSelectionMoveRegion(oldRect, newRect, stageSelectionRepaintOutset(m_captureCornerRadius)));
                 emit stageSelectionMoved(moved);
             }
             event->accept();
@@ -1224,7 +1235,7 @@ namespace GyanisScribe::Gui
                 m_stageCanvasOrigin = moved.topLeft();
                 const auto newRect  = currentDisplayRect();
                 // 只重绘新旧选框的边界带与边框环；重叠区里图形也跟着挪了，再把图形的旧/新包围盒补进来
-                QRegion dirty = stageSelectionMoveRegion(oldRect, newRect, std::max(kStageFramePenWidth, m_captureCornerRadius));
+                QRegion dirty = stageSelectionMoveRegion(oldRect, newRect, stageSelectionRepaintOutset(m_captureCornerRadius));
                 if (const auto content = m_engine.contentBounds(); content)
                 {
                     dirty += QRegion{content->translated(oldRect.topLeft())};

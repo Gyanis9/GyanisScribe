@@ -296,10 +296,11 @@ namespace GyanisScribe::Gui
          * @brief 选框移动/缩放时要重绘的区域
          * @param oldRect 旧选框，视图局部逻辑坐标
          * @param newRect 新选框，视图局部逻辑坐标
-         * @param ringWidth 边框环宽：取提示线宽与圆角半径的较大者
+         * @param ringWidth 脏区外扩宽度：至少盖住抓点方块压在选框外的那半截，开了圆角再按半径加
          * @return 对称差 + 旧/新选框的边框环
-         * @details 只按对称差重绘时，旧选框落在重叠区里的那两条边框会被跳过；边框环把它们、
-         *          2px 笔压在选框外的那一半与圆角遮罩的角块一并补进脏区，脏区仍是一条细环。
+         * @details 只按对称差重绘时，旧选框落在重叠区里的那两条边框、以及 8px 抓点方块压在选框外
+         *          的那半截都会被跳过；边框环把它们、2px 笔压在选框外的那一半与圆角遮罩的角块
+         *          一并补进脏区，脏区仍是一条细环。
          */
         [[nodiscard]] static QRegion stageSelectionMoveRegion(const QRect &oldRect, const QRect &newRect, int ringWidth);
 
