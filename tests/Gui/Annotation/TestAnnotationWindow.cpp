@@ -208,6 +208,12 @@ namespace
             return m_maxArea;
         }
 
+        /// 只并局部重绘（忽略整帧暴露）：整帧重绘会把旧边框顺带擦掉，混进来就判不出局部脏区漏算
+        [[nodiscard]] QRegion partialUnionRegion() const noexcept
+        {
+            return m_partialUnionRegion;
+        }
+
     protected:
         bool eventFilter(QObject *watched, QEvent *event) override
         {
@@ -221,6 +227,10 @@ namespace
                 {
                     area += piece.width() * piece.height();
                 }
+                if (paint->region().boundingRect() != m_view->rect())
+                {
+                    m_partialUnionRegion += paint->region();
+                }
                 std::fprintf(stderr, "PAINTAREA %d\n", area);
                 m_maxArea = std::max(m_maxArea, area);
             }
@@ -228,9 +238,10 @@ namespace
         }
 
     private:
-        QWidget *m_view;          ///< 被观察的视图，不拥有
-        int      m_count   = 0;   ///< 绘制事件数
-        int      m_maxArea = 0;   ///< 单帧最大脏区面积
+        QWidget *m_view;                 ///< 被观察的视图，不拥有
+        int      m_count          = 0;   ///< 绘制事件数
+        int      m_maxArea        = 0;   ///< 单帧最大脏区面积
+        QRegion  m_partialUnionRegion;   ///< 只含局部重绘的并集
     };
 
     /**
@@ -4293,6 +4304,64 @@ TEST_F(AnnotationWindowFixture, SelectionMovePaintRegionIsTheBoundaryRingPlusSha
 
     QMouseEvent release{QEvent::MouseButtonRelease, QPointF{200, 150}, pressGlobal + QPointF{50, 0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
     QApplication::sendEvent(view, &release);
+}
+
+/**
+ * @brief 钉住选框移动/缩放脏区覆盖旧边框在重叠区里的那一段
+ * @details 只按对称差重绘时，选框往右下移，旧选框的右/下边框落在新旧选框的重叠区里被跳过；
+ *          连续拖动就会把每一帧的旧边框留在画面上。这里直接钉脏区几何，不受整帧暴露的时序影响。
+ */
+TEST_F(AnnotationWindowFixture, SelectionMoveRegionCoversOldFrameInsideTheOverlap)
+{
+    const QRect oldRect{100, 100, 200, 100};
+    const int   ringWidth = 2;
+
+    const QRect movedRect{150, 150, 200, 100};
+    const auto  moved = GyanisScribe::Gui::AnnotationView::stageSelectionMoveRegion(oldRect, movedRect, ringWidth);
+    EXPECT_TRUE(moved.contains(QPoint{oldRect.right(), oldRect.top() + oldRect.height() * 3 / 4}))
+            << "旧选框右边框落在重叠区里，没进移动时的重绘区域";
+    EXPECT_TRUE(moved.contains(QPoint{oldRect.left() + oldRect.width() * 3 / 4, oldRect.bottom()}))
+            << "旧选框下边框落在重叠区里，没进移动时的重绘区域";
+    const QPoint overlapInterior{180, 170};
+    EXPECT_FALSE(moved.contains(overlapInterior)) << "重叠区内部被整块并进了脏区，脏区退化成整块选区";
+
+    const QRect resizedRect{100, 100, 250, 100};
+    const auto  resized = GyanisScribe::Gui::AnnotationView::stageSelectionMoveRegion(oldRect, resizedRect, ringWidth);
+    EXPECT_TRUE(resized.contains(QPoint{oldRect.right(), oldRect.center().y()})) << "缩放时旧选框右边框落在重叠区里，没进缩放时的重绘区域";
+    EXPECT_FALSE(resized.contains(overlapInterior)) << "缩放时把旧选框内部整块并进了脏区";
+}
+
+/**
+ * @brief 钉住缩放选框时旧边框在重叠区里也被重绘
+ * @details 向右放大时旧选框整个落进新选框（重叠区），旧右边框只按对称差重绘会留在原处；
+ *          判据与移动那条同口径。
+ */
+TEST_F(AnnotationWindowFixture, ResizingTheSelectionRepaintsTheOldFrameInsideTheOverlap)
+{
+    auto window = makeFrozenWindow();
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+
+    const QRect oldSelection = view->stageSelectionForTesting();
+    const QRect oldLocal     = oldSelection.translated(-view->mapToGlobal(QPoint{0, 0}));
+    const QPoint oldRight{oldLocal.right(), oldLocal.center().y()};
+
+    PaintRegionWatcher watcher{view};
+    const QPointF      pressGlobal = view->mapToGlobal(oldRight);
+    QMouseEvent        press{QEvent::MouseButtonPress, QPointF{oldRight}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    const QPoint  target{oldRight.x() + 50, oldRight.y()};
+    const QPointF moveGlobal = view->mapToGlobal(target);
+    QMouseEvent   move{QEvent::MouseMove, QPointF{target}, moveGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &move);
+    QApplication::processEvents();
+
+    EXPECT_TRUE(watcher.partialUnionRegion().contains(oldRight)) << "缩放时旧选框右边框没进重绘区域，会留下蓝框拖影";
+
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{target}, moveGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    QApplication::processEvents();
 }
 
 /**

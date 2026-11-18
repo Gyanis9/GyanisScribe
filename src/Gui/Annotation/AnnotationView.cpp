@@ -67,6 +67,9 @@ namespace
     /// 拖动节拍：16ms 一拍（约 60Hz），对齐常见显示器刷新率；再密只是把主线程烧在重复帧上
     constexpr int kDragUpdateIntervalMs = 16;
 
+    /// 选框提示线的线宽，逻辑像素：绘制与脏区外扩同读这一档
+    constexpr int kStageFramePenWidth = 2;
+
     /// 滚轮一格的平移距离，逻辑像素：与多数的看图工具同档，一屏长图滚十来格就走完
     constexpr int kWheelPanStep = 48;
 
@@ -317,6 +320,24 @@ namespace GyanisScribe::Gui
         return m_lastPaintRegion;
     }
 
+    QRegion AnnotationView::stageSelectionMoveRegion(const QRect &oldRect, const QRect &newRect, const int ringWidth)
+    {
+        QRegion dirty = (QRegion{oldRect} + QRegion{newRect}) - (QRegion{oldRect} & QRegion{newRect});
+        const auto ring = [ringWidth](const QRect &rect)
+        {
+            const QRect outer = rect.adjusted(-ringWidth, -ringWidth, ringWidth, ringWidth);
+            const QRect inner = rect.adjusted(ringWidth, ringWidth, -ringWidth, -ringWidth);
+            if (inner.width() <= 0 || inner.height() <= 0)
+            {
+                return QRegion{outer};
+            }
+            return QRegion{outer} - QRegion{inner};
+        };
+        dirty += ring(oldRect);
+        dirty += ring(newRect);
+        return dirty;
+    }
+
     QRect AnnotationView::currentDisplayRect() const
     {
         if (m_frozenStageActive)
@@ -479,7 +500,8 @@ namespace GyanisScribe::Gui
     void AnnotationView::paintCaptureFrame(QPainter &painter, const QRect &canvasRect)
     {
         painter.setRenderHint(QPainter::Antialiasing, false);
-        painter.setPen(QPen{GyanisScribe::Gui::kAccentColor, 2});
+        // 选框提示线是 2px 的笔，有一半压在选框外；旧/新边框环与对称差一起进脏区
+        painter.setPen(QPen{GyanisScribe::Gui::kAccentColor, kStageFramePenWidth});
         painter.setBrush(Qt::NoBrush);
 
         // 只画露在视口里的那几条画布边：画布滚出窗口之后，窗口边不再是画布边。
@@ -1167,8 +1189,8 @@ namespace GyanisScribe::Gui
                 const auto oldRect = currentDisplayRect();
                 m_stageSelection   = moved;
                 const auto newRect = currentDisplayRect();
-                // 缩放时图形钉在原处：变的只有新旧选框之间的那几条边界带
-                update((QRegion{oldRect} + QRegion{newRect}) - (QRegion{oldRect} & QRegion{newRect}));
+                // 缩放时图形钉在原处：变的只有新旧选框之间的边界带与选框边框环
+                update(stageSelectionMoveRegion(oldRect, newRect, std::max(kStageFramePenWidth, m_captureCornerRadius)));
                 emit stageSelectionMoved(moved);
             }
             event->accept();
@@ -1201,8 +1223,8 @@ namespace GyanisScribe::Gui
                 m_stageSelection    = moved;
                 m_stageCanvasOrigin = moved.topLeft();
                 const auto newRect  = currentDisplayRect();
-                // 只重绘新旧选框的边界带；重叠区里图形也跟着挪了，再把图形的旧/新包围盒补进来
-                QRegion dirty = (QRegion{oldRect} + QRegion{newRect}) - (QRegion{oldRect} & QRegion{newRect});
+                // 只重绘新旧选框的边界带与边框环；重叠区里图形也跟着挪了，再把图形的旧/新包围盒补进来
+                QRegion dirty = stageSelectionMoveRegion(oldRect, newRect, std::max(kStageFramePenWidth, m_captureCornerRadius));
                 if (const auto content = m_engine.contentBounds(); content)
                 {
                     dirty += QRegion{content->translated(oldRect.topLeft())};
