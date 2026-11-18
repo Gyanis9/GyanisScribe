@@ -221,7 +221,6 @@ namespace
                 {
                     area += piece.width() * piece.height();
                 }
-                std::fprintf(stderr, "PAINTAREA %d\n", area);
                 m_maxArea = std::max(m_maxArea, area);
             }
             return QObject::eventFilter(watched, event);
@@ -4606,7 +4605,8 @@ TEST_F(AnnotationWindowFixture, FourKSelectionDragRepaintsWholeFramesWithoutMovi
         offset += QPoint{(step % 8) + 1, step % 3};
         QMouseEvent move{QEvent::MouseMove, QPointF{pressLocal + offset}, pressGlobal + QPointF{offset}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
         QApplication::sendEvent(view, &move);
-        QApplication::processEvents();
+        // 拖动按 16ms 节拍合并，给节拍和绘制各留一次事件循环
+        QTest::qWait(20);
     }
     const int maxDragArea = paintWatcher.maxArea();
     EXPECT_GT(paintWatcher.count(), 0) << "40 步拖动一帧都没画";

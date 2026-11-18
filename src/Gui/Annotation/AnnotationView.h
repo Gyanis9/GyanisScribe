@@ -405,6 +405,18 @@ namespace GyanisScribe::Gui
         /// 松手时把最后一帧冲刷掉：不能让画布停在节拍之间
         void flushPendingPanOffset();
 
+        /// 记下这一帧选框拖动/缩放的全局坐标，按显示节拍应用：第一次立即生效，之后只取最后一帧
+        void requestStageSelectionDrag(const QPoint &globalPoint);
+
+        /// 应用待落的那一帧选框拖动；没有待落帧时什么都不做
+        void applyPendingStageSelectionDrag();
+
+        /// 松手时把最后一帧冲刷掉并停表：选框要停在光标抬起的位置
+        void flushPendingStageSelectionDrag(const QPoint &finalGlobal);
+
+        /// 把选框按给定全局坐标挪/缩到该到的位置；选框没变化时返回 false
+        bool applyStageSelectionDrag(const QPoint &globalPoint);
+
         /**
          * @brief 本地裁剪放大镜这一刻的几何
          * @details 像素插图、读数条与取样范围出自同一次布局：画与判据各算一遍就会「看着在框里、实际缺一块」。
@@ -458,6 +470,8 @@ namespace GyanisScribe::Gui
         QTimer              m_dragUpdateTimer;                             ///< 拖动节拍：16ms 一拍，松手即停
         QRect               m_pendingCropGeometry;                         ///< 待落的那一帧裁剪几何
         bool                m_hasPendingCropGeometry = false;              ///< 有没有一帧裁剪还没落
+        QPoint              m_pendingStageSelectionDrag;                   ///< 待落的那一帧选框拖动全局坐标
+        bool                m_hasPendingStageSelectionDrag = false;        ///< 有没有一帧选框拖动还没落
 
         bool                m_spacePanActive      = false;       ///< 空格此刻按着：左拖改成平移画布
         bool                m_panDragging         = false;       ///< 中键或空格加左键正拖着画布

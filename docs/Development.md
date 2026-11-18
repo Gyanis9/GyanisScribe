@@ -168,7 +168,7 @@ runner 上需要显式提供的三项配置（Qt 路径、vcvars64、Conan 档�
 
 ### 标注窗全屏选框层拖动
 
-- **结构门禁**：4K（3840×2160）大选区连续 40 步拖动，顶层窗口 Move/Resize 必须为 0，每一步都整视图重绘（放弃旧的局部脏区优化，换取任何旧边框、抓点或浮层旧位置都不残留）；开窗只画整帧，落定后不再重绘。用例为 `FourKSelectionDragRepaintsWholeFramesWithoutMovingTheWindow`、`SelectionMoveRepaintsTheWholeView`、`SelectionMoveRepaintsTheWholeViewAndKeepsShapesAtTheNewPosition`、`StageOpenPaintsOnlyWholeFrames`。
+- **结构门禁**：4K（3840×2160）大选区连续 40 步拖动，顶层窗口 Move/Resize 必须为 0；拖动/缩放在 16ms 节拍上合并（第一次立即生效，松手按抬起点冲刷），每次落帧都整视图重绘（放弃旧的局部脏区优化，换取任何旧边框、抓点或浮层旧位置都不残留）；开窗只画整帧，落定后不再重绘。用例为 `FourKSelectionDragRepaintsWholeFramesWithoutMovingTheWindow`、`SelectionMoveRepaintsTheWholeView`、`SelectionMoveRepaintsTheWholeViewAndKeepsShapesAtTheNewPosition`、`StageOpenPaintsOnlyWholeFrames`。
 - **方法**：离屏平台下的结构判据，不测绝对帧时间；实机手感由本人验收，不在自动门禁里代替。
 
 ### OCR 单张（要求 <1s）

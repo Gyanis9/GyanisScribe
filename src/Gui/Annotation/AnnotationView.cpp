@@ -229,6 +229,10 @@ namespace GyanisScribe::Gui
                              {
                                  applyPendingPanOffset();
                              }
+                             if (m_hasPendingStageSelectionDrag)
+                             {
+                                 applyPendingStageSelectionDrag();
+                             }
                          });
         // 引擎的图形变了就重绘：这里不缓存合成图，在途的那一条也要立刻看得见。
         // 顺带夹一次平移偏移：换了画布（尺寸变了）就从左上角看起，图形编辑不影响偏移
@@ -269,6 +273,9 @@ namespace GyanisScribe::Gui
         m_stageMoveMoved         = false;
         m_stageResizingSelection = false;
         m_stageResizeGrip        = Core::SelectionGrip::None;
+        m_hasPendingStageSelectionDrag = false;
+        m_pendingStageSelectionDrag    = QPoint{};
+        m_dragUpdateTimer.stop();
         m_firstFramePainted      = false;
         update();
     }
@@ -287,6 +294,9 @@ namespace GyanisScribe::Gui
         m_stageMoveMoved         = false;
         m_stageResizingSelection = false;
         m_stageResizeGrip        = Core::SelectionGrip::None;
+        m_hasPendingStageSelectionDrag = false;
+        m_pendingStageSelectionDrag    = QPoint{};
+        m_dragUpdateTimer.stop();
         m_firstFramePainted      = false;
         update();
     }
@@ -743,6 +753,92 @@ namespace GyanisScribe::Gui
         m_dragUpdateTimer.stop();
     }
 
+    void AnnotationView::requestStageSelectionDrag(const QPoint &globalPoint)
+    {
+        if (!m_dragUpdateTimer.isActive())
+        {
+            // 第一次立即生效：按下后不该等到下一个节拍才看见选框动
+            m_dragUpdateTimer.start();
+            applyStageSelectionDrag(globalPoint);
+            return;
+        }
+        m_pendingStageSelectionDrag    = globalPoint;
+        m_hasPendingStageSelectionDrag = true;
+    }
+
+    void AnnotationView::applyPendingStageSelectionDrag()
+    {
+        m_hasPendingStageSelectionDrag = false;
+        applyStageSelectionDrag(std::exchange(m_pendingStageSelectionDrag, QPoint{}));
+    }
+
+    void AnnotationView::flushPendingStageSelectionDrag(const QPoint &finalGlobal)
+    {
+        // 抬起点的坐标比最后一个移动事件新：直接按它落最后一帧，别让选框停在节拍之间
+        applyStageSelectionDrag(finalGlobal);
+        m_hasPendingStageSelectionDrag = false;
+        m_pendingStageSelectionDrag    = QPoint{};
+        if (!m_hasPendingCropGeometry && !m_hasPendingPanOffset)
+        {
+            m_dragUpdateTimer.stop();
+        }
+    }
+
+    bool AnnotationView::applyStageSelectionDrag(const QPoint &globalPoint)
+    {
+        if (m_stageResizingSelection)
+        {
+            const auto  delta  = globalPoint - m_stageResizeStartGlobal;
+            const QRect bounds{m_stageScreenOrigin, m_frozenLogicalSize};
+            auto        moved = Core::dragRegionByGrip(m_stageResizeStartSelection, m_stageResizeGrip, delta, bounds);
+            moved             = clampToMinimumStageSelection(moved, bounds, m_stageResizeGrip);
+            if (moved == m_stageSelection)
+            {
+                return false;
+            }
+            // 缩放期间画布原点不动：新露出来的那块先压暗，图形钉在屏幕原处
+            m_stageSelection = moved;
+            // ponytail: 整视图重绘换取“任何旧边框/抓点/浮层旧位置都不残留”；
+            // 4K 大选区快速缩放若实测掉帧，再按“新旧边框环 + 浮层旧区域”收敛脏区。
+            update();
+            emit stageSelectionMoved(moved);
+            return true;
+        }
+
+        if (m_stageMovingSelection)
+        {
+            const auto delta = globalPoint - m_stageMoveStartGlobal;
+            if (!m_stageMoveMoved)
+            {
+                // 几像素的手抖仍按单击：清掉选中就结束，不把选框滑走
+                if (std::abs(delta.x()) + std::abs(delta.y()) <= kCaptureMoveSlop)
+                {
+                    return false;
+                }
+                m_stageMoveMoved = true;
+            }
+            QRect moved = m_stageMoveStartSelection.translated(delta);
+            const QRect bounds{m_stageScreenOrigin, m_frozenLogicalSize};
+            const int maxLeft = bounds.left() + bounds.width() - moved.width();
+            const int maxTop  = bounds.top() + bounds.height() - moved.height();
+            moved.moveLeft(std::clamp(moved.left(), bounds.left(), std::max(bounds.left(), maxLeft)));
+            moved.moveTop(std::clamp(moved.top(), bounds.top(), std::max(bounds.top(), maxTop)));
+            if (moved == m_stageSelection)
+            {
+                return false;
+            }
+            m_stageSelection    = moved;
+            m_stageCanvasOrigin = moved.topLeft();
+            // ponytail: 整视图重绘换取“任何旧边框/抓点/浮层旧位置都不残留”；
+            // 4K 大选区快速拖动若实测掉帧，再按“新旧边框环 + 浮层旧区域”收敛脏区。
+            update();
+            emit stageSelectionMoved(moved);
+            return true;
+        }
+
+        return false;
+    }
+
     void AnnotationView::setSpacePanActive(const bool active)
     {
         m_spacePanActive = active;
@@ -1062,6 +1158,8 @@ namespace GyanisScribe::Gui
             if (grip != Core::SelectionGrip::None && grip != Core::SelectionGrip::Inside)
             {
                 m_engine.clearSelection();
+                m_hasPendingStageSelectionDrag = false;
+                m_pendingStageSelectionDrag    = QPoint{};
                 m_stageResizingSelection    = true;
                 m_stageResizeGrip           = grip;
                 m_stageResizeStartGlobal    = event->globalPosition().toPoint();
@@ -1076,6 +1174,8 @@ namespace GyanisScribe::Gui
                 {
                     m_engine.clearSelection();
                     m_mousePointWidget        = event->pos();
+                    m_hasPendingStageSelectionDrag = false;
+                    m_pendingStageSelectionDrag    = QPoint{};
                     m_stageMovingSelection    = true;
                     m_stageMoveMoved          = false;
                     m_stageMoveStartGlobal    = event->globalPosition().toPoint();
@@ -1158,55 +1258,10 @@ namespace GyanisScribe::Gui
         const auto rect  = currentDisplayRect();
         const auto point = toCanvasPoint(event->pos(), rect, m_engine.canvas().logicalSize);
 
-        if (m_stageResizingSelection)
+        if (m_stageResizingSelection || m_stageMovingSelection)
         {
-            const auto  global = event->globalPosition().toPoint();
-            const auto  delta  = global - m_stageResizeStartGlobal;
-            const QRect bounds{m_stageScreenOrigin, m_frozenLogicalSize};
-            auto        moved = Core::dragRegionByGrip(m_stageResizeStartSelection, m_stageResizeGrip, delta, bounds);
-            moved             = clampToMinimumStageSelection(moved, bounds, m_stageResizeGrip);
-            if (moved != m_stageSelection)
-            {
-                // 缩放期间画布原点不动：新露出来的那块先压暗，图形钉在屏幕原处
-                m_stageSelection = moved;
-                // ponytail: 整视图重绘换取“任何旧边框/抓点/浮层旧位置都不残留”；
-                // 4K 大选区快速缩放若实测掉帧，再按“新旧边框环 + 浮层旧区域”收敛脏区。
-                update();
-                emit stageSelectionMoved(moved);
-            }
-            event->accept();
-            return;
-        }
-
-        if (m_stageMovingSelection)
-        {
-            const auto global = event->globalPosition().toPoint();
-            const auto delta  = global - m_stageMoveStartGlobal;
-            if (!m_stageMoveMoved)
-            {
-                // 几像素的手抖仍按单击：清掉选中就结束，不把选框滑走
-                if (std::abs(delta.x()) + std::abs(delta.y()) <= kCaptureMoveSlop)
-                {
-                    event->accept();
-                    return;
-                }
-                m_stageMoveMoved = true;
-            }
-            QRect moved = m_stageMoveStartSelection.translated(delta);
-            const QRect bounds{m_stageScreenOrigin, m_frozenLogicalSize};
-            const int maxLeft = bounds.left() + bounds.width() - moved.width();
-            const int maxTop  = bounds.top() + bounds.height() - moved.height();
-            moved.moveLeft(std::clamp(moved.left(), bounds.left(), std::max(bounds.left(), maxLeft)));
-            moved.moveTop(std::clamp(moved.top(), bounds.top(), std::max(bounds.top(), maxTop)));
-            if (moved != m_stageSelection)
-            {
-                m_stageSelection    = moved;
-                m_stageCanvasOrigin = moved.topLeft();
-                // ponytail: 整视图重绘换取“任何旧边框/抓点/浮层旧位置都不残留”；
-                // 4K 大选区快速拖动若实测掉帧，再按“新旧边框环 + 浮层旧区域”收敛脏区。
-                update();
-                emit stageSelectionMoved(moved);
-            }
+            // 鼠标事件频率可以远高于 60Hz：这里只记最新位置，由 16ms 节拍统一落帧
+            requestStageSelectionDrag(event->globalPosition().toPoint());
             event->accept();
             return;
         }
@@ -1310,6 +1365,18 @@ namespace GyanisScribe::Gui
 
     void AnnotationView::cancelInterruptedDrags()
     {
+        if (m_stageResizingSelection || m_stageMovingSelection)
+        {
+            // 失活时收不到抬起：先把最后一个待落帧落下来，再按当前落点提交
+            if (m_hasPendingStageSelectionDrag)
+            {
+                applyPendingStageSelectionDrag();
+            }
+            if (!m_hasPendingCropGeometry && !m_hasPendingPanOffset)
+            {
+                m_dragUpdateTimer.stop();
+            }
+        }
         if (m_panDragging)
         {
             m_panDragging = false;
@@ -1358,6 +1425,8 @@ namespace GyanisScribe::Gui
 
         if (m_stageResizingSelection)
         {
+            // 先按抬起点落最后一帧，再清标志：提交的必须是光标停下的那个选框
+            flushPendingStageSelectionDrag(event->globalPosition().toPoint());
             m_stageResizingSelection = false;
             setCursor(Qt::ArrowCursor);
             if (m_stageSelection != m_stageResizeStartSelection)
@@ -1373,6 +1442,7 @@ namespace GyanisScribe::Gui
 
         if (m_stageMovingSelection)
         {
+            flushPendingStageSelectionDrag(event->globalPosition().toPoint());
             m_stageMovingSelection = false;
             setCursor(Qt::ArrowCursor);
             if (m_stageMoveMoved)
