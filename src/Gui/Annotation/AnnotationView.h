@@ -300,6 +300,9 @@ namespace GyanisScribe::Gui
         /// 边框覆盖层此刻画的选框，全局逻辑坐标（只给用例用）
         [[nodiscard]] QRect stageBorderSelectionForTesting() const;
 
+        /// 压暗层此刻用的选框，全局逻辑坐标（只给用例用）
+        [[nodiscard]] QRect stageDimSelectionForTesting() const;
+
     private:
         /**
          * @brief 文字的行内输入框：按下处在首行基线上摆一个多行的
@@ -357,6 +360,13 @@ namespace GyanisScribe::Gui
 
         /// 当前显示区，绘制与坐标换算共用同一个算法
         [[nodiscard]] QRect currentDisplayRect() const;
+
+        /**
+         * @brief 压暗与圆角预览用的显示区
+         * @details 全屏层拖动时这一份按每个鼠标事件即时更新，边框覆盖层与压暗边同拍；
+         *          图形画布仍走 currentDisplayRect/canvasDisplayRect 的 16ms 节拍。
+         */
+        [[nodiscard]] QRect stageDimDisplayRect() const;
 
         /**
          * @brief 旋转手柄在控件坐标里的落点
@@ -511,6 +521,7 @@ namespace GyanisScribe::Gui
         QSize   m_frozenLogicalSize;         ///< 整屏逻辑尺寸
         int     m_captureCornerRadius = 0;   ///< 预览圆角半径，逻辑像素；0 表示不画
         QRect   m_stageSelection;            ///< 选框，全局逻辑坐标
+        QRect   m_stageDimSelection;         ///< 压暗与圆角预览用的选框：拖动时逐事件跟手，图形仍按节拍
         QPoint  m_stageScreenOrigin;         ///< 捕获屏原点，全局逻辑坐标
         QPoint  m_stageCanvasOrigin;         ///< 画布原点的屏幕坐标：缩放期间停在起始选框，提交后跟到新选框
         qreal   m_frozenDevicePixelRatio = 1.0; ///< 冻屏的缩放因子：裁新画布时按它换算物理像素

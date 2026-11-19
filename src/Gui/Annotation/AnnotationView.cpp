@@ -391,6 +391,7 @@ namespace GyanisScribe::Gui
         m_frozenDevicePixelRatio = frozen.devicePixelRatio;
         m_frozenScreenName       = frozen.screenName;
         m_stageSelection         = globalSelection;
+        m_stageDimSelection      = globalSelection;
         m_stageScreenOrigin      = window() != nullptr ? window()->mapToGlobal(QPoint{0, 0}) : QPoint{};
         m_stageCanvasOrigin      = globalSelection.topLeft();
         m_panOffset              = {};
@@ -420,6 +421,7 @@ namespace GyanisScribe::Gui
         m_frozenDevicePixelRatio = 1.0;
         m_frozenScreenName       = {};
         m_stageSelection         = {};
+        m_stageDimSelection      = {};
         m_stageScreenOrigin      = {};
         m_stageCanvasOrigin      = {};
         m_stageMovingSelection   = false;
@@ -476,6 +478,21 @@ namespace GyanisScribe::Gui
         return m_stageBorderOverlay != nullptr ? m_stageBorderOverlay->selectionForTesting().translated(m_stageScreenOrigin) : QRect{};
     }
 
+    QRect AnnotationView::stageDimSelectionForTesting() const
+    {
+        return m_stageDimSelection;
+    }
+
+    QRect AnnotationView::stageDimDisplayRect() const
+    {
+        if (m_frozenStageActive && !m_stageDimSelection.isEmpty())
+        {
+            // 压暗边跟边框覆盖层同一拍：拖动时每个鼠标事件都更新这一份
+            return m_stageDimSelection.translated(-m_stageScreenOrigin);
+        }
+        return currentDisplayRect();
+    }
+
     QRect AnnotationView::currentDisplayRect() const
     {
         if (m_frozenStageActive)
@@ -510,6 +527,7 @@ namespace GyanisScribe::Gui
 
         const auto &canvas     = m_engine.canvas();
         const auto  rect       = currentDisplayRect();
+        const auto  dimRect    = stageDimDisplayRect();
         const auto  canvasRect = canvasDisplayRect();
 
         QPainter painter{this};
@@ -520,10 +538,10 @@ namespace GyanisScribe::Gui
             // 冻屏按整屏逻辑尺寸铺在视图原点：视图本身就是整块屏，背景一格都不动
             painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
             painter.drawImage(QRectF{QPoint{0, 0}, QSizeF{m_frozenLogicalSize}}, m_frozenImage, QRectF{QPointF{0.0, 0.0}, QSizeF{m_frozenImage.size()}});
-            if (!rect.isEmpty())
+            if (!dimRect.isEmpty())
             {
                 const auto viewRect = QRect{QPoint{0, 0}, size()};
-                painter.setClipRegion(QRegion{viewRect} - QRegion{rect});
+                painter.setClipRegion(QRegion{viewRect} - QRegion{dimRect});
                 painter.fillRect(viewRect, GyanisScribe::Gui::kCaptureMaskColor);
                 painter.setClipping(false);
             }
@@ -609,13 +627,13 @@ namespace GyanisScribe::Gui
         }
 
         // 全屏层预览圆角：与交付共用同一份连续曲率路径，只压暗选框角上那一小块
-        if (m_frozenStageActive && m_captureCornerRadius > 0 && !rect.isEmpty())
+        if (m_frozenStageActive && m_captureCornerRadius > 0 && !dimRect.isEmpty())
         {
             const auto         shape = Core::cornerShapeForRadius(static_cast<qreal>(m_captureCornerRadius));
             QPainterPath       outer;
-            outer.addRect(QRectF{rect});
+            outer.addRect(QRectF{dimRect});
             painter.setRenderHint(QPainter::Antialiasing, true);
-            painter.fillPath(outer.subtracted(Core::continuousCornerPath(QRectF{rect}, shape)), GyanisScribe::Gui::kCaptureMaskColor);
+            painter.fillPath(outer.subtracted(Core::continuousCornerPath(QRectF{dimRect}, shape)), GyanisScribe::Gui::kCaptureMaskColor);
             painter.setRenderHint(QPainter::Antialiasing, false);
         }
 
@@ -846,10 +864,19 @@ namespace GyanisScribe::Gui
 
     void AnnotationView::requestStageSelectionDrag(const QPoint &globalPoint)
     {
-        // 覆盖层不排队：每个移动事件都先把边框挪到最新目标，视图的压暗与图形仍按节拍落帧
+        const QRect target = stageSelectionDragTarget(globalPoint);
+        // 覆盖层与压暗边不排队：每个移动事件都先挪到最新目标，视图的图形仍按节拍落帧
         if (m_frozenStageActive && (m_stageResizingSelection || m_stageMovingSelection))
         {
-            syncStageBorderOverlay(stageSelectionDragTarget(globalPoint));
+            syncStageBorderOverlay(target);
+            if (m_dragUpdateTimer.isActive() && target != m_stageDimSelection)
+            {
+                // 压暗边与覆盖层同拍：只补旧/新选框的对称差，图形仍等 16ms 节拍
+                const QRect oldLocal = m_stageDimSelection.translated(-m_stageScreenOrigin);
+                const QRect newLocal = target.translated(-m_stageScreenOrigin);
+                m_stageDimSelection  = target;
+                update(QRegion{oldLocal}.xored(QRegion{newLocal}));
+            }
         }
         if (!m_dragUpdateTimer.isActive())
         {
@@ -927,7 +954,8 @@ namespace GyanisScribe::Gui
             m_stageCanvasOrigin = target.topLeft();
         }
         // 缩放期间画布原点不动：新露出来的那块先压暗，图形钉在屏幕原处
-        m_stageSelection = target;
+        m_stageSelection    = target;
+        m_stageDimSelection = target;
         // ponytail: 整视图重绘换取“任何旧边框/抓点/浮层旧位置都不残留”；
         // 4K 大选区快速拖动若实测掉帧，再按“新旧边框环 + 浮层旧区域”收敛脏区。
         update();
@@ -1503,6 +1531,7 @@ namespace GyanisScribe::Gui
             {
                 m_dragUpdateTimer.stop();
             }
+            m_stageDimSelection = m_stageSelection;
         }
         if (m_panDragging)
         {

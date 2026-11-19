@@ -4213,7 +4213,16 @@ TEST_F(AnnotationWindowFixture, MovingTheSelectionIsScreenAnchoredAndNeverMovesT
     EXPECT_EQ(window->geometry(), screen) << "移动选框时顶层窗口动了";
     EXPECT_EQ(watcher.count(), 0) << "移动选框时出现了顶层 Move/Resize";
     EXPECT_EQ(view->stageSelectionForTesting(), QRect(150, 100, 200, 100));
-    const QImage shot = view->grab().toImage();
+    QTest::qWait(20);
+    const QPoint viewOrigin = view->mapToGlobal(QPoint{0, 0});
+    const QImage shot = view->screen()
+                                ->grabWindow(0, viewOrigin.x(), viewOrigin.y(), view->width(), view->height())
+                                .toImage();
+    if (shot.isNull())
+    {
+        QSKIP("屏幕抓图不可用");
+    }
+    ASSERT_EQ(shot.size(), view->size());
     EXPECT_EQ(shot.pixelColor(300, 150), frozenColor) << "选框里不是冻屏新位置的像素";
 }
 
@@ -4240,18 +4249,62 @@ TEST_F(AnnotationWindowFixture, StageBorderFollowsThePointerWithinOneDragTick)
     QMouseEvent secondMove{QEvent::MouseMove, QPointF{250, 150}, pressGlobal + QPointF{100, 0}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
     QApplication::sendEvent(view, &secondMove);
     EXPECT_EQ(view->stageBorderSelectionForTesting(), QRect(200, 100, 200, 100)) << "覆盖层没有即时跟手";
+    EXPECT_EQ(view->stageDimSelectionForTesting(), QRect(200, 100, 200, 100)) << "压暗边没有即时跟手";
     EXPECT_EQ(view->stageSelectionForTesting(), QRect(106, 100, 200, 100)) << "视图选框抢在节拍前落帧";
-    const auto shot = view->grab().toImage();
-    EXPECT_EQ(shot.pixelColor(200, 150), GyanisScribe::Gui::kAccentColor) << "覆盖层没有把边框画到新位置";
-    EXPECT_NE(shot.pixelColor(106, 150), GyanisScribe::Gui::kAccentColor) << "旧边框位置还留着提示线";
 
     QTest::qWait(30);
     EXPECT_EQ(view->stageSelectionForTesting(), QRect(200, 100, 200, 100)) << "节拍没有落下最后一帧";
+    EXPECT_EQ(view->stageDimSelectionForTesting(), view->stageSelectionForTesting()) << "压暗边与视图选框不一致";
     EXPECT_EQ(view->stageBorderSelectionForTesting(), view->stageSelectionForTesting()) << "覆盖层与视图选框不一致";
 
     QMouseEvent release{QEvent::MouseButtonRelease, QPointF{250, 150}, pressGlobal + QPointF{100, 0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
     QApplication::sendEvent(view, &release);
     QApplication::processEvents();
+}
+
+/**
+ * @brief 钉住覆盖层在真实屏幕上擦掉旧边框：连续移动后旧边框位置不能再是主色
+ * @details 覆盖层只重绘脏环；若没有先擦掉上一帧的边框，屏幕上会留下那条蓝线。
+ */
+TEST_F(AnnotationWindowFixture, StageBorderOverlayErasesTheOldBorderOnScreen)
+{
+    auto window = makeFrozenWindow();
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    ASSERT_TRUE(view->stageBorderOverlayVisibleForTesting()) << "全屏层没有显示边框覆盖层";
+
+    const QPointF pressGlobal = view->mapToGlobal(QPoint{150, 150});
+    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{150, 150}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+
+    QMouseEvent firstMove{QEvent::MouseMove, QPointF{156, 150}, pressGlobal + QPointF{6, 0}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &firstMove);
+    QTest::qWait(40);
+
+    QMouseEvent secondMove{QEvent::MouseMove, QPointF{250, 150}, pressGlobal + QPointF{100, 0}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &secondMove);
+    QTest::qWait(40);
+
+    QScreen *screen = view->screen();
+    ASSERT_NE(screen, nullptr);
+    const auto grabAt = [view, screen](const QPoint &local)
+    {
+        const QPoint global = view->mapToGlobal(local);
+        const QImage image  = screen->grabWindow(0, global.x(), global.y(), 2, 1).toImage();
+        return image.isNull() ? QColor{} : image.pixelColor(0, 0);
+    };
+    const QColor oldBorder = grabAt(QPoint{106, 150});
+    const QColor newBorder = grabAt(QPoint{200, 150});
+    if (!oldBorder.isValid() || !newBorder.isValid())
+    {
+        QSKIP("屏幕抓图不可用");
+    }
+    EXPECT_EQ(newBorder, GyanisScribe::Gui::kAccentColor) << "覆盖层的新边框没有上屏";
+    EXPECT_NE(oldBorder, GyanisScribe::Gui::kAccentColor) << "旧边框仍在屏幕上，覆盖层没有擦掉它";
+
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{250, 150}, pressGlobal + QPointF{100, 0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
 }
 
 /**
