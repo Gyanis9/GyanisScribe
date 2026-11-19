@@ -78,6 +78,8 @@ namespace GyanisScribe::Gui
      *        因此「在已有图形内部再画一个」做不到——需求列的那几件工具里没有独立的选择工具，
      *        真要给就得先补一档工具种类。
      */
+    class StageBorderOverlay;
+
     class AnnotationView : public QWidget
     {
         Q_OBJECT
@@ -292,6 +294,12 @@ namespace GyanisScribe::Gui
         /// 最后一次绘制事件实际重绘的区域（只给用例用）
         [[nodiscard]] QRegion lastPaintRegionForTesting() const noexcept;
 
+        /// 全屏选框层的边框覆盖层此刻是否显形（只给用例用）
+        [[nodiscard]] bool stageBorderOverlayVisibleForTesting() const noexcept;
+
+        /// 边框覆盖层此刻画的选框，全局逻辑坐标（只给用例用）
+        [[nodiscard]] QRect stageBorderSelectionForTesting() const;
+
     private:
         /**
          * @brief 文字的行内输入框：按下处在首行基线上摆一个多行的
@@ -418,6 +426,20 @@ namespace GyanisScribe::Gui
         bool applyStageSelectionDrag(const QPoint &globalPoint);
 
         /**
+         * @brief 按给定全局坐标算选框这一帧该到的矩形，不改任何状态
+         * @param globalPoint 指针此刻的全局坐标
+         * @return 目标选框（全局逻辑坐标）；没超过手抖阈值时就是当前选框
+         * @details 覆盖层用它即时跟手，节拍合并在同一个答案上落帧，两边不会算出两个矩形。
+         */
+        [[nodiscard]] QRect stageSelectionDragTarget(const QPoint &globalPoint) const;
+
+        /// 把覆盖层对齐到视图当前已落帧的选框
+        void syncStageBorderOverlay();
+
+        /// 把覆盖层对齐到给定选框，用于节拍之间即时跟手
+        void syncStageBorderOverlay(const QRect &globalSelection);
+
+        /**
          * @brief 本地裁剪放大镜这一刻的几何
          * @details 像素插图、读数条与取样范围出自同一次布局：画与判据各算一遍就会「看着在框里、实际缺一块」。
          */
@@ -501,8 +523,9 @@ namespace GyanisScribe::Gui
         Core::SelectionGrip  m_stageResizeGrip         = Core::SelectionGrip::None; ///< 拖的是哪条边或哪个角
         QPoint               m_stageResizeStartGlobal;                         ///< 缩放按下时的全局坐标
         QRect                m_stageResizeStartSelection;                      ///< 缩放按下前的选框
-        QRegion m_lastPaintRegion;           ///< 最后一次绘制事件收到的区域，供用例读
-        bool    m_firstFramePainted = false; ///< 首帧是否已经报出去
+        QRegion             m_lastPaintRegion;           ///< 最后一次绘制事件收到的区域，供用例读
+        bool                m_firstFramePainted = false; ///< 首帧是否已经报出去
+        StageBorderOverlay *m_stageBorderOverlay = nullptr; ///< 全屏层即时跟手的边框覆盖层，视图的子控件
     };
 
 } // namespace GyanisScribe::Gui

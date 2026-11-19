@@ -136,6 +136,78 @@ namespace
         return rect;
     }
 
+    /// 选框边框与抓点向外伸出的最大距离：脏区多让这么多，旧像素才清得干净
+    constexpr int kStageFrameOutset = std::max(kStageFramePenWidth, GyanisScribe::Gui::kSelectionGripEdge / 2 + 1);
+
+    /// 选框边框与抓点所在的环；矩形为空时返回空区域
+    [[nodiscard]] QRegion selectionFrameRing(const QRect &rect)
+    {
+        if (rect.isEmpty())
+        {
+            return {};
+        }
+        const QRect outer = rect.adjusted(-kStageFrameOutset, -kStageFrameOutset, kStageFrameOutset, kStageFrameOutset);
+        const QRect inner = rect.adjusted(kStageFrameOutset, kStageFrameOutset, -kStageFrameOutset, -kStageFrameOutset);
+        return QRegion{outer} - QRegion{inner};
+    }
+
+    /**
+     * @brief 画选框提示线与抓点：视图的本地裁剪与全屏层的覆盖层共用这一份
+     * @param painter 画笔
+     * @param frameRect 选框在控件里的矩形
+     * @param viewRect 视图矩形：贴近左/上沿的线往里让一像素，四条线只画露在视口里的部分
+     * @param drawGrips 是否在选框的八个点画抓点
+     */
+    void paintSelectionFrame(QPainter &painter, const QRect &frameRect, const QRect &viewRect, bool drawGrips)
+    {
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        painter.setPen(QPen{GyanisScribe::Gui::kAccentColor, kStageFramePenWidth});
+        painter.setBrush(Qt::NoBrush);
+
+        const int left   = frameRect.left() == viewRect.left() ? viewRect.left() + 1 : frameRect.left();
+        const int top    = frameRect.top() == viewRect.top() ? viewRect.top() + 1 : frameRect.top();
+        const int right  = frameRect.right();
+        const int bottom = frameRect.bottom();
+
+        const int spanTop    = std::max(viewRect.top(), top);
+        const int spanBottom = std::min(viewRect.bottom(), bottom);
+        const int spanLeft   = std::max(viewRect.left(), left);
+        const int spanRight  = std::min(viewRect.right(), right);
+        if (left >= viewRect.left() && left <= viewRect.right())
+        {
+            painter.drawLine(left, spanTop, left, spanBottom);
+        }
+        if (right >= viewRect.left() && right <= viewRect.right())
+        {
+            painter.drawLine(right, spanTop, right, spanBottom);
+        }
+        if (top >= viewRect.top() && top <= viewRect.bottom())
+        {
+            painter.drawLine(spanLeft, top, spanRight, top);
+        }
+        if (bottom >= viewRect.top() && bottom <= viewRect.bottom())
+        {
+            painter.drawLine(spanLeft, bottom, spanRight, bottom);
+        }
+
+        if (!drawGrips)
+        {
+            return;
+        }
+        const int              middleX = (frameRect.left() + frameRect.right()) / 2;
+        const int              middleY = (frameRect.top() + frameRect.bottom()) / 2;
+        const int              edge    = GyanisScribe::Gui::kSelectionGripEdge;
+        const std::array<QPoint, 8> centers{
+                QPoint{frameRect.left(), frameRect.top()},     QPoint{middleX, frameRect.top()},    QPoint{frameRect.right(), frameRect.top()},   QPoint{frameRect.right(), middleY},
+                QPoint{frameRect.right(), frameRect.bottom()}, QPoint{middleX, frameRect.bottom()}, QPoint{frameRect.left(), frameRect.bottom()}, QPoint{frameRect.left(), middleY}};
+        painter.setPen(QPen{GyanisScribe::Gui::kAccentColor, 1});
+        painter.setBrush(GyanisScribe::Gui::kCaptureHintBackgroundColor);
+        for (const auto &center: centers)
+        {
+            painter.drawRect(QRect{center - QPoint{edge / 2, edge / 2}, QSize{edge, edge}});
+        }
+    }
+
     /**
      * @brief 全屏层缩放选框的最小尺寸夹取：允许向外扩，只在本屏范围内收
      * @param candidate 按抓点与位移算出的选框，全局逻辑坐标
@@ -180,6 +252,57 @@ namespace
 
 namespace GyanisScribe::Gui
 {
+    /**
+     * @brief 全屏选框层的边框覆盖层：只画提示线与抓点，不挡鼠标
+     * @details 鼠标移动时它立即跟到最新选框，压暗底图与图形仍按 16ms 节拍落帧；
+     *          旧边框由父视图重画那一圈底色擦掉，覆盖层只负责画新边框。
+     */
+    class StageBorderOverlay final : public QWidget
+    {
+    public:
+        explicit StageBorderOverlay(QWidget *parent) : QWidget(parent)
+        {
+            setAttribute(Qt::WA_TransparentForMouseEvents);
+            setAttribute(Qt::WA_NoSystemBackground);
+            setFocusPolicy(Qt::NoFocus);
+            hide();
+        }
+
+        void setSelection(const QRect &selection, bool gripsVisible)
+        {
+            if (selection == m_selection && gripsVisible == m_gripsVisible)
+            {
+                return;
+            }
+            const QRegion dirty = selectionFrameRing(m_selection) | selectionFrameRing(selection);
+            m_selection         = selection;
+            m_gripsVisible      = gripsVisible;
+            if (auto *parent = parentWidget(); parent != nullptr)
+            {
+                // 旧边框在这块区域里：让父视图先把底图重画回来，再由自己画新边框
+                parent->update(dirty);
+            }
+            update(dirty);
+        }
+
+        [[nodiscard]] QRect selectionForTesting() const noexcept
+        {
+            return m_selection;
+        }
+
+    protected:
+        void paintEvent(QPaintEvent *event) override
+        {
+            Q_UNUSED(event);
+            QPainter painter{this};
+            paintSelectionFrame(painter, m_selection, rect(), m_gripsVisible);
+        }
+
+    private:
+        QRect m_selection;
+        bool  m_gripsVisible = false;
+    };
+
     QPoint toCanvasPoint(const QPoint &widgetPoint, const QRect &displayRect, const QSize &canvasLogicalSize)
     {
         if (displayRect.isEmpty() || canvasLogicalSize.isEmpty())
@@ -214,6 +337,8 @@ namespace GyanisScribe::Gui
         setCursor(Qt::ArrowCursor);
         // 整窗自己铺底：画布比视口小时四周要露主题底色，不该让系统先刷一遍窗口白
         setAttribute(Qt::WA_OpaquePaintEvent);
+        // 全屏层的边框跟手靠这层透明子控件：视图按节拍落帧，它只补边框与抓点
+        m_stageBorderOverlay = new StageBorderOverlay(this);
         // 拖动节拍常开：移动事件只记最后一帧，落几何与重绘都排在拍上；松手时冲刷并停表
         m_dragUpdateTimer.setTimerType(Qt::PreciseTimer);
         m_dragUpdateTimer.setInterval(kDragUpdateIntervalMs);
@@ -277,6 +402,13 @@ namespace GyanisScribe::Gui
         m_pendingStageSelectionDrag    = QPoint{};
         m_dragUpdateTimer.stop();
         m_firstFramePainted      = false;
+        if (m_stageBorderOverlay != nullptr)
+        {
+            m_stageBorderOverlay->setGeometry(rect());
+            m_stageBorderOverlay->show();
+            m_stageBorderOverlay->raise();
+        }
+        syncStageBorderOverlay();
         update();
     }
 
@@ -298,6 +430,10 @@ namespace GyanisScribe::Gui
         m_pendingStageSelectionDrag    = QPoint{};
         m_dragUpdateTimer.stop();
         m_firstFramePainted      = false;
+        if (m_stageBorderOverlay != nullptr)
+        {
+            m_stageBorderOverlay->hide();
+        }
         update();
     }
 
@@ -328,6 +464,16 @@ namespace GyanisScribe::Gui
     QRegion AnnotationView::lastPaintRegionForTesting() const noexcept
     {
         return m_lastPaintRegion;
+    }
+
+    bool AnnotationView::stageBorderOverlayVisibleForTesting() const noexcept
+    {
+        return m_stageBorderOverlay != nullptr && m_stageBorderOverlay->isVisible();
+    }
+
+    QRect AnnotationView::stageBorderSelectionForTesting() const
+    {
+        return m_stageBorderOverlay != nullptr ? m_stageBorderOverlay->selectionForTesting().translated(m_stageScreenOrigin) : QRect{};
     }
 
     QRect AnnotationView::currentDisplayRect() const
@@ -475,8 +621,12 @@ namespace GyanisScribe::Gui
 
         // 截图窗与桌面内容逐像素相同：屏上必须有一圈提示线，用户才知道哪一块是这张截图。
         // 画在画布边缘、只走屏显这一条路——exportImage 从引擎取图，不会带上这一笔。
-        // 本地裁剪拖动期间窗口边就是新画布边：提示线改贴窗口画，被拖的那条边才看得见
-        paintCaptureFrame(painter, m_localCropping ? QRect{QPoint{0, 0}, size()} : rect);
+        // 本地裁剪拖动期间窗口边就是新画布边：提示线改贴窗口画，被拖的那条边才看得见。
+        // 全屏层的边框改由覆盖层即时跟手，这里再画一遍就会在两套坐标上各留一条。
+        if (!m_frozenStageActive)
+        {
+            paintCaptureFrame(painter, m_localCropping ? QRect{QPoint{0, 0}, size()} : rect);
+        }
 
         // 拖边时的像素放大镜排在最后：它要盖住边框与画面，用户正要看的就是光标落点
         paintCropMagnifier(painter);
@@ -491,71 +641,11 @@ namespace GyanisScribe::Gui
 
     void AnnotationView::paintCaptureFrame(QPainter &painter, const QRect &canvasRect)
     {
-        painter.setRenderHint(QPainter::Antialiasing, false);
-        // 选框提示线是 2px 的笔，有一半压在选框外；旧/新边框环与对称差一起进脏区
-        painter.setPen(QPen{GyanisScribe::Gui::kAccentColor, kStageFramePenWidth});
-        painter.setBrush(Qt::NoBrush);
-
-        // 只画露在视口里的那几条画布边：画布滚出窗口之后，窗口边不再是画布边。
-        // 贴着窗口左/上沿那两条往里让一像素：2px 的笔有一半会画到窗口外面，让开才有一整条
         const auto viewRect = QRect{QPoint{0, 0}, size()};
-        const int  left     = canvasRect.left() == viewRect.left() ? viewRect.left() + 1 : canvasRect.left();
-        const int  top      = canvasRect.top() == viewRect.top() ? viewRect.top() + 1 : canvasRect.top();
-        const int  right    = canvasRect.right();
-        const int  bottom   = canvasRect.bottom();
-
-        const auto spanTop    = std::max(viewRect.top(), top);
-        const auto spanBottom = std::min(viewRect.bottom(), bottom);
-        const auto spanLeft   = std::max(viewRect.left(), left);
-        const auto spanRight  = std::min(viewRect.right(), right);
-        if (left >= viewRect.left() && left <= viewRect.right())
-        {
-            painter.drawLine(left, spanTop, left, spanBottom);
-        }
-        if (right >= viewRect.left() && right <= viewRect.right())
-        {
-            painter.drawLine(right, spanTop, right, spanBottom);
-        }
-        if (top >= viewRect.top() && top <= viewRect.bottom())
-        {
-            painter.drawLine(spanLeft, top, spanRight, top);
-        }
-        if (bottom >= viewRect.top() && bottom <= viewRect.bottom())
-        {
-            painter.drawLine(spanLeft, bottom, spanRight, bottom);
-        }
-
-        // 选择档下四角与四边中点摆出本地裁剪抓点：沿画布边界摆，只在光标靠近边界时显形；
-        // 拖动期间改摆到窗口边缘（也就是新画布边界），让用户看得到正在确定的框
-        if (!m_frozenStageActive && m_engine.activeTool() != Core::ToolKind::Select)
-        {
-            return;
-        }
-        QRect gripRect;
-        if (m_localCropping)
-        {
-            gripRect = viewRect;
-        } else if (m_canvasGripsVisible)
-        {
-            gripRect = canvasRect;
-        }
-        if (gripRect.isEmpty())
-        {
-            return;
-        }
-
-        const int                   middleX = (gripRect.left() + gripRect.right()) / 2;
-        const int                   middleY = (gripRect.top() + gripRect.bottom()) / 2;
-        const int                   edge    = GyanisScribe::Gui::kSelectionGripEdge;
-        const std::array<QPoint, 8> centers{
-                QPoint{gripRect.left(), gripRect.top()},     QPoint{middleX, gripRect.top()},    QPoint{gripRect.right(), gripRect.top()},   QPoint{gripRect.right(), middleY},
-                QPoint{gripRect.right(), gripRect.bottom()}, QPoint{middleX, gripRect.bottom()}, QPoint{gripRect.left(), gripRect.bottom()}, QPoint{gripRect.left(), middleY}};
-        painter.setPen(QPen{GyanisScribe::Gui::kAccentColor, 1});
-        painter.setBrush(GyanisScribe::Gui::kCaptureHintBackgroundColor);
-        for (const auto &center: centers)
-        {
-            painter.drawRect(QRect{center - QPoint{edge / 2, edge / 2}, QSize{edge, edge}});
-        }
+        // 选择档下才摆抓点；本地裁剪期间抓点跟着窗口边，其余时候跟着画布边
+        const bool  drawGrips = (m_localCropping || m_canvasGripsVisible) && (m_frozenStageActive || m_engine.activeTool() == Core::ToolKind::Select);
+        const QRect frameRect = m_localCropping ? viewRect : canvasRect;
+        paintSelectionFrame(painter, frameRect, viewRect, drawGrips);
     }
 
     bool AnnotationView::canvasFullyVisible() const
@@ -580,6 +670,7 @@ namespace GyanisScribe::Gui
             return;
         }
         m_canvasGripsVisible = visible;
+        syncStageBorderOverlay();
         update();
     }
 
@@ -755,6 +846,11 @@ namespace GyanisScribe::Gui
 
     void AnnotationView::requestStageSelectionDrag(const QPoint &globalPoint)
     {
+        // 覆盖层不排队：每个移动事件都先把边框挪到最新目标，视图的压暗与图形仍按节拍落帧
+        if (m_frozenStageActive && (m_stageResizingSelection || m_stageMovingSelection))
+        {
+            syncStageBorderOverlay(stageSelectionDragTarget(globalPoint));
+        }
         if (!m_dragUpdateTimer.isActive())
         {
             // 第一次立即生效：按下后不该等到下一个节拍才看见选框动
@@ -784,38 +880,23 @@ namespace GyanisScribe::Gui
         }
     }
 
-    bool AnnotationView::applyStageSelectionDrag(const QPoint &globalPoint)
+    QRect AnnotationView::stageSelectionDragTarget(const QPoint &globalPoint) const
     {
         if (m_stageResizingSelection)
         {
             const auto  delta  = globalPoint - m_stageResizeStartGlobal;
             const QRect bounds{m_stageScreenOrigin, m_frozenLogicalSize};
             auto        moved = Core::dragRegionByGrip(m_stageResizeStartSelection, m_stageResizeGrip, delta, bounds);
-            moved             = clampToMinimumStageSelection(moved, bounds, m_stageResizeGrip);
-            if (moved == m_stageSelection)
-            {
-                return false;
-            }
-            // 缩放期间画布原点不动：新露出来的那块先压暗，图形钉在屏幕原处
-            m_stageSelection = moved;
-            // ponytail: 整视图重绘换取“任何旧边框/抓点/浮层旧位置都不残留”；
-            // 4K 大选区快速缩放若实测掉帧，再按“新旧边框环 + 浮层旧区域”收敛脏区。
-            update();
-            emit stageSelectionMoved(moved);
-            return true;
+            return clampToMinimumStageSelection(moved, bounds, m_stageResizeGrip);
         }
 
         if (m_stageMovingSelection)
         {
             const auto delta = globalPoint - m_stageMoveStartGlobal;
-            if (!m_stageMoveMoved)
+            if (!m_stageMoveMoved && std::abs(delta.x()) + std::abs(delta.y()) <= kCaptureMoveSlop)
             {
-                // 几像素的手抖仍按单击：清掉选中就结束，不把选框滑走
-                if (std::abs(delta.x()) + std::abs(delta.y()) <= kCaptureMoveSlop)
-                {
-                    return false;
-                }
-                m_stageMoveMoved = true;
+                // 几像素的手抖仍按单击：覆盖层也停在原处，别先滑出去再退回来
+                return m_stageSelection;
             }
             QRect moved = m_stageMoveStartSelection.translated(delta);
             const QRect bounds{m_stageScreenOrigin, m_frozenLogicalSize};
@@ -823,20 +904,61 @@ namespace GyanisScribe::Gui
             const int maxTop  = bounds.top() + bounds.height() - moved.height();
             moved.moveLeft(std::clamp(moved.left(), bounds.left(), std::max(bounds.left(), maxLeft)));
             moved.moveTop(std::clamp(moved.top(), bounds.top(), std::max(bounds.top(), maxTop)));
-            if (moved == m_stageSelection)
-            {
-                return false;
-            }
-            m_stageSelection    = moved;
-            m_stageCanvasOrigin = moved.topLeft();
-            // ponytail: 整视图重绘换取“任何旧边框/抓点/浮层旧位置都不残留”；
-            // 4K 大选区快速拖动若实测掉帧，再按“新旧边框环 + 浮层旧区域”收敛脏区。
-            update();
-            emit stageSelectionMoved(moved);
-            return true;
+            return moved;
         }
 
-        return false;
+        return m_stageSelection;
+    }
+
+    bool AnnotationView::applyStageSelectionDrag(const QPoint &globalPoint)
+    {
+        if (!m_stageResizingSelection && !m_stageMovingSelection)
+        {
+            return false;
+        }
+        const QRect target = stageSelectionDragTarget(globalPoint);
+        if (target == m_stageSelection)
+        {
+            return false;
+        }
+        if (m_stageMovingSelection)
+        {
+            m_stageMoveMoved    = true;
+            m_stageCanvasOrigin = target.topLeft();
+        }
+        // 缩放期间画布原点不动：新露出来的那块先压暗，图形钉在屏幕原处
+        m_stageSelection = target;
+        // ponytail: 整视图重绘换取“任何旧边框/抓点/浮层旧位置都不残留”；
+        // 4K 大选区快速拖动若实测掉帧，再按“新旧边框环 + 浮层旧区域”收敛脏区。
+        update();
+        syncStageBorderOverlay();
+        emit stageSelectionMoved(target);
+        return true;
+    }
+
+    void AnnotationView::syncStageBorderOverlay()
+    {
+        if (m_stageBorderOverlay == nullptr)
+        {
+            return;
+        }
+        if (!m_frozenStageActive)
+        {
+            m_stageBorderOverlay->hide();
+            return;
+        }
+        m_stageBorderOverlay->setGeometry(rect());
+        syncStageBorderOverlay(m_stageSelection);
+    }
+
+    void AnnotationView::syncStageBorderOverlay(const QRect &globalSelection)
+    {
+        if (m_stageBorderOverlay == nullptr || !m_frozenStageActive)
+        {
+            return;
+        }
+        m_stageBorderOverlay->setGeometry(rect());
+        m_stageBorderOverlay->setSelection(globalSelection.translated(-m_stageScreenOrigin), m_canvasGripsVisible);
     }
 
     void AnnotationView::setSpacePanActive(const bool active)
@@ -1037,6 +1159,11 @@ namespace GyanisScribe::Gui
         clampPanOffset();
         // 视口大小决定画布还整不整块看得见，抓点的悬停判定要按新尺寸重算
         refreshCanvasGripHover();
+        if (m_stageBorderOverlay != nullptr)
+        {
+            m_stageBorderOverlay->setGeometry(rect());
+        }
+        syncStageBorderOverlay();
         QWidget::resizeEvent(event);
     }
 

@@ -4218,6 +4218,43 @@ TEST_F(AnnotationWindowFixture, MovingTheSelectionIsScreenAnchoredAndNeverMovesT
 }
 
 /**
+ * @brief 钉住全屏层的边框覆盖层：一拍之内连续移动，边框立即跟到最后一点
+ * @details 视图的压暗与图形仍按 16ms 落帧；覆盖层不排队，否则快速移动时旧边框会多留一帧。
+ */
+TEST_F(AnnotationWindowFixture, StageBorderFollowsThePointerWithinOneDragTick)
+{
+    auto window = makeFrozenWindow();
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    ASSERT_TRUE(view->stageBorderOverlayVisibleForTesting()) << "全屏层没有显示边框覆盖层";
+
+    const QPointF pressGlobal = view->mapToGlobal(QPoint{150, 150});
+    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{150, 150}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+
+    QMouseEvent firstMove{QEvent::MouseMove, QPointF{156, 150}, pressGlobal + QPointF{6, 0}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &firstMove);
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(106, 100, 200, 100)) << "第一次移动没有立即落帧";
+
+    QMouseEvent secondMove{QEvent::MouseMove, QPointF{250, 150}, pressGlobal + QPointF{100, 0}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &secondMove);
+    EXPECT_EQ(view->stageBorderSelectionForTesting(), QRect(200, 100, 200, 100)) << "覆盖层没有即时跟手";
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(106, 100, 200, 100)) << "视图选框抢在节拍前落帧";
+    const auto shot = view->grab().toImage();
+    EXPECT_EQ(shot.pixelColor(200, 150), GyanisScribe::Gui::kAccentColor) << "覆盖层没有把边框画到新位置";
+    EXPECT_NE(shot.pixelColor(106, 150), GyanisScribe::Gui::kAccentColor) << "旧边框位置还留着提示线";
+
+    QTest::qWait(30);
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(200, 100, 200, 100)) << "节拍没有落下最后一帧";
+    EXPECT_EQ(view->stageBorderSelectionForTesting(), view->stageSelectionForTesting()) << "覆盖层与视图选框不一致";
+
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{250, 150}, pressGlobal + QPointF{100, 0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    QApplication::processEvents();
+}
+
+/**
  * @brief 钉住标注随选框走：画布坐标不动，屏幕位置按选框位移平移
  */
 TEST_F(AnnotationWindowFixture, MovingTheSelectionMovesTheAnnotationsWithIt)
