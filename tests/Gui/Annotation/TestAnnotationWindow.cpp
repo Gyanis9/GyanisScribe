@@ -4355,6 +4355,60 @@ TEST_F(AnnotationWindowFixture, StageBorderOverlayErasesTheOldBorderOnScreen)
 }
 
 /**
+ * @brief 钉住真实屏幕上抓点显形时快速拖动：旧右边框不能留在屏幕上
+ * @details 指针贴着右边框按下，抓点显形；每次移动后抓真实屏幕，旧右边缘不得是主色。
+ */
+TEST_F(AnnotationWindowFixture, FastDragWithVisibleGripsLeavesNoOldBorderOnScreen)
+{
+    auto window = makeFrozenWindow();
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+
+    QScreen *screen = view->screen();
+    ASSERT_NE(screen, nullptr);
+
+    const QPoint  edge{299, 150};
+    const QPointF edgeGlobal = view->mapToGlobal(edge);
+    QMouseEvent hover{QEvent::MouseMove, QPointF{edge}, edgeGlobal, Qt::NoButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &hover);
+    QMouseEvent press{QEvent::MouseButtonPress, QPointF{edge}, edgeGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+
+    const auto colorAt = [view, screen](const QPoint &local)
+    {
+        const QPoint global = view->mapToGlobal(local);
+        const QImage image  = screen->grabWindow(0, global.x(), global.y(), 2, 1).toImage();
+        return image.isNull() ? QColor{} : image.pixelColor(0, 0);
+    };
+
+    int previousRight = 299;
+    for (int step = 1; step <= 5; ++step)
+    {
+        const int  nextRight = 299 + step * 20;
+        const QPointF nextGlobal = view->mapToGlobal(QPoint{nextRight, 150});
+        QMouseEvent move{QEvent::MouseMove, QPointF(nextRight, 150), nextGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &move);
+        QApplication::processEvents();
+
+        // 鼠标点保持 y=150 让右中抓点显形；像素探针取 y=130，避开抓点底衬。
+        const QColor oldColor = colorAt(QPoint{previousRight, 130});
+        const QColor newColor = colorAt(QPoint{nextRight, 130});
+        if (!oldColor.isValid() || !newColor.isValid())
+        {
+            QSKIP("屏幕抓图不可用");
+        }
+        EXPECT_NE(oldColor, GyanisScribe::Gui::kAccentColor) << "第 " << step << " 步旧右边框仍在屏幕上";
+        EXPECT_EQ(newColor, GyanisScribe::Gui::kAccentColor) << "第 " << step << " 步新右边框没有上屏";
+        previousRight = nextRight;
+    }
+
+    const QPointF releaseGlobal = view->mapToGlobal(QPoint{previousRight, 150});
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF(previousRight, 150), releaseGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+}
+
+/**
  * @brief 钉住标注随选框走：画布坐标不动，屏幕位置按选框位移平移
  */
 TEST_F(AnnotationWindowFixture, MovingTheSelectionMovesTheAnnotationsWithIt)
