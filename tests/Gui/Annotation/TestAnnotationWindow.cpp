@@ -4263,6 +4263,53 @@ TEST_F(AnnotationWindowFixture, StageBorderFollowsThePointerWithinOneDragTick)
 }
 
 /**
+ * @brief 钉住覆盖层自己擦旧像素：同一张图连续 render 两次，旧边框/旧抓点必须消失
+ * @details 指针先贴右边框让抓点显形，再按住右边框缩放；覆盖层若仍依赖父视图擦除，
+ *          第二次 render 只画新边框，旧 A 的右边框和右上抓点会留在图上。
+ */
+TEST_F(AnnotationWindowFixture, StageBorderOverlayErasesItsOwnPreviousFrame)
+{
+    auto window = makeFrozenWindow();
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+
+    QWidget *overlay = view->stageBorderOverlayForTesting();
+    ASSERT_NE(overlay, nullptr);
+    ASSERT_TRUE(overlay->isVisible()) << "全屏层没有显示边框覆盖层";
+
+    const QPoint  edge{299, 150};
+    const QPointF edgeGlobal = view->mapToGlobal(edge);
+
+    QMouseEvent hover{QEvent::MouseMove, QPointF{edge}, edgeGlobal, Qt::NoButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &hover);
+    QMouseEvent press{QEvent::MouseButtonPress, QPointF{edge}, edgeGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+
+    QImage surface(view->size(), QImage::Format_ARGB32_Premultiplied);
+    surface.fill(Qt::transparent);
+    // 不画窗口背景，才能确认旧像素是覆盖层自己擦掉的，而不是 render() 先把图清空了
+    overlay->render(&surface, QPoint{}, QRegion{}, QWidget::DrawChildren);
+    // 右中抓点的 8×8 底衬盖住 (299,150)：边框探针往上让开抓点，取 (299,130)
+    EXPECT_EQ(surface.pixelColor(299, 130), GyanisScribe::Gui::kAccentColor) << "初始右边框没有画出来";
+    EXPECT_EQ(surface.pixelColor(299, 96), GyanisScribe::Gui::kAccentColor) << "初始右上抓点没有画出来";
+
+    const QPoint  moved{349, 150};
+    const QPointF movedGlobal = view->mapToGlobal(moved);
+    QMouseEvent move{QEvent::MouseMove, QPointF{moved}, movedGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &move);
+    EXPECT_EQ(view->stageBorderSelectionForTesting(), QRect(100, 100, 250, 100)) << "覆盖层没有即时跟手";
+
+    overlay->render(&surface, QPoint{}, QRegion{}, QWidget::DrawChildren);
+    EXPECT_NE(surface.pixelColor(299, 130), GyanisScribe::Gui::kAccentColor) << "旧右边框仍留在覆盖层表面";
+    EXPECT_NE(surface.pixelColor(299, 96), GyanisScribe::Gui::kAccentColor) << "旧右上抓点仍留在覆盖层表面";
+    EXPECT_EQ(surface.pixelColor(349, 130), GyanisScribe::Gui::kAccentColor) << "新右边框没有画出来";
+
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{moved}, movedGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+}
+
+/**
  * @brief 钉住覆盖层在真实屏幕上擦掉旧边框：连续移动后旧边框位置不能再是主色
  * @details 覆盖层只重绘脏环；若没有先擦掉上一帧的边框，屏幕上会留下那条蓝线。
  */

@@ -300,6 +300,9 @@ namespace GyanisScribe::Gui
         /// 边框覆盖层此刻画的选框，全局逻辑坐标（只给用例用）
         [[nodiscard]] QRect stageBorderSelectionForTesting() const;
 
+        /// 全屏层边框覆盖层指针；非全屏层为 nullptr（只给用例用）
+        [[nodiscard]] QWidget *stageBorderOverlayForTesting() const noexcept;
+
         /// 压暗层此刻用的选框，全局逻辑坐标（只给用例用）
         [[nodiscard]] QRect stageDimSelectionForTesting() const;
 
@@ -403,6 +406,20 @@ namespace GyanisScribe::Gui
          *          本地裁剪拖动期间改摆到窗口边缘。
          */
         void paintCaptureFrame(QPainter &painter, const QRect &canvasRect);
+
+        /// 全屏层底图：窗口色、冻屏、压暗、引擎图形与圆角预览；不含截取边框/抓点/放大镜
+        void paintStageBase(QPainter &painter);
+
+        /**
+         * @brief 画引擎图形、选框与圆角预览：视图与全屏覆盖层共用这一份
+         * @param painter 画笔
+         * @param canvasRect 画布原点在控件里的矩形
+         * @param dimRect 压暗之外的那块矩形（全屏层跟手选框）
+         */
+        void paintEngineContent(QPainter &painter, const QRect &canvasRect, const QRect &dimRect);
+
+        /// 边框覆盖层要在自己的脏区里先补底图，再画新边框
+        friend class StageBorderOverlay;
 
         /// 画布此刻是否整块落在视口里：只有这种时候才允许本地裁剪
         [[nodiscard]] bool canvasFullyVisible() const;

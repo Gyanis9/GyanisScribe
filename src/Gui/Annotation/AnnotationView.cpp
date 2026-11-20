@@ -253,14 +253,14 @@ namespace
 namespace GyanisScribe::Gui
 {
     /**
-     * @brief 全屏选框层的边框覆盖层：只画提示线与抓点，不挡鼠标
+     * @brief 全屏选框层的边框覆盖层：自己补底图、画提示线与抓点，不挡鼠标
      * @details 鼠标移动时它立即跟到最新选框，压暗底图与图形仍按 16ms 节拍落帧；
-     *          旧边框由父视图重画那一圈底色擦掉，覆盖层只负责画新边框。
+     *          脏环里先铺回底图，旧边框与旧抓点由自己擦掉，不等父视图重绘。
      */
     class StageBorderOverlay final : public QWidget
     {
     public:
-        explicit StageBorderOverlay(QWidget *parent) : QWidget(parent)
+        explicit StageBorderOverlay(AnnotationView *view) : QWidget(view), m_view(view)
         {
             setAttribute(Qt::WA_TransparentForMouseEvents);
             setAttribute(Qt::WA_NoSystemBackground);
@@ -277,11 +277,7 @@ namespace GyanisScribe::Gui
             const QRegion dirty = selectionFrameRing(m_selection) | selectionFrameRing(selection);
             m_selection         = selection;
             m_gripsVisible      = gripsVisible;
-            if (auto *parent = parentWidget(); parent != nullptr)
-            {
-                // 旧边框在这块区域里：让父视图先把底图重画回来，再由自己画新边框
-                parent->update(dirty);
-            }
+            // 旧边框就在这块脏环里：下一帧自己先铺底图，不再请父视图代劳
             update(dirty);
         }
 
@@ -293,14 +289,20 @@ namespace GyanisScribe::Gui
     protected:
         void paintEvent(QPaintEvent *event) override
         {
-            Q_UNUSED(event);
             QPainter painter{this};
+            // 只处理污点环：环内先铺回底图，旧边框/旧抓点才可能被真正擦掉
+            painter.setClipRegion(event->region());
+            if (m_view != nullptr)
+            {
+                m_view->paintStageBase(painter);
+            }
             paintSelectionFrame(painter, m_selection, rect(), m_gripsVisible);
         }
 
     private:
-        QRect m_selection;
-        bool  m_gripsVisible = false;
+        AnnotationView *m_view = nullptr;
+        QRect           m_selection;
+        bool            m_gripsVisible = false;
     };
 
     QPoint toCanvasPoint(const QPoint &widgetPoint, const QRect &displayRect, const QSize &canvasLogicalSize)
@@ -337,7 +339,7 @@ namespace GyanisScribe::Gui
         setCursor(Qt::ArrowCursor);
         // 整窗自己铺底：画布比视口小时四周要露主题底色，不该让系统先刷一遍窗口白
         setAttribute(Qt::WA_OpaquePaintEvent);
-        // 全屏层的边框跟手靠这层透明子控件：视图按节拍落帧，它只补边框与抓点
+        // 全屏层的边框跟手靠这层透明子控件：视图按节拍落帧，它自己补底图、擦旧边框
         m_stageBorderOverlay = new StageBorderOverlay(this);
         // 拖动节拍常开：移动事件只记最后一帧，落几何与重绘都排在拍上；松手时冲刷并停表
         m_dragUpdateTimer.setTimerType(Qt::PreciseTimer);
@@ -478,6 +480,11 @@ namespace GyanisScribe::Gui
         return m_stageBorderOverlay != nullptr ? m_stageBorderOverlay->selectionForTesting().translated(m_stageScreenOrigin) : QRect{};
     }
 
+    QWidget *AnnotationView::stageBorderOverlayForTesting() const noexcept
+    {
+        return m_stageBorderOverlay;
+    }
+
     QRect AnnotationView::stageDimSelectionForTesting() const
     {
         return m_stageDimSelection;
@@ -531,28 +538,34 @@ namespace GyanisScribe::Gui
         const auto  canvasRect = canvasDisplayRect();
 
         QPainter painter{this};
-        // 画布之外先铺主题窗口色：1:1 摆放下画布往往比视口小，露出的那圈不能是系统白底
-        painter.fillRect(QRect{QPoint{0, 0}, size()}, palette().color(QPalette::Window));
-        if (m_frozenStageActive && !m_frozenImage.isNull() && !m_frozenLogicalSize.isEmpty())
+        if (m_frozenStageActive)
         {
-            // 冻屏按整屏逻辑尺寸铺在视图原点：视图本身就是整块屏，背景一格都不动
-            painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
-            painter.drawImage(QRectF{QPoint{0, 0}, QSizeF{m_frozenLogicalSize}}, m_frozenImage, QRectF{QPointF{0.0, 0.0}, QSizeF{m_frozenImage.size()}});
-            if (!dimRect.isEmpty())
+            // 全屏层底图与覆盖层共用这一份：覆盖层在自己的脏区里重画它，旧边框才擦得干净
+            paintStageBase(painter);
+            if (canvas.image.isNull() || rect.isEmpty())
             {
-                const auto viewRect = QRect{QPoint{0, 0}, size()};
-                painter.setClipRegion(QRegion{viewRect} - QRegion{dimRect});
-                painter.fillRect(viewRect, GyanisScribe::Gui::kCaptureMaskColor);
-                painter.setClipping(false);
+                if (!m_firstFramePainted)
+                {
+                    m_firstFramePainted = true;
+                    emit firstFramePainted();
+                }
+                return;
             }
-        }
-        if (canvas.image.isNull() || rect.isEmpty())
-        {
-            if (m_frozenStageActive && !m_firstFramePainted)
+            // 拖边时的像素放大镜排在最后：它要盖住边框与画面，用户正要看的就是光标落点
+            paintCropMagnifier(painter);
+            if (!m_firstFramePainted)
             {
+                // 整屏第一帧已经落到屏幕上：宿主收到后才收掉底下那层框选遮罩
                 m_firstFramePainted = true;
                 emit firstFramePainted();
             }
+            return;
+        }
+
+        // 画布之外先铺主题窗口色：1:1 摆放下画布往往比视口小，露出的那圈不能是系统白底
+        painter.fillRect(QRect{QPoint{0, 0}, size()}, palette().color(QPalette::Window));
+        if (canvas.image.isNull() || rect.isEmpty())
+        {
             return;
         }
 
@@ -561,17 +574,65 @@ namespace GyanisScribe::Gui
         // 图形边缘与导出用同一档抗锯齿：斜线、箭头与椭圆的屏上样子要与成品逐像素对得上
         painter.setRenderHint(QPainter::Antialiasing);
 
-        if (!m_frozenStageActive)
+        // 透明底要有东西衬着才看得出来：先垫一层棋盘格。白底那一路完全不透明，垫在上面也看不见
+        if (canvas.image.hasAlphaChannel())
         {
-            // 透明底要有东西衬着才看得出来：先垫一层棋盘格。白底那一路完全不透明，垫在上面也看不见
-            if (canvas.image.hasAlphaChannel())
-            {
-                painter.fillRect(rect, QBrush{checkerTile(palette().color(QPalette::Base))});
-            }
-
-            // 底图按物理像素给源矩形、按逻辑矩形给目标：这样高 DPI 下两者对齐，不需要再乘一遍倍比
-            painter.drawImage(QRectF{rect}, canvas.image, QRectF{{0.0, 0.0}, QSizeF{canvas.image.size()}});
+            painter.fillRect(rect, QBrush{checkerTile(palette().color(QPalette::Base))});
         }
+
+        // 底图按物理像素给源矩形、按逻辑矩形给目标：这样高 DPI 下两者对齐，不需要再乘一遍倍比
+        painter.drawImage(QRectF{rect}, canvas.image, QRectF{{0.0, 0.0}, QSizeF{canvas.image.size()}});
+
+        paintEngineContent(painter, canvasRect, dimRect);
+
+        // 截图窗与桌面内容逐像素相同：屏上必须有一圈提示线，用户才知道哪一块是这张截图。
+        // 画在画布边缘、只走屏显这一条路——exportImage 从引擎取图，不会带上这一笔。
+        // 本地裁剪拖动期间窗口边就是新画布边：提示线改贴窗口画，被拖的那条边才看得见。
+        paintCaptureFrame(painter, m_localCropping ? QRect{QPoint{0, 0}, size()} : rect);
+
+        // 拖边时的像素放大镜排在最后：它要盖住边框与画面，用户正要看的就是光标落点
+        paintCropMagnifier(painter);
+    }
+
+    void AnnotationView::paintStageBase(QPainter &painter)
+    {
+        const auto viewRect   = QRect{QPoint{0, 0}, size()};
+        const auto canvasRect = canvasDisplayRect();
+        const auto dimRect    = stageDimDisplayRect();
+
+        // 画布之外先铺主题窗口色：1:1 摆放下画布往往比视口小，露出的那圈不能是系统白底
+        painter.fillRect(viewRect, palette().color(QPalette::Window));
+        if (!m_frozenImage.isNull() && !m_frozenLogicalSize.isEmpty())
+        {
+            // 冻屏按整屏逻辑尺寸铺在视图原点：视图本身就是整块屏，背景一格都不动
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+            painter.drawImage(QRectF{QPoint{0, 0}, QSizeF{m_frozenLogicalSize}}, m_frozenImage, QRectF{QPointF{0.0, 0.0}, QSizeF{m_frozenImage.size()}});
+            if (!dimRect.isEmpty())
+            {
+                painter.save();
+                painter.setClipRegion(QRegion{viewRect} - QRegion{dimRect});
+                painter.fillRect(viewRect, GyanisScribe::Gui::kCaptureMaskColor);
+                // 覆盖层传进来的排污区裁剪要留着：底图只补旧边框那一环
+                painter.restore();
+            }
+        }
+
+        const auto &canvas = m_engine.canvas();
+        if (canvas.image.isNull() || canvasRect.isEmpty())
+        {
+            return;
+        }
+        paintEngineContent(painter, canvasRect, dimRect);
+    }
+
+    void AnnotationView::paintEngineContent(QPainter &painter, const QRect &canvasRect, const QRect &dimRect)
+    {
+        const auto &canvas = m_engine.canvas();
+
+        // 底图按原尺寸落：一个画布像素对着一个逻辑像素，平滑插值只会把边缘糊掉
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+        // 图形边缘与导出用同一档抗锯齿：斜线、箭头与椭圆的屏上样子要与成品逐像素对得上
+        painter.setRenderHint(QPainter::Antialiasing);
 
         // 图形画在「画布原点 + 逻辑坐标」这一层：工具的坐标记的就是逻辑值，1:1 下不再缩放
         painter.save();
@@ -629,31 +690,12 @@ namespace GyanisScribe::Gui
         // 全屏层预览圆角：与交付共用同一份连续曲率路径，只压暗选框角上那一小块
         if (m_frozenStageActive && m_captureCornerRadius > 0 && !dimRect.isEmpty())
         {
-            const auto         shape = Core::cornerShapeForRadius(static_cast<qreal>(m_captureCornerRadius));
-            QPainterPath       outer;
+            const auto   shape = Core::cornerShapeForRadius(static_cast<qreal>(m_captureCornerRadius));
+            QPainterPath outer;
             outer.addRect(QRectF{dimRect});
             painter.setRenderHint(QPainter::Antialiasing, true);
             painter.fillPath(outer.subtracted(Core::continuousCornerPath(QRectF{dimRect}, shape)), GyanisScribe::Gui::kCaptureMaskColor);
             painter.setRenderHint(QPainter::Antialiasing, false);
-        }
-
-        // 截图窗与桌面内容逐像素相同：屏上必须有一圈提示线，用户才知道哪一块是这张截图。
-        // 画在画布边缘、只走屏显这一条路——exportImage 从引擎取图，不会带上这一笔。
-        // 本地裁剪拖动期间窗口边就是新画布边：提示线改贴窗口画，被拖的那条边才看得见。
-        // 全屏层的边框改由覆盖层即时跟手，这里再画一遍就会在两套坐标上各留一条。
-        if (!m_frozenStageActive)
-        {
-            paintCaptureFrame(painter, m_localCropping ? QRect{QPoint{0, 0}, size()} : rect);
-        }
-
-        // 拖边时的像素放大镜排在最后：它要盖住边框与画面，用户正要看的就是光标落点
-        paintCropMagnifier(painter);
-
-        if (m_frozenStageActive && !m_firstFramePainted)
-        {
-            // 整屏第一帧已经落到屏幕上：宿主收到后才收掉底下那层框选遮罩
-            m_firstFramePainted = true;
-            emit firstFramePainted();
         }
     }
 
