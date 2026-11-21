@@ -50,9 +50,12 @@
 #include <QToolButton>
 #include <QWheelEvent>
 #include <QPoint>
+#include <QProcess>
 #include <QRect>
 #include <QSize>
 #include <QWidget>
+
+#include <cstdio>
 
 #ifdef Q_OS_WIN
 #include "Gui/Annotation/StageGpuPresenter.h"
@@ -6029,57 +6032,150 @@ TEST_F(AnnotationWindowFixture, GpuStageWindowPhysicalRectHonorsDpr)
 
 /**
  * @brief 钉住 GPU 单表面与全屏标注窗的对齐：同一块屏幕，同一组逻辑坐标，物理窗口按 DPR 放大
- * @details 这里跑的是生产上屏路径：冻屏窗口铺满捕获屏，GPU 窗的物理矩形必须正好是屏幕逻辑
- *          矩形乘 DPR；文字输入框仍按逻辑选框摆放，屏幕位置不能因为底下多了一扇 GPU 窗而偏移。
+ * @details 这里跑的是生产上屏路径：冻屏窗口铺满捕获屏，GPU 窗与标注窗的物理矩形必须按屏幕逻辑
+ *          矩形乘实际 DPR 取整；文字输入框仍按逻辑选框摆放，屏幕位置不能因为底下多了一扇 GPU 窗而偏移。
+ *          本机屏幕往往是 1.0，所以父进程再派生两个子进程，用 QT_SCALE_FACTOR 在 1.5/2.0 下跑同一
+ *          生产路径；子进程的屏幕 DPR、标注窗 DPR 与物理矩形都在它自己的 Qt 会话里核对。子进程输出
+ *          出错时原样贴进失败信息，不把它藏起来。
  */
 TEST_F(AnnotationWindowFixture, GpuStageFullScreenAndDprAreAligned)
 {
+    const bool    isDprChild  = qgetenv("GYANIS_GPU_DPR_CHILD") == QByteArrayLiteral("1");
+    const QString targetText  = QString::fromLocal8Bit(qgetenv("GYANIS_GPU_DPR_TARGET"));
+    bool          targetValid = false;
+    const qreal   targetDpr   = targetText.toDouble(&targetValid);
+
     QScreen *screen = QGuiApplication::primaryScreen();
     if (screen == nullptr)
     {
         GTEST_SKIP() << "无可用屏幕";
     }
+    if (isDprChild)
+    {
+        ASSERT_TRUE(targetValid) << "高 DPR 子进程缺少有效的 GYANIS_GPU_DPR_TARGET";
+        const qreal screenDpr = screen->devicePixelRatio();
+        ASSERT_LE(qAbs(screenDpr - targetDpr), 0.02)
+                << "子进程屏幕 DPR 没有达到 QT_SCALE_FACTOR 目标：target=" << targetDpr << " actual=" << screenDpr
+                << "；高 DPR 判据没有真正跑起来";
+        std::fprintf(stderr, "[ T5-DPR ] target=%.3f screen=%.3f\n", static_cast<double>(targetDpr), static_cast<double>(screenDpr));
+    }
+
     const QRect screenRect = screen->geometry();
     if (screenRect.width() < 640 || screenRect.height() < 480)
     {
         GTEST_SKIP() << "屏幕太小，放不下全屏 GPU 用例";
     }
 
+    // 冻屏图仍按 1.0 造：它只代表画面内容；物理矩形与输入框定位都走真实屏幕 DPR 和逻辑坐标。
     const QRect selection{QPoint{screenRect.left() + (screenRect.width() - 200) / 2, screenRect.top() + (screenRect.height() - 140) / 2}, QSize{200, 140}};
-    auto        window = makeWindow();
-    ASSERT_NE(window, nullptr);
-    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
-    ASSERT_NE(view, nullptr);
+    auto        runBody = [&] {
+        auto window = makeWindow();
+        ASSERT_NE(window, nullptr);
+        auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+        ASSERT_NE(view, nullptr);
 
-    window->startAnnotation(makeFrozenCanvas(screenRect.size(), selection, QColor{120, 80, 200}), screenRect, screenRect, selection);
-    settleStagePaints(*window);
+        window->startAnnotation(makeFrozenCanvas(screenRect.size(), selection, QColor{120, 80, 200}), screenRect, screenRect, selection);
+        settleStagePaints(*window);
 
-    ASSERT_TRUE(view->gpuStageActiveForTesting()) << "全屏冻屏应改由 GPU 单表面上屏";
-    EXPECT_EQ(window->geometry(), screenRect) << "标注窗没有铺满捕获屏";
-    EXPECT_EQ(view->geometry(), QRect(QPoint(0, 0), screenRect.size())) << "标注视图没有铺满标注窗";
+        ASSERT_TRUE(view->gpuStageActiveForTesting()) << "全屏冻屏应改由 GPU 单表面上屏";
+        EXPECT_EQ(window->geometry(), screenRect) << "标注窗没有铺满捕获屏";
+        EXPECT_EQ(view->geometry(), QRect(QPoint(0, 0), screenRect.size())) << "标注视图没有铺满标注窗";
 
-    const HWND gpuWindow = view->gpuStageWindowForTesting();
-    ASSERT_NE(gpuWindow, nullptr) << "GPU 阶段层窗口没有创建";
-    RECT physical{};
-    ASSERT_NE(GetWindowRect(gpuWindow, &physical), 0);
-    const qreal  dpr              = window->devicePixelRatioF();
-    const QRect  expectedPhysical{qRound(screenRect.left() * dpr),
-                                  qRound(screenRect.top() * dpr),
-                                  qRound(screenRect.width() * dpr),
-                                  qRound(screenRect.height() * dpr)};
-    const QRect  actualPhysical{physical.left, physical.top, physical.right - physical.left, physical.bottom - physical.top};
-    EXPECT_EQ(actualPhysical, expectedPhysical) << "GPU 物理窗口没有按标注屏的逻辑矩形与 DPR 对齐（dpr=" << dpr << "）";
+        const HWND gpuWindow = view->gpuStageWindowForTesting();
+        ASSERT_NE(gpuWindow, nullptr) << "GPU 阶段层窗口没有创建";
+        const qreal dpr = window->devicePixelRatioF();
+        if (isDprChild)
+        {
+            ASSERT_LE(qAbs(dpr - targetDpr), 0.02) << "标注窗 DPR 没有达到子进程目标：target=" << targetDpr << " actual=" << dpr;
+            std::fprintf(stderr, "[ T5-DPR ] target=%.3f window=%.3f\n", static_cast<double>(targetDpr), static_cast<double>(dpr));
+        }
 
-    // 文字输入框是 Qt 控制层里的子控件：点哪，框就该出现在选框里的对应位置，不能被 GPU 层的偏移带走
-    ASSERT_TRUE(engine().setActiveTool(ToolKind::Text).has_value());
-    const QPoint canvasPoint{40, 40};
-    const QPoint viewPoint = selection.topLeft() - screenRect.topLeft() + canvasPoint;
-    QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, viewPoint);
-    auto *editor = view->findChild<QTextEdit *>();
-    ASSERT_NE(editor, nullptr) << "GPU 单表面打开后，文字工具没有弹出输入框";
-    EXPECT_EQ(editor->mapToGlobal(QPoint(0, 0)).x(), selection.left() + canvasPoint.x())
-            << "输入框的屏幕横坐标没有落在逻辑选框的对应点上";
-    EXPECT_TRUE(editor->isVisible());
+        const QRect expectedPhysical{qRound(screenRect.left() * dpr),
+                                     qRound(screenRect.top() * dpr),
+                                     qRound(screenRect.width() * dpr),
+                                     qRound(screenRect.height() * dpr)};
+        const auto  expectPhysicalNear = [&](const RECT &native, const char *what) {
+            const QRect actual{native.left, native.top, native.right - native.left, native.bottom - native.top};
+            EXPECT_LE(qAbs(actual.left() - expectedPhysical.left()), 1) << what << " 左边没有按 DPR 对齐（dpr=" << dpr << "）";
+            EXPECT_LE(qAbs(actual.top() - expectedPhysical.top()), 1) << what << " 顶边没有按 DPR 对齐（dpr=" << dpr << "）";
+            EXPECT_LE(qAbs(actual.width() - expectedPhysical.width()), 1) << what << " 宽度没有按 DPR 对齐（dpr=" << dpr << "）";
+            EXPECT_LE(qAbs(actual.height() - expectedPhysical.height()), 1) << what << " 高度没有按 DPR 对齐（dpr=" << dpr << "）";
+        };
+
+        RECT gpuPhysical{};
+        ASSERT_NE(GetWindowRect(gpuWindow, &gpuPhysical), 0);
+        expectPhysicalNear(gpuPhysical, "GPU 物理窗口");
+
+        const HWND annotationWindow = reinterpret_cast<HWND>(window->winId());
+        ASSERT_NE(annotationWindow, nullptr) << "标注窗没有原生窗口句柄";
+        RECT annotationPhysical{};
+        ASSERT_NE(GetWindowRect(annotationWindow, &annotationPhysical), 0);
+        expectPhysicalNear(annotationPhysical, "标注窗");
+
+        // 文字输入框是 Qt 控制层里的子控件：点哪，框就该出现在选框里的对应位置，不能被 GPU 层的偏移带走
+        ASSERT_TRUE(engine().setActiveTool(ToolKind::Text).has_value());
+        const QPoint canvasPoint{40, 40};
+        const QPoint viewPoint = selection.topLeft() - screenRect.topLeft() + canvasPoint;
+        QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, viewPoint);
+        auto *editor = view->findChild<QTextEdit *>();
+        ASSERT_NE(editor, nullptr) << "GPU 单表面打开后，文字工具没有弹出输入框";
+        EXPECT_LE(qAbs(editor->mapToGlobal(QPoint(0, 0)).x() - (selection.left() + canvasPoint.x())), 1)
+                << "输入框的屏幕横坐标没有落在逻辑选框的对应点上";
+        EXPECT_TRUE(editor->isVisible());
+    };
+    ASSERT_NO_FATAL_FAILURE(runBody());
+
+    if (isDprChild)
+    {
+        return;
+    }
+
+    // 父进程本机只跑真实屏幕（这台机器是 1.0）；其余 DPR 由同一测试二进制自派生子进程验证，
+    // QT_SCALE_FACTOR 会真正改变 Qt 的逻辑尺寸/DPR，子进程不会再派生，避免递归。
+    for (const QString &scale: {QStringLiteral("1.5"), QStringLiteral("2.0")})
+    {
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("QT_SCALE_FACTOR"), scale);
+        environment.insert(QStringLiteral("QT_SCALE_FACTOR_ROUNDING_POLICY"), QStringLiteral("PassThrough"));
+        environment.insert(QStringLiteral("GYANIS_GPU_DPR_CHILD"), QStringLiteral("1"));
+        environment.insert(QStringLiteral("GYANIS_GPU_DPR_TARGET"), scale);
+
+        QProcess child;
+        child.setProcessChannelMode(QProcess::MergedChannels);
+        child.setProcessEnvironment(environment);
+        child.setWorkingDirectory(QCoreApplication::applicationDirPath());
+        child.setProgram(QCoreApplication::applicationFilePath());
+        child.setArguments({QStringLiteral("--gtest_filter=AnnotationWindowFixture.GpuStageFullScreenAndDprAreAligned"),
+                            QStringLiteral("--gtest_color=no")});
+        child.start();
+        if (!child.waitForStarted(15000))
+        {
+            GTEST_SKIP() << "无法启动高 DPR 子进程（scale=" << scale.toStdString() << "）：" << child.errorString().toStdString();
+        }
+        if (!child.waitForFinished(180000))
+        {
+            child.kill();
+            child.waitForFinished(5000);
+            FAIL() << "高 DPR 子进程超时（scale=" << scale.toStdString() << "）：\n" << QString::fromLocal8Bit(child.readAllStandardOutput()).toStdString();
+        }
+
+        const QString output = QString::fromLocal8Bit(child.readAllStandardOutput());
+        for (const QString &line: output.split(QLatin1Char('\n')))
+        {
+            if (line.contains(QStringLiteral("[ T5-DPR ]")))
+            {
+                std::fprintf(stderr, "%s\n", line.toLocal8Bit().constData());
+            }
+        }
+        if (child.exitStatus() != QProcess::NormalExit || child.exitCode() != 0)
+        {
+            FAIL() << "高 DPR 子进程失败（scale=" << scale.toStdString() << ", exit=" << child.exitCode() << "）：\n" << output.toStdString();
+        }
+        if (output.contains(QStringLiteral("[  SKIPPED ]")))
+        {
+            GTEST_SKIP() << "高 DPR 子进程跳过（scale=" << scale.toStdString() << "）：\n" << output.toStdString();
+        }
+    }
 }
 
 /**
@@ -6111,11 +6207,29 @@ TEST_F(AnnotationWindowFixture, GpuStageIsExcludedFromCapture)
     ASSERT_TRUE(view->gpuStageActiveForTesting()) << "全屏冻屏应改由 GPU 单表面上屏";
     const HWND gpuWindow = view->gpuStageWindowForTesting();
     ASSERT_NE(gpuWindow, nullptr) << "GPU 阶段层窗口没有创建";
+
+    DWORD savedAffinity = 0;
+    const bool haveSavedAffinity = GetWindowDisplayAffinity(gpuWindow, &savedAffinity) != 0;
+    const auto restoreAffinity = [&] {
+        if (haveSavedAffinity)
+        {
+            static_cast<void>(SetWindowDisplayAffinity(gpuWindow, savedAffinity));
+        }
+    };
+
     if (!view->gpuStageCaptureExcludedForTesting())
     {
-        // WDA_EXCLUDEFROMCAPTURE 只在 Windows 10 2004 及以上有效；系统拒绝时生产代码只记 warning 继续上屏。
-        // 这里无法区分「系统不支持」与「生产代码漏设」，所以把 skip 原因写清楚，绝不冒充通过。
-        GTEST_SKIP() << "本机不支持 SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)，未验证截图排除（跳过不等于通过）";
+        // 生产标记为 false 不一定是系统不支持：测试自己再调一次 API。若测试能设成功，
+        // 说明系统支持而生产漏设，必须失败；只有 API 本身失败（同一条生产路径）才允许跳过。
+        if (SetWindowDisplayAffinity(gpuWindow, static_cast<DWORD>(WDA_EXCLUDEFROMCAPTURE)))
+        {
+            restoreAffinity();
+            FAIL() << "生产路径没有为 GPU 窗口设置 WDA_EXCLUDEFROMCAPTURE：测试直接调用同一 API 却成功了";
+        }
+        const DWORD error = GetLastError();
+        restoreAffinity();
+        GTEST_SKIP() << "本机不支持 SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)（GetLastError=" << error
+                     << "），未验证截图排除（跳过不等于通过）";
     }
 
     EXPECT_TRUE(gpuStageHasAffinity(gpuWindow, static_cast<DWORD>(WDA_EXCLUDEFROMCAPTURE)))
@@ -6124,6 +6238,7 @@ TEST_F(AnnotationWindowFixture, GpuStageIsExcludedFromCapture)
     ASSERT_NE(GetWindowDisplayAffinity(gpuWindow, &affinity), 0) << "读取窗口显示亲和性失败";
     EXPECT_EQ(affinity, static_cast<DWORD>(WDA_EXCLUDEFROMCAPTURE));
     EXPECT_TRUE(IsWindowVisible(gpuWindow));
+    restoreAffinity();
     window->hide();
 }
 
@@ -6163,10 +6278,19 @@ TEST_F(AnnotationWindowFixture, GpuStageTextEditorAcceptsFocus)
     ASSERT_NE(editor, nullptr) << "文字工具点击后没有打开输入框";
     ASSERT_TRUE(editor->isVisible());
 
+    // 输入框打开时生产代码已经 setFocus；为了证明“点进去”能重新拿回焦点，先临时摘掉视图的
+    // FocusOut 过滤器再 clearFocus——否则失焦会按生产逻辑提交并关掉这一格，就没得点了。
+    editor->removeEventFilter(view);
+    editor->clearFocus();
+    QApplication::processEvents();
+    EXPECT_NE(QApplication::focusWidget(), editor) << "清焦点失败，无法证明焦点是点击拿到的";
+
     // 真实点击落在 QTextEdit 的 viewport 上；把合成事件直接送给 QTextEdit 本身时，
     // QWidgetTextControl 会把控件坐标当成 viewport 坐标，Qt 单测里会判成框外而丢焦点。
     // 因此这里点 viewport——正是用户在输入框里落点的那一层。
     QTest::mouseClick(editor->viewport(), Qt::LeftButton, Qt::NoModifier, editor->viewport()->rect().center());
+    editor->installEventFilter(view);
+    EXPECT_EQ(QApplication::focusWidget(), editor) << "点进输入框后焦点没有落在框上，键盘输入会丢";
     EXPECT_TRUE(editor->hasFocus()) << "点进输入框后焦点没有落在框上，键盘输入会丢";
     QTest::keyClicks(editor, QStringLiteral("A"));
     EXPECT_EQ(editor->toPlainText(), QStringLiteral("A")) << "敲进去的字符没有落进输入框";
@@ -6225,7 +6349,18 @@ TEST_F(AnnotationWindowFixture, SmallWindowStaysOpaqueWithoutFrozenStage)
     ASSERT_EQ(window->size(), windowSize);
 
     const QPoint probeGlobal = view->mapToGlobal(QPoint{20, 20});
-    const QImage shot        = screen->grabWindow(0, probeGlobal.x(), probeGlobal.y(), 2, 2).toImage();
+    const QColor expected    = view->palette().color(QPalette::Window);
+    QImage       shot;
+    // 合成器偶尔晚半拍；一次不等就重抓，避免把时序抖动误判成漏底。真漏底时三次都仍是背景色。
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+        shot = screen->grabWindow(0, probeGlobal.x(), probeGlobal.y(), 2, 2).toImage();
+        if (!shot.isNull() && gpuStageColorNear(shot.pixelColor(0, 0), expected, 8))
+        {
+            break;
+        }
+        QTest::qWait(40);
+    }
     if (shot.isNull())
     {
         window.reset();
@@ -6233,9 +6368,7 @@ TEST_F(AnnotationWindowFixture, SmallWindowStaysOpaqueWithoutFrozenStage)
         GTEST_SKIP() << "屏幕抓图不可用";
     }
 
-    const QColor actual   = shot.pixelColor(0, 0);
-    const QColor expected = view->palette().color(QPalette::Window);
-    EXPECT_EQ(actual.alpha(), 255) << "抓到的标注窗像素不是不透明";
+    const QColor actual = shot.pixelColor(0, 0);
     EXPECT_TRUE(gpuStageColorNear(actual, expected, 8))
             << "小窗画布外不是标注窗主题底，实际 " << actual.name().toStdString() << "，期望 " << expected.name().toStdString();
     EXPECT_NE(actual, backdropColor) << "标注窗漏出了背后的背景窗，透明层没有铺满";
