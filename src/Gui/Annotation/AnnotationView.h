@@ -25,10 +25,13 @@
 #include <QWidget>
 
 #include <array>
+#include <memory>
 
 class QEnterEvent;
 class QEvent;
+class QHideEvent;
 class QResizeEvent;
+class QShowEvent;
 class QTextEdit;
 class QWheelEvent;
 
@@ -79,6 +82,7 @@ namespace GyanisScribe::Gui
      *        真要给就得先补一档工具种类。
      */
     class StageBorderOverlay;
+    class StageBorderWindow;
 
     class AnnotationView : public QWidget
     {
@@ -91,6 +95,9 @@ namespace GyanisScribe::Gui
          * @param parent Qt 父对象
          */
         explicit AnnotationView(Core::IAnnotationEngine &engine, QWidget *parent = nullptr);
+
+        /// 析构要在 .cpp 里定义：StageBorderWindow 此刻还是不完整类型
+        ~AnnotationView() override;
 
         AnnotationView(const AnnotationView &)            = delete;
         AnnotationView &operator=(const AnnotationView &) = delete;
@@ -147,6 +154,21 @@ namespace GyanisScribe::Gui
          * @details 视口大小决定了画布还整不整块看得见，裁剪抓点的悬停判定要跟着重算。
          */
         void resizeEvent(QResizeEvent *event) override;
+
+        /**
+         * @brief 视图藏起来了：原生边框窗与回退子控件一起藏，别把边框留在桌面上
+         * @param event 隐藏事件
+         * @details 只隐藏、不销毁原生窗：最小化再恢复时还要接着用同一扇。
+         */
+        void hideEvent(QHideEvent *event) override;
+
+        /**
+         * @brief 视图重新露面：全屏层还在就把边框窗重新摆出来并对齐选框
+         * @param event 显示事件
+         * @details 原生窗在 setFrozenStage 里先于顶层窗口露面就建好了，顶层真正显示后
+         *          要在这一声里再 show 一次，否则它可能跟着尚未露面的属主一起被藏掉。
+         */
+        void showEvent(QShowEvent *event) override;
 
         /**
          * @brief 光标进入视图：放行裁剪抓点的悬停判定
@@ -302,6 +324,12 @@ namespace GyanisScribe::Gui
 
         /// 全屏层边框覆盖层指针；非全屏层为 nullptr（只给用例用）
         [[nodiscard]] QWidget *stageBorderOverlayForTesting() const noexcept;
+
+        /// 原生分层边框窗的原生句柄；没有原生窗或未进入全屏层时为 0（只给用例用）
+        [[nodiscard]] quintptr stageBorderWindowHandleForTesting() const noexcept;
+
+        /// 原生分层边框窗此刻是否显形（只给用例用）
+        [[nodiscard]] bool stageBorderWindowVisibleForTesting() const noexcept;
 
         /// 压暗层此刻用的选框，全局逻辑坐标（只给用例用）
         [[nodiscard]] QRect stageDimSelectionForTesting() const;
@@ -466,6 +494,9 @@ namespace GyanisScribe::Gui
         /// 把覆盖层对齐到给定选框，用于节拍之间即时跟手
         void syncStageBorderOverlay(const QRect &globalSelection);
 
+        /// 把原生边框窗对齐到视图当前已落帧的选框
+        void syncStageBorderWindow();
+
         /**
          * @brief 本地裁剪放大镜这一刻的几何
          * @details 像素插图、读数条与取样范围出自同一次布局：画与判据各算一遍就会「看着在框里、实际缺一块」。
@@ -554,6 +585,7 @@ namespace GyanisScribe::Gui
         QRegion             m_lastPaintRegion;           ///< 最后一次绘制事件收到的区域，供用例读
         bool                m_firstFramePainted = false; ///< 首帧是否已经报出去
         StageBorderOverlay *m_stageBorderOverlay = nullptr; ///< 全屏层即时跟手的边框覆盖层，视图的子控件
+        std::unique_ptr<StageBorderWindow> m_stageBorderWindow; ///< 全屏层的原生分层边框窗；属主没了它就没了
     };
 
 } // namespace GyanisScribe::Gui

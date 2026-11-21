@@ -4290,7 +4290,8 @@ TEST_F(AnnotationWindowFixture, StageBorderOverlayErasesItsOwnPreviousFrame)
 
     QWidget *overlay = view->stageBorderOverlayForTesting();
     ASSERT_NE(overlay, nullptr);
-    ASSERT_TRUE(overlay->isVisible()) << "全屏层没有显示边框覆盖层";
+    // 原生窗可用时这层被子控件是藏着的（真正上屏的是原生窗）：直接 render 它，
+    // 这样本用例覆盖的仍是回退路径的自擦逻辑
 
     const QPoint  edge{299, 150};
     const QPointF edgeGlobal = view->mapToGlobal(edge);
@@ -4334,6 +4335,10 @@ TEST_F(AnnotationWindowFixture, StageBorderOverlayErasesTheOldBorderOnScreen)
     ASSERT_NE(view, nullptr);
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
     ASSERT_TRUE(view->stageBorderOverlayVisibleForTesting()) << "全屏层没有显示边框覆盖层";
+    if (view->stageBorderWindowHandleForTesting() == 0)
+    {
+        QSKIP("原生分层边框窗口不可用，走回退路径");
+    }
 
     const QPointF pressGlobal = view->mapToGlobal(QPoint{150, 150});
     QMouseEvent   press{QEvent::MouseButtonPress, QPointF{150, 150}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
@@ -4378,6 +4383,10 @@ TEST_F(AnnotationWindowFixture, FastDragWithVisibleGripsLeavesNoOldBorderOnScree
     auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    if (view->stageBorderWindowHandleForTesting() == 0)
+    {
+        QSKIP("原生分层边框窗口不可用，走回退路径");
+    }
 
     QScreen *screen = view->screen();
     ASSERT_NE(screen, nullptr);
@@ -4420,6 +4429,42 @@ TEST_F(AnnotationWindowFixture, FastDragWithVisibleGripsLeavesNoOldBorderOnScree
     const QPointF releaseGlobal = view->mapToGlobal(QPoint{previousRight, 150});
     QMouseEvent release{QEvent::MouseButtonRelease, QPointF(previousRight, 150), releaseGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
     QApplication::sendEvent(view, &release);
+}
+
+/**
+ * @brief 钉住原生分层边框窗：拖动即时跟手，标注窗隐藏时一起隐藏
+ * @details 原生窗是独立顶层窗口，不走 Qt 重绘节拍：移动事件里就得挪到位；标注窗收起时
+ *          不能把边框留在桌面上（最小化/关闭后边框还在=破）。
+ */
+TEST_F(AnnotationWindowFixture, NativeBorderWindowTracksTheSelectionAndHidesWithTheStage)
+{
+    auto window = makeFrozenWindow();
+    auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+
+    const quintptr handle = view->stageBorderWindowHandleForTesting();
+    if (handle == 0)
+    {
+        QSKIP("原生分层边框窗口不可用，走回退路径");
+    }
+    EXPECT_TRUE(view->stageBorderWindowVisibleForTesting());
+
+    QMouseEvent press{QEvent::MouseButtonPress, QPointF{150, 150},
+                      view->mapToGlobal(QPoint{150, 150}), Qt::LeftButton,
+                      Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    QMouseEvent move{QEvent::MouseMove, QPointF{250, 150},
+                     view->mapToGlobal(QPoint{250, 150}), Qt::NoButton,
+                     Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &move);
+    EXPECT_EQ(view->stageBorderSelectionForTesting(), QRect(200, 100, 200, 100))
+        << "边框窗口没有即时跟手";
+
+    window->hide();
+    QApplication::processEvents();
+    EXPECT_FALSE(view->stageBorderWindowVisibleForTesting())
+        << "标注窗隐藏后边框窗口还在";
 }
 
 /**
