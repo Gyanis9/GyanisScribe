@@ -5041,4 +5041,149 @@ TEST_F(AnnotationWindowFixture, GpuStageWindowCreatesTopmostToolWindow)
     EXPECT_NE(exStyle & WS_EX_TOPMOST, 0) << "缺少 WS_EX_TOPMOST";
     gpu.destroy();
 }
+
+/**
+ * @brief 钉住一帧 GPU stage：冻屏铺满、选区外压暗、accent 边框落在选区边界
+ * @details mask 用不透明黑，屏幕抓图后可直接比像素；屏幕抓图或建窗不可用时跳过并记录原因。
+ */
+TEST_F(AnnotationWindowFixture, GpuStageWindowPaintsFrozenDimAndSelection)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "screen unavailable";
+    }
+    const QRect                                     windowRect{0, 0, 640, 480};
+    GyanisScribe::Platform::Windows::GpuStageWindow gpu;
+    if (!gpu.create(windowRect, 1.0))
+    {
+        GTEST_SKIP() << "GPU window unavailable";
+    }
+    ASSERT_TRUE(gpu.show());
+
+    const QColor                                   frozenColor{200, 60, 40};
+    const QColor                                   maskColor{0, 0, 0, 255};
+    const QColor                                   accentColor{0, 90, 220};
+    GyanisScribe::Platform::Windows::GpuStageFrame frame;
+    frame.frozen = QImage{QSize{windowRect.width(), windowRect.height()}, QImage::Format_ARGB32_Premultiplied};
+    frame.frozen.fill(frozenColor);
+    frame.selection     = QRect{100, 100, 200, 100};
+    frame.dim           = frame.selection;
+    frame.maskColor     = maskColor;
+    frame.accentColor   = accentColor;
+    frame.gripFillColor = QColor{235, 235, 235};
+
+    const auto grabWindow = [screen, &windowRect]()
+    {
+        QApplication::processEvents();
+        QTest::qWait(60);
+        return screen->grabWindow(0, windowRect.x(), windowRect.y(), windowRect.width(), windowRect.height()).toImage();
+    };
+    const auto probe = [&windowRect](const QImage &shot, const QPoint &logicalPoint)
+    {
+        const qreal scale = static_cast<qreal>(shot.width()) / static_cast<qreal>(windowRect.width());
+        return shot.pixelColor(qBound(0, qRound(logicalPoint.x() * scale), shot.width() - 1), qBound(0, qRound(logicalPoint.y() * scale), shot.height() - 1));
+    };
+
+    ASSERT_TRUE(gpu.setFrame(frame)) << "setFrame 拒绝了合法帧";
+    QImage shot = grabWindow();
+    if (shot.isNull() || probe(shot, QPoint{150, 150}) != frozenColor)
+    {
+        // 首帧可能和 DWM 合帧赛跑：再等一拍重抓一次，断言不放松
+        shot = grabWindow();
+    }
+    if (shot.isNull())
+    {
+        static_cast<void>(gpu.hide());
+        GTEST_SKIP() << "屏幕抓图不可用";
+    }
+
+    EXPECT_EQ(probe(shot, QPoint{150, 150}), frozenColor) << "选区内应看到冻屏";
+    EXPECT_EQ(probe(shot, QPoint{40, 40}), maskColor) << "选区外应压暗";
+    EXPECT_EQ(probe(shot, QPoint{600, 400}), maskColor) << "选区外应压暗";
+    EXPECT_EQ(probe(shot, QPoint{100, 130}), accentColor) << "左边框应为 accent";
+    EXPECT_EQ(probe(shot, QPoint{150, 100}), accentColor) << "上边框应为 accent";
+    static_cast<void>(gpu.hide());
+    gpu.destroy();
+}
+
+/**
+ * @brief 钉住八个抓点：开关打开时角与边中点都是 gripFill，关掉后原位回到压暗色
+ */
+TEST_F(AnnotationWindowFixture, GpuStageWindowPaintsGrips)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "screen unavailable";
+    }
+    const QRect                                     windowRect{0, 0, 640, 480};
+    GyanisScribe::Platform::Windows::GpuStageWindow gpu;
+    if (!gpu.create(windowRect, 1.0))
+    {
+        GTEST_SKIP() << "GPU window unavailable";
+    }
+    ASSERT_TRUE(gpu.show());
+
+    const QColor                                   maskColor{0, 0, 0, 255};
+    const QColor                                   accentColor{0, 90, 220};
+    const QColor                                   gripFillColor{240, 230, 80};
+    GyanisScribe::Platform::Windows::GpuStageFrame frame;
+    frame.frozen = QImage{QSize{windowRect.width(), windowRect.height()}, QImage::Format_ARGB32_Premultiplied};
+    frame.frozen.fill(QColor{30, 110, 70});
+    frame.selection     = QRect{100, 100, 200, 100};
+    frame.dim           = frame.selection;
+    frame.maskColor     = maskColor;
+    frame.accentColor   = accentColor;
+    frame.gripFillColor = gripFillColor;
+
+    const auto grabWindow = [screen, &windowRect]()
+    {
+        QApplication::processEvents();
+        QTest::qWait(60);
+        return screen->grabWindow(0, windowRect.x(), windowRect.y(), windowRect.width(), windowRect.height()).toImage();
+    };
+    const auto probe = [&windowRect](const QImage &shot, const QPoint &logicalPoint)
+    {
+        const qreal scale = static_cast<qreal>(shot.width()) / static_cast<qreal>(windowRect.width());
+        return shot.pixelColor(qBound(0, qRound(logicalPoint.x() * scale), shot.width() - 1), qBound(0, qRound(logicalPoint.y() * scale), shot.height() - 1));
+    };
+
+    frame.gripsVisible = true;
+    ASSERT_TRUE(gpu.setFrame(frame));
+    QImage shot = grabWindow();
+    if (shot.isNull() || probe(shot, QPoint{300, 100}) != gripFillColor)
+    {
+        shot = grabWindow();
+    }
+    if (shot.isNull())
+    {
+        static_cast<void>(gpu.hide());
+        GTEST_SKIP() << "屏幕抓图不可用";
+    }
+
+    // 八个抓点中心（四角 + 四边中点）：中心必须是实心 gripFill，1px 描边只压最外一圈
+    const QPoint gripCenters[] = {QPoint{100, 100}, QPoint{200, 100}, QPoint{300, 100}, QPoint{300, 150}, QPoint{300, 200}, QPoint{200, 200}, QPoint{100, 200}, QPoint{100, 150}};
+    for (const QPoint &center: gripCenters)
+    {
+        EXPECT_EQ(probe(shot, center), gripFillColor) << "抓点中心不是 gripFill: " << center.x() << "," << center.y();
+    }
+
+    frame.gripsVisible = false;
+    ASSERT_TRUE(gpu.setFrame(frame));
+    // 右上抓点原先伸到选框外的那一点，关掉后应回到压暗色
+    shot = grabWindow();
+    if (shot.isNull() || probe(shot, QPoint{302, 98}) == accentColor)
+    {
+        shot = grabWindow();
+    }
+    if (shot.isNull())
+    {
+        static_cast<void>(gpu.hide());
+        GTEST_SKIP() << "屏幕抓图不可用";
+    }
+    EXPECT_EQ(probe(shot, QPoint{302, 98}), maskColor) << "gripsVisible=false 仍画了抓点";
+    static_cast<void>(gpu.hide());
+    gpu.destroy();
+}
 #endif

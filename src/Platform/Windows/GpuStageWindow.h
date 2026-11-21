@@ -9,6 +9,9 @@
 
 #pragma once
 
+#include <QColor>
+#include <QImage>
+#include <QPoint>
 #include <QRect>
 
 #ifndef NOMINMAX
@@ -24,9 +27,26 @@
 namespace GyanisScribe::Platform::Windows
 {
     /**
+     * @brief 一次要上屏的 stage 帧
+     * @details 所有矩形/点都是本窗局部逻辑坐标；图像按各自的 devicePixelRatio 换算到物理像素。
+     */
+    struct GpuStageFrame
+    {
+        QImage frozen;              ///< 冻屏，逻辑尺寸、DPR 已设；铺满整窗
+        QImage annotations;         ///< 标注画布，ARGB32_Premultiplied；空表示没有标注
+        QRect  selection;           ///< 选框，屏幕局部逻辑坐标
+        QRect  dim;                 ///< 压暗时留出的洞，屏幕局部逻辑坐标；空表示整窗压暗
+        QPoint canvasOrigin;        ///< 标注画布左上角，屏幕局部逻辑坐标
+        bool   gripsVisible = true; ///< 是否画八个抓点
+        QColor maskColor;           ///< 压暗色（含 alpha）
+        QColor accentColor;         ///< 边框与抓点描边色
+        QColor gripFillColor;       ///< 抓点填充色
+        int    cornerRadius = 0;    ///< 圆角预览半径，逻辑像素；0 表示不预览
+    };
+
+    /**
      * @brief D3D11 + DXGI flip-discard + D2D 的顶层 stage 窗
-     * @details 只负责建窗、建设备/交换链与显隐；不吃鼠标、不抢焦点、不设 owner。
-     *          本层不画 stage：帧内容由后续任务经 D2D 提交进这条交换链。
+     * @details 只负责建窗、建设备/交换链、收帧上屏与显隐；不吃鼠标、不抢焦点、不设 owner。
      */
     class GpuStageWindow final
     {
@@ -49,6 +69,14 @@ namespace GyanisScribe::Platform::Windows
 
         /// 释放设备并销毁窗口；可从任意失败路径重复调用
         void destroy();
+
+        /**
+         * @brief 画一帧并上屏
+         * @param frame 这一帧的冻屏、标注、选框与配色
+         * @return 图像有效、绘制并 Present 成功时返回 true；失败不崩溃，返回 false
+         * @details 每次调用只 Present 一次；冻屏与标注只在图像变化时重新上传。
+         */
+        [[nodiscard]] bool setFrame(const GpuStageFrame &frame);
 
         /// 窗口与 GPU 对象是否都还在：create 失败后为 false
         [[nodiscard]] bool isAvailable() const noexcept;
