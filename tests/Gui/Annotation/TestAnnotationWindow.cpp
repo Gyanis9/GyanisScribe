@@ -6175,6 +6175,15 @@ TEST_F(AnnotationWindowFixture, GpuStageFullScreenAndDprAreAligned)
         {
             GTEST_SKIP() << "高 DPR 子进程跳过（scale=" << scale.toStdString() << "）：\n" << output.toStdString();
         }
+        // 子进程退出码为 0 不代表判据跑过：filter 写错或改名会只跑 0 条用例并以 0 退出。
+        // 必须同时看到子进程的 DPR 标记和“恰好 1 条用例通过”，否则这里就是假装通过。
+        const bool dprCriterionRan = output.contains(QStringLiteral("[ T5-DPR ]"));
+        const bool oneTestPassed  = output.contains(QStringLiteral("[  PASSED  ] 1 test."));
+        if (!dprCriterionRan || !oneTestPassed)
+        {
+            FAIL() << "高 DPR 子进程没有真正执行到达标判据（scale=" << scale.toStdString() << "）：要求输出包含 `[ T5-DPR ]` 与 `[  PASSED  ] 1 test.`；零用例或过滤条件写错不能当通过。\n"
+                   << output.toStdString();
+        }
     }
 }
 
