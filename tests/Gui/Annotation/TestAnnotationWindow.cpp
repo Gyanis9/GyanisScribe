@@ -4931,17 +4931,19 @@ TEST_F(AnnotationWindowFixture, StageBorderPhysicalRectFollowsDpr)
 TEST_F(AnnotationWindowFixture, LayeredBorderWindowIsLayeredClickThroughAndOwned)
 {
     QWidget owner;
-    // 无边框保证 GetWindowRect 恰好等于 setGeometry 的矩形
+    // 无边框保证属主没有标题栏偏移；具体原点由下面读到的原生矩形决定，不依赖 DPI 缩放
     owner.setWindowFlags(Qt::FramelessWindowHint);
     owner.setGeometry(80, 60, 400, 300);
     owner.show();
     QApplication::processEvents();
+    RECT ownerRect{};
+    ASSERT_TRUE(GetWindowRect(reinterpret_cast<HWND>(owner.winId()), &ownerRect));
 
     GyanisScribe::Platform::Windows::LayeredBorderWindow window{static_cast<quintptr>(owner.winId())};
     ASSERT_TRUE(window.isValid());
     QImage pixels(120, 80, QImage::Format_ARGB32_Premultiplied);
     pixels.fill(QColor(0, 0, 0, 0));
-    // 属主内坐标 100,100 + 属主屏幕原点 80,60 = 屏幕上 180,160
+    // 属主内坐标 100,100 + 属主屏幕原点 = 屏幕上 ownerRect.left+100, ownerRect.top+100
     ASSERT_TRUE(window.setContent(pixels, QRect{100, 100, 120, 80}));
     window.show();
 
@@ -4955,10 +4957,10 @@ TEST_F(AnnotationWindowFixture, LayeredBorderWindowIsLayeredClickThroughAndOwned
     EXPECT_TRUE((style & WS_EX_TOOLWINDOW) != 0);
     RECT rect{};
     ASSERT_TRUE(GetWindowRect(hwnd, &rect));
-    EXPECT_EQ(rect.left, 180);
-    EXPECT_EQ(rect.top, 160);
-    EXPECT_EQ(rect.right, 300);
-    EXPECT_EQ(rect.bottom, 240);
+    EXPECT_EQ(rect.left, ownerRect.left + 100);
+    EXPECT_EQ(rect.top, ownerRect.top + 100);
+    EXPECT_EQ(rect.right, ownerRect.left + 100 + 120);
+    EXPECT_EQ(rect.bottom, ownerRect.top + 100 + 80);
     window.hide();
 }
 #endif
