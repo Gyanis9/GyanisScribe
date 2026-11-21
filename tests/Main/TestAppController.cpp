@@ -3857,6 +3857,12 @@ namespace GyanisScribe
         auto &capture = m_controller->capture();
         auto &window  = capture.annotationWindow();
 
+        // 这条判据用 view->grab() 看冻屏；GPU 层是独立原生窗，grab 不到它的内容。
+        // 强制走 Qt 阶段路径，验的仍是 F5 换整张冻屏这件事；GPU 上屏由 TestGuiAnnotation 的用例钉住。
+        auto *stageView = window.findChild<Gui::AnnotationView *>();
+        ASSERT_NE(stageView, nullptr);
+        stageView->setGpuStageFailureForTesting(true);
+
         QRect initial;
         auto *view = openFrozenStage(capture, initial);
         ASSERT_NE(view, nullptr) << "全屏层没画出来";

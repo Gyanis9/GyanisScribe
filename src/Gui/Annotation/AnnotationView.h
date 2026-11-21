@@ -28,14 +28,11 @@
 #include <cstddef>
 #include <memory>
 
+// 头里只留前置声明：把 windows.h 带进每个包含 AnnotationView 的翻译单元，
+// 会泄漏 near/far 等旧宏，别的用例连变量名都不能用。
 #ifdef Q_OS_WIN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
+struct HWND__;
+using HWND = HWND__ *;
 #endif
 
 class QEnterEvent;

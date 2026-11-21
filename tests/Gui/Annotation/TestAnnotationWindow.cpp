@@ -5995,11 +5995,24 @@ TEST_F(AnnotationWindowFixture, GpuStageHidesWhenAnotherWindowActivates)
 TEST_F(AnnotationWindowFixture, GpuStageWindowPhysicalRectHonorsDpr)
 {
     GyanisScribe::Platform::Windows::GpuStageWindow gpu;
-    ASSERT_TRUE(gpu.create(QRect{0, 0, 800, 600}, 1.5));
+    ASSERT_TRUE(gpu.create(QRect{100, 50, 800, 600}, 1.0));
     HWND window = gpu.handleForTesting();
     ASSERT_NE(window, nullptr);
     RECT rect{};
     ASSERT_NE(GetWindowRect(window, &rect), 0);
+    EXPECT_EQ(rect.left, 100);
+    EXPECT_EQ(rect.top, 50);
+    EXPECT_EQ(rect.right - rect.left, 800);
+    EXPECT_EQ(rect.bottom - rect.top, 600);
+    gpu.destroy();
+
+    ASSERT_TRUE(gpu.create(QRect{10, 20, 800, 600}, 1.5));
+    window = gpu.handleForTesting();
+    ASSERT_NE(window, nullptr);
+    rect = {};
+    ASSERT_NE(GetWindowRect(window, &rect), 0);
+    EXPECT_EQ(rect.left, 15);
+    EXPECT_EQ(rect.top, 30);
     EXPECT_EQ(rect.right - rect.left, 1200);
     EXPECT_EQ(rect.bottom - rect.top, 900);
     gpu.destroy();
@@ -6012,5 +6025,222 @@ TEST_F(AnnotationWindowFixture, GpuStageWindowPhysicalRectHonorsDpr)
     EXPECT_EQ(rect.right - rect.left, 1280);
     EXPECT_EQ(rect.bottom - rect.top, 960);
     gpu.destroy();
+}
+
+/**
+ * @brief 钉住 GPU 单表面与全屏标注窗的对齐：同一块屏幕，同一组逻辑坐标，物理窗口按 DPR 放大
+ * @details 这里跑的是生产上屏路径：冻屏窗口铺满捕获屏，GPU 窗的物理矩形必须正好是屏幕逻辑
+ *          矩形乘 DPR；文字输入框仍按逻辑选框摆放，屏幕位置不能因为底下多了一扇 GPU 窗而偏移。
+ */
+TEST_F(AnnotationWindowFixture, GpuStageFullScreenAndDprAreAligned)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "无可用屏幕";
+    }
+    const QRect screenRect = screen->geometry();
+    if (screenRect.width() < 640 || screenRect.height() < 480)
+    {
+        GTEST_SKIP() << "屏幕太小，放不下全屏 GPU 用例";
+    }
+
+    const QRect selection{QPoint{screenRect.left() + (screenRect.width() - 200) / 2, screenRect.top() + (screenRect.height() - 140) / 2}, QSize{200, 140}};
+    auto        window = makeWindow();
+    ASSERT_NE(window, nullptr);
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    window->startAnnotation(makeFrozenCanvas(screenRect.size(), selection, QColor{120, 80, 200}), screenRect, screenRect, selection);
+    settleStagePaints(*window);
+
+    ASSERT_TRUE(view->gpuStageActiveForTesting()) << "全屏冻屏应改由 GPU 单表面上屏";
+    EXPECT_EQ(window->geometry(), screenRect) << "标注窗没有铺满捕获屏";
+    EXPECT_EQ(view->geometry(), QRect(QPoint(0, 0), screenRect.size())) << "标注视图没有铺满标注窗";
+
+    const HWND gpuWindow = view->gpuStageWindowForTesting();
+    ASSERT_NE(gpuWindow, nullptr) << "GPU 阶段层窗口没有创建";
+    RECT physical{};
+    ASSERT_NE(GetWindowRect(gpuWindow, &physical), 0);
+    const qreal  dpr              = window->devicePixelRatioF();
+    const QRect  expectedPhysical{qRound(screenRect.left() * dpr),
+                                  qRound(screenRect.top() * dpr),
+                                  qRound(screenRect.width() * dpr),
+                                  qRound(screenRect.height() * dpr)};
+    const QRect  actualPhysical{physical.left, physical.top, physical.right - physical.left, physical.bottom - physical.top};
+    EXPECT_EQ(actualPhysical, expectedPhysical) << "GPU 物理窗口没有按标注屏的逻辑矩形与 DPR 对齐（dpr=" << dpr << "）";
+
+    // 文字输入框是 Qt 控制层里的子控件：点哪，框就该出现在选框里的对应位置，不能被 GPU 层的偏移带走
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Text).has_value());
+    const QPoint canvasPoint{40, 40};
+    const QPoint viewPoint = selection.topLeft() - screenRect.topLeft() + canvasPoint;
+    QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, viewPoint);
+    auto *editor = view->findChild<QTextEdit *>();
+    ASSERT_NE(editor, nullptr) << "GPU 单表面打开后，文字工具没有弹出输入框";
+    EXPECT_EQ(editor->mapToGlobal(QPoint(0, 0)).x(), selection.left() + canvasPoint.x())
+            << "输入框的屏幕横坐标没有落在逻辑选框的对应点上";
+    EXPECT_TRUE(editor->isVisible());
+}
+
+/**
+ * @brief 钉住生产路径的截图排除：GPU 层必须设 WDA_EXCLUDEFROMCAPTURE，抓屏读不回自己
+ * @details 系统不支持该亲和性时只跳过本机判据，不能把 SKIP 当通过；仍先断言生产路径已记录成功。
+ */
+TEST_F(AnnotationWindowFixture, GpuStageIsExcludedFromCapture)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "无可用屏幕";
+    }
+    const QRect screenRect = screen->geometry();
+    if (screenRect.width() < 640 || screenRect.height() < 480)
+    {
+        GTEST_SKIP() << "屏幕太小，放不下全屏 GPU 用例";
+    }
+
+    const QRect selection{QPoint{screenRect.left() + (screenRect.width() - 200) / 2, screenRect.top() + (screenRect.height() - 140) / 2}, QSize{200, 140}};
+    auto        window = makeWindow();
+    ASSERT_NE(window, nullptr);
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    window->startAnnotation(makeFrozenCanvas(screenRect.size(), selection, QColor{40, 160, 90}), screenRect, screenRect, selection);
+    settleStagePaints(*window);
+
+    ASSERT_TRUE(view->gpuStageActiveForTesting()) << "全屏冻屏应改由 GPU 单表面上屏";
+    const HWND gpuWindow = view->gpuStageWindowForTesting();
+    ASSERT_NE(gpuWindow, nullptr) << "GPU 阶段层窗口没有创建";
+    if (!view->gpuStageCaptureExcludedForTesting())
+    {
+        // WDA_EXCLUDEFROMCAPTURE 只在 Windows 10 2004 及以上有效；系统拒绝时生产代码只记 warning 继续上屏。
+        // 这里无法区分「系统不支持」与「生产代码漏设」，所以把 skip 原因写清楚，绝不冒充通过。
+        GTEST_SKIP() << "本机不支持 SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)，未验证截图排除（跳过不等于通过）";
+    }
+
+    EXPECT_TRUE(gpuStageHasAffinity(gpuWindow, static_cast<DWORD>(WDA_EXCLUDEFROMCAPTURE)))
+            << "生产路径记录了捕获排除成功，窗口亲和性却不是 WDA_EXCLUDEFROMCAPTURE";
+    DWORD affinity = 0;
+    ASSERT_NE(GetWindowDisplayAffinity(gpuWindow, &affinity), 0) << "读取窗口显示亲和性失败";
+    EXPECT_EQ(affinity, static_cast<DWORD>(WDA_EXCLUDEFROMCAPTURE));
+    EXPECT_TRUE(IsWindowVisible(gpuWindow));
+    window->hide();
+}
+
+/**
+ * @brief 钉住 GPU 单表面上的文字输入：打开输入框、点进去、拿到焦点、敲进去的字符真的落进框里
+ * @details 自动化只覆盖键盘输入链路；IME 候选窗的翻页/提交是两扇置顶窗的合成行为，留作人工验收。
+ */
+TEST_F(AnnotationWindowFixture, GpuStageTextEditorAcceptsFocus)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "无可用屏幕";
+    }
+    const QRect screenRect = screen->geometry();
+    if (screenRect.width() < 640 || screenRect.height() < 480)
+    {
+        GTEST_SKIP() << "屏幕太小，放不下全屏 GPU 用例";
+    }
+
+    const QRect selection{QPoint{screenRect.left() + (screenRect.width() - 200) / 2, screenRect.top() + (screenRect.height() - 140) / 2}, QSize{200, 140}};
+    auto        window = makeWindow();
+    ASSERT_NE(window, nullptr);
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    window->startAnnotation(makeFrozenCanvas(screenRect.size(), selection, QColor{60, 60, 170}), screenRect, screenRect, selection);
+    settleStagePaints(*window);
+
+    ASSERT_TRUE(view->gpuStageActiveForTesting()) << "全屏冻屏应改由 GPU 单表面上屏";
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Text).has_value());
+
+    const QPoint canvasPoint{40, 40};
+    const QPoint viewPoint = selection.topLeft() - screenRect.topLeft() + canvasPoint;
+    QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, viewPoint);
+    auto *editor = view->findChild<QTextEdit *>();
+    ASSERT_NE(editor, nullptr) << "文字工具点击后没有打开输入框";
+    ASSERT_TRUE(editor->isVisible());
+
+    // 真实点击落在 QTextEdit 的 viewport 上；把合成事件直接送给 QTextEdit 本身时，
+    // QWidgetTextControl 会把控件坐标当成 viewport 坐标，Qt 单测里会判成框外而丢焦点。
+    // 因此这里点 viewport——正是用户在输入框里落点的那一层。
+    QTest::mouseClick(editor->viewport(), Qt::LeftButton, Qt::NoModifier, editor->viewport()->rect().center());
+    EXPECT_TRUE(editor->hasFocus()) << "点进输入框后焦点没有落在框上，键盘输入会丢";
+    QTest::keyClicks(editor, QStringLiteral("A"));
+    EXPECT_EQ(editor->toPlainText(), QStringLiteral("A")) << "敲进去的字符没有落进输入框";
+    window->hide();
+}
+
+/**
+ * @brief 钉住非冻屏小窗的真实上屏不透明度：没有 GPU/全屏层时，窗口仍是主题底，不能露透明或黑底
+ * @details 旧门禁只用 view->grab() 看视图自己的绘制结果，证明不了顶层透明窗合成之后的样子；
+ *          这里在屏上抓像素，拿窗口背后的高饱和色做对照，透明/漏底会立刻显形。
+ */
+TEST_F(AnnotationWindowFixture, SmallWindowStaysOpaqueWithoutFrozenStage)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "无可用屏幕";
+    }
+    const QRect screenRect = screen->geometry();
+    if (screenRect.width() < 640 || screenRect.height() < 480)
+    {
+        GTEST_SKIP() << "屏幕太小，放不下小窗不透明度用例";
+    }
+
+    const QSize windowSize{400, 300};
+    const QRect windowRect{QPoint{screenRect.left() + (screenRect.width() - windowSize.width()) / 2, screenRect.top() + (screenRect.height() - windowSize.height()) / 2}, windowSize};
+
+    // 背景窗铺一块与主题底截然不同的绿色：标注窗若变透明/漏底，抓到的就不是主题色
+    const QColor backdropColor{0, 255, 0};
+    QWidget      backdrop;
+    backdrop.setWindowFlags(Qt::FramelessWindowHint | Qt::Window);
+    backdrop.setAutoFillBackground(true);
+    QPalette backdropPalette = backdrop.palette();
+    backdropPalette.setColor(QPalette::Window, backdropColor);
+    backdrop.setPalette(backdropPalette);
+    backdrop.setGeometry(windowRect.adjusted(-40, -40, 40, 40).intersected(screenRect));
+    backdrop.show();
+    QTest::qWait(50);
+
+    auto window = makeWindow();
+    ASSERT_NE(window, nullptr);
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    const QRect selection{QPoint{windowRect.left() + 100, windowRect.top() + 100}, QSize{200, 100}};
+    window->startAnnotation(makeCanvas({200, 100}), screenRect, screenRect, selection);
+    QApplication::processEvents();
+
+    EXPECT_FALSE(window->fullScreenStageForTesting());
+    EXPECT_FALSE(view->frozenStageActiveForTesting());
+    EXPECT_FALSE(view->gpuStageActiveForTesting()) << "非冻屏小窗不应启用 GPU 单表面";
+
+    window->resize(windowSize);
+    QApplication::processEvents();
+    QTest::qWait(80);
+    QApplication::processEvents();
+    ASSERT_EQ(window->size(), windowSize);
+
+    const QPoint probeGlobal = view->mapToGlobal(QPoint{20, 20});
+    const QImage shot        = screen->grabWindow(0, probeGlobal.x(), probeGlobal.y(), 2, 2).toImage();
+    if (shot.isNull())
+    {
+        window.reset();
+        backdrop.hide();
+        GTEST_SKIP() << "屏幕抓图不可用";
+    }
+
+    const QColor actual   = shot.pixelColor(0, 0);
+    const QColor expected = view->palette().color(QPalette::Window);
+    EXPECT_EQ(actual.alpha(), 255) << "抓到的标注窗像素不是不透明";
+    EXPECT_TRUE(gpuStageColorNear(actual, expected, 8))
+            << "小窗画布外不是标注窗主题底，实际 " << actual.name().toStdString() << "，期望 " << expected.name().toStdString();
+    EXPECT_NE(actual, backdropColor) << "标注窗漏出了背后的背景窗，透明层没有铺满";
+
+    window.reset();
+    backdrop.hide();
 }
 #endif
