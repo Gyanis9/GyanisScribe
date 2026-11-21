@@ -61,6 +61,9 @@ namespace GyanisScribe::Gui
         /// 原生句柄，仅供用例核对
         [[nodiscard]] HWND windowHandleForTesting() const noexcept;
 
+        /// 生产路径是否成功把 GPU 窗排除出屏幕捕获；失败只降级展示，不拦建窗
+        [[nodiscard]] bool captureExcludedForTesting() const noexcept;
+
         /// 先让 GPU 窗露脸，再压到标注窗正下方；不可用或平台显示失败返回 false
         bool show();
 
@@ -83,7 +86,8 @@ namespace GyanisScribe::Gui
     private:
         std::unique_ptr<Platform::Windows::GpuStageWindow> m_gpu;
         QPointer<QWidget>                                  m_annotationWindow;
-        bool                                               m_restacking = false; ///< 防事件过滤器与 restack 递归
+        bool                                               m_restacking     = false; ///< 防事件过滤器与 restack 递归
+        bool                                               m_captureExcluded = false; ///< WDA 是否设置成功；失败只是截屏里会带上这一层
     };
 } // namespace GyanisScribe::Gui
 

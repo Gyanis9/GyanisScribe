@@ -5382,21 +5382,23 @@ namespace
         return scene;
     }
 
-    /// @brief 生产路径应把 GPU 层排除出捕获；临时放开后桌面抓图才能拍到合成结果
-    [[nodiscard]] bool gpuStageExcludedFromCapture(const HWND window)
+    /// @brief 读当前显示亲和性；读不到或与期望不符都返回 false
+    [[nodiscard]] bool gpuStageHasAffinity(const HWND window, const DWORD expected)
     {
         DWORD affinity = 0;
-        return window != nullptr && GetWindowDisplayAffinity(window, &affinity) != 0 && affinity == static_cast<DWORD>(WDA_EXCLUDEFROMCAPTURE);
+        return window != nullptr && GetWindowDisplayAffinity(window, &affinity) != 0 && affinity == expected;
     }
 
-    [[nodiscard]] bool gpuStageAllowCapture(const HWND window)
+    /// @brief 记下生产态亲和性，临时放开捕获；恢复时必须回到记下的那个值，而不是写死一个
+    [[nodiscard]] bool gpuStageBeginCapture(const HWND window, DWORD &previousAffinity)
     {
-        return window != nullptr && SetWindowDisplayAffinity(window, WDA_NONE) != 0;
+        previousAffinity = 0;
+        return window != nullptr && GetWindowDisplayAffinity(window, &previousAffinity) != 0 && SetWindowDisplayAffinity(window, WDA_NONE) != 0;
     }
 
-    [[nodiscard]] bool gpuStageRestoreCaptureExclusion(const HWND window)
+    [[nodiscard]] bool gpuStageEndCapture(const HWND window, const DWORD previousAffinity)
     {
-        return window != nullptr && SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE) != 0;
+        return window != nullptr && SetWindowDisplayAffinity(window, previousAffinity) != 0;
     }
 
     /// @brief 冻屏被 120/255 的黑遮罩压暗后的颜色：GPU 与 Qt 两条路径都该得到这个值
@@ -5597,17 +5599,16 @@ TEST_F(AnnotationWindowFixture, GpuStageShowsFrozenAndSelection)
     ASSERT_TRUE(view->gpuStageActiveForTesting()) << "全屏冻屏应改由 GPU 单表面上屏";
     const HWND gpuWindow = view->gpuStageWindowForTesting();
     ASSERT_NE(gpuWindow, nullptr) << "GPU 阶段层窗口没有创建";
-    EXPECT_GE(firstFrame.count(), 1) << "GPU 首帧上屏后应发出 firstFramePainted";
-    if (DWORD affinity = 0; GetWindowDisplayAffinity(gpuWindow, &affinity) != 0)
-    {
-        EXPECT_EQ(affinity, static_cast<DWORD>(WDA_EXCLUDEFROMCAPTURE)) << "生产路径应把 GPU 层排除出捕获";
-    }
-    ASSERT_TRUE(gpuStageAllowCapture(gpuWindow)) << "临时放开捕获排除失败";
+    EXPECT_EQ(firstFrame.count(), 1) << "GPU 首帧上屏后应只发一次 firstFramePainted";
+    EXPECT_TRUE(view->gpuStageCaptureExcludedForTesting()) << "生产路径必须记录捕获排除成功";
+    EXPECT_TRUE(gpuStageHasAffinity(gpuWindow, static_cast<DWORD>(WDA_EXCLUDEFROMCAPTURE))) << "生产路径应把 GPU 层排除出捕获";
+    DWORD previousAffinity = 0;
+    ASSERT_TRUE(gpuStageBeginCapture(gpuWindow, previousAffinity)) << "临时放开捕获排除失败";
 
     const QImage shot = grabGpuStageRect(*screen, screenRect);
     if (shot.isNull())
     {
-        EXPECT_TRUE(gpuStageRestoreCaptureExclusion(gpuWindow));
+        EXPECT_TRUE(gpuStageEndCapture(gpuWindow, previousAffinity));
         window->hide();
         GTEST_SKIP() << "屏幕抓图不可用";
     }
@@ -5621,8 +5622,8 @@ TEST_F(AnnotationWindowFixture, GpuStageShowsFrozenAndSelection)
     const QColor border = gpuStageShotPixel(shot, screenRect, borderPoint);
     EXPECT_TRUE(gpuStageColorNear(border, GyanisScribe::Gui::kAccentColor, 8)) << "GPU 边框没有上屏，实际 " << border.name().toStdString();
 
-    EXPECT_TRUE(gpuStageRestoreCaptureExclusion(gpuWindow)) << "恢复捕获排除失败";
-    EXPECT_TRUE(gpuStageExcludedFromCapture(gpuWindow)) << "生产路径必须保持 GPU 层不可捕获";
+    EXPECT_TRUE(gpuStageEndCapture(gpuWindow, previousAffinity)) << "恢复捕获排除失败";
+    EXPECT_TRUE(gpuStageHasAffinity(gpuWindow, previousAffinity)) << "必须恢复抓图前的显示亲和性";
     window->hide();
 }
 
@@ -5657,10 +5658,13 @@ TEST_F(AnnotationWindowFixture, GpuStageMovesSelectionWithoutOldBorderOnScreen)
     ASSERT_TRUE(view->gpuStageActiveForTesting());
     const HWND gpuWindow = view->gpuStageWindowForTesting();
     ASSERT_NE(gpuWindow, nullptr);
-    ASSERT_TRUE(gpuStageAllowCapture(gpuWindow)) << "临时放开捕获排除失败";
+    DWORD previousAffinity = 0;
+    ASSERT_TRUE(gpuStageBeginCapture(gpuWindow, previousAffinity)) << "临时放开捕获排除失败";
 
-    const QPoint pressGlobal = selection.center();
-    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{view->mapFromGlobal(pressGlobal)}, QPointF{pressGlobal}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    // 纯拖动只换边框与原点，不该按节拍把标注纹理整张重烘
+    const std::size_t buildsBeforeDrag = view->gpuAnnotationsBuildCountForTesting();
+    const QPoint      pressGlobal      = selection.center();
+    QMouseEvent       press{QEvent::MouseButtonPress, QPointF{view->mapFromGlobal(pressGlobal)}, QPointF{pressGlobal}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
     QApplication::sendEvent(view, &press);
     for (int step = 0; step < 20; ++step)
     {
@@ -5669,6 +5673,7 @@ TEST_F(AnnotationWindowFixture, GpuStageMovesSelectionWithoutOldBorderOnScreen)
         QApplication::sendEvent(view, &move);
         QApplication::processEvents();
     }
+    EXPECT_EQ(view->gpuAnnotationsBuildCountForTesting(), buildsBeforeDrag) << "拖动选框途中不该重建标注纹理";
     const QPoint releaseGlobal = pressGlobal + QPoint{120, 0};
     QMouseEvent   release{QEvent::MouseButtonRelease, QPointF{view->mapFromGlobal(releaseGlobal)}, QPointF{releaseGlobal}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
     QApplication::sendEvent(view, &release);
@@ -5682,7 +5687,7 @@ TEST_F(AnnotationWindowFixture, GpuStageMovesSelectionWithoutOldBorderOnScreen)
     const QImage shot = grabGpuStageRect(*screen, screenRect);
     if (shot.isNull())
     {
-        EXPECT_TRUE(gpuStageRestoreCaptureExclusion(gpuWindow));
+        EXPECT_TRUE(gpuStageEndCapture(gpuWindow, previousAffinity));
         window->hide();
         GTEST_SKIP() << "屏幕抓图不可用";
     }
@@ -5690,14 +5695,16 @@ TEST_F(AnnotationWindowFixture, GpuStageMovesSelectionWithoutOldBorderOnScreen)
     const QPoint screenOrigin = screenRect.topLeft();
     const QColor oldBorder = gpuStageShotPixel(shot, screenRect, QPoint{selection.left(), selection.top() + selection.height() / 4} - screenOrigin);
     EXPECT_FALSE(gpuStageColorNear(oldBorder, GyanisScribe::Gui::kAccentColor, 8)) << "旧边框仍留在屏幕上，实际 " << oldBorder.name().toStdString();
-    const QColor oldGrip = gpuStageShotPixel(shot, screenRect, selection.topLeft() - screenOrigin);
+    // 抓点边框在方块最外一圈 1px 描边上；取样中心只会取到深色填充，测不到残留
+    const QPoint oldGripOutline{selection.right() - GyanisScribe::Gui::kSelectionGripEdge / 2, selection.center().y()};
+    const QColor oldGrip = gpuStageShotPixel(shot, screenRect, oldGripOutline - screenOrigin);
     EXPECT_FALSE(gpuStageColorNear(oldGrip, GyanisScribe::Gui::kAccentColor, 8)) << "旧抓点仍留在屏幕上，实际 " << oldGrip.name().toStdString();
     const QColor newBorder = gpuStageShotPixel(shot, screenRect, QPoint{moved.left(), moved.top() + moved.height() / 4} - screenOrigin);
     EXPECT_TRUE(gpuStageColorNear(newBorder, GyanisScribe::Gui::kAccentColor, 8)) << "新边框没有上屏，实际 " << newBorder.name().toStdString();
     const QColor inside = gpuStageShotPixel(shot, screenRect, moved.center() - screenOrigin);
     EXPECT_TRUE(gpuStageColorNear(inside, frozenColor, 10)) << "选框内应看到冻屏，实际 " << inside.name().toStdString();
 
-    EXPECT_TRUE(gpuStageRestoreCaptureExclusion(gpuWindow));
+    EXPECT_TRUE(gpuStageEndCapture(gpuWindow, previousAffinity));
     window->hide();
 }
 
@@ -5731,7 +5738,7 @@ TEST_F(AnnotationWindowFixture, GpuStageFallsBackToQtWhenUnavailable)
 
     EXPECT_FALSE(view->gpuStageActiveForTesting()) << "注入失败后不应启用 GPU 层";
     EXPECT_EQ(view->gpuStageWindowForTesting(), nullptr) << "注入失败后不应留下 GPU 顶窗";
-    EXPECT_GE(firstFrame.count(), 1) << "Qt 阶段层首帧仍应发出 firstFramePainted";
+    EXPECT_EQ(firstFrame.count(), 1) << "Qt 阶段层首帧应只发一次 firstFramePainted";
     EXPECT_TRUE(view->stageBorderOverlayVisibleForTesting()) << "Qt 阶段边框应照常上屏";
     EXPECT_EQ(view->stageBorderSelectionForTesting(), selection);
 
@@ -5748,5 +5755,252 @@ TEST_F(AnnotationWindowFixture, GpuStageFallsBackToQtWhenUnavailable)
     const QColor outside = gpuStageShotPixel(shot, screenRect, QPoint{20, 20});
     EXPECT_TRUE(gpuStageColorNear(outside, gpuStageDimmed(frozenColor), 12)) << "Qt 回退路径的选框外应压暗，实际 " << outside.name().toStdString();
     window->hide();
+}
+
+/**
+ * @brief 在途笔迹必须立刻进 GPU 纹理：不松手时屏幕抓图就能看到笔色，松手后仍在
+ */
+TEST_F(AnnotationWindowFixture, GpuStageShowsLiveStrokePreview)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "无可用屏幕";
+    }
+    const QRect screenRect = screen->geometry();
+    if (screenRect.width() < 640 || screenRect.height() < 480)
+    {
+        GTEST_SKIP() << "屏幕太小，放不下全屏在途笔迹用例";
+    }
+
+    const QColor frozenColor{180, 180, 180};
+    const QRect  selection{QPoint{screenRect.left() + (screenRect.width() - 240) / 2, screenRect.top() + (screenRect.height() - 180) / 2}, QSize{240, 180}};
+    auto         window = makeWindow();
+    ASSERT_NE(window, nullptr);
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    window->startAnnotation(makeFrozenCanvas(screenRect.size(), selection, frozenColor), screenRect, screenRect, selection);
+    settleStagePaints(*window);
+
+    ASSERT_TRUE(view->gpuStageActiveForTesting()) << "全屏冻屏应改由 GPU 单表面上屏";
+    const HWND gpuWindow = view->gpuStageWindowForTesting();
+    ASSERT_NE(gpuWindow, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Pen).has_value());
+    ASSERT_TRUE(engine().setPenParameters(PenParameters{.color = QColor(0, 220, 60), .lineWidth = 6, .fontSize = 16, .fillStyle = 0}).has_value());
+
+    DWORD previousAffinity = 0;
+    ASSERT_TRUE(gpuStageBeginCapture(gpuWindow, previousAffinity)) << "临时放开捕获排除失败";
+
+    const QPoint startGlobal = QPoint{selection.left() + 60, selection.center().y()};
+    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{view->mapFromGlobal(startGlobal)}, QPointF{startGlobal}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    for (int step = 1; step <= 5; ++step)
+    {
+        const QPoint moveGlobal = startGlobal + QPoint{16 * step, 0};
+        QMouseEvent   move{QEvent::MouseMove, QPointF{view->mapFromGlobal(moveGlobal)}, QPointF{moveGlobal}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &move);
+        QApplication::processEvents();
+    }
+    QTest::qWait(30);
+    QApplication::processEvents();
+
+    const QPoint onPathGlobal = startGlobal + QPoint{40, 0};
+    const QImage heldShot     = grabGpuStageRect(*screen, screenRect);
+    if (heldShot.isNull())
+    {
+        EXPECT_TRUE(gpuStageEndCapture(gpuWindow, previousAffinity));
+        window->hide();
+        GTEST_SKIP() << "屏幕抓图不可用";
+    }
+    const QColor heldPixel = gpuStageShotPixel(heldShot, screenRect, onPathGlobal - screenRect.topLeft());
+    EXPECT_TRUE(gpuStageColorNear(heldPixel, QColor(0, 220, 60), 24)) << "不松手时笔迹就应上 GPU 屏，实际 " << heldPixel.name().toStdString();
+
+    const QPoint endGlobal = startGlobal + QPoint{80, 0};
+    QMouseEvent   release{QEvent::MouseButtonRelease, QPointF{view->mapFromGlobal(endGlobal)}, QPointF{endGlobal}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    QApplication::processEvents();
+    // 收笔后新图形会带白底选择手柄；清掉选择再抓，笔迹本身才不会被手柄盖住
+    engine().clearSelection();
+    QApplication::processEvents();
+    QTest::qWait(30);
+    QApplication::processEvents();
+
+    const QImage committedShot = grabGpuStageRect(*screen, screenRect);
+    if (!committedShot.isNull())
+    {
+        const QColor committedPixel = gpuStageShotPixel(committedShot, screenRect, onPathGlobal - screenRect.topLeft());
+        EXPECT_TRUE(gpuStageColorNear(committedPixel, QColor(0, 220, 60), 24)) << "松手落定后笔迹仍应上屏，实际 " << committedPixel.name().toStdString();
+    }
+
+    EXPECT_TRUE(gpuStageEndCapture(gpuWindow, previousAffinity));
+    window->hide();
+}
+
+/**
+ * @brief 缩放选框时画布原点钉在起始位置：图形屏幕位置不动，GPU 也不能按节拍重烘纹理
+ */
+TEST_F(AnnotationWindowFixture, GpuStageResizeKeepsAnnotationsScreenAnchored)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "无可用屏幕";
+    }
+    const QRect screenRect = screen->geometry();
+    if (screenRect.width() < 800 || screenRect.height() < 600)
+    {
+        GTEST_SKIP() << "屏幕太小，放不下全屏缩放用例";
+    }
+
+    const QColor frozenColor{140, 160, 180};
+    const QRect  selection{QPoint{screenRect.left() + (screenRect.width() - 240) / 2, screenRect.top() + (screenRect.height() - 180) / 2}, QSize{240, 180}};
+    auto         window = makeWindow();
+    ASSERT_NE(window, nullptr);
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    window->startAnnotation(makeFrozenCanvas(screenRect.size(), selection, frozenColor), screenRect, screenRect, selection);
+    settleStagePaints(*window);
+    ASSERT_TRUE(view->gpuStageActiveForTesting()) << "全屏冻屏应改由 GPU 单表面上屏";
+
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
+    ASSERT_TRUE(engine().setPenParameters(PenParameters{.color = QColor(255, 0, 0), .lineWidth = 2, .fontSize = 16, .fillStyle = 0}).has_value());
+    engine().beginStroke(QPoint{60, 60});
+    engine().moveStroke(QPoint{140, 120});
+    ASSERT_TRUE(engine().endStroke().has_value());
+    engine().clearSelection();
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    settleStagePaints(*window);
+
+    const HWND gpuWindow = view->gpuStageWindowForTesting();
+    ASSERT_NE(gpuWindow, nullptr);
+    DWORD previousAffinity = 0;
+    ASSERT_TRUE(gpuStageBeginCapture(gpuWindow, previousAffinity)) << "临时放开捕获排除失败";
+
+    const std::size_t buildsBeforeResize = view->gpuAnnotationsBuildCountForTesting();
+    const QPoint      pressGlobal        = QPoint{selection.left(), selection.center().y()};
+    QMouseEvent       press{QEvent::MouseButtonPress, QPointF{view->mapFromGlobal(pressGlobal)}, QPointF{pressGlobal}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    for (int step = 1; step <= 5; ++step)
+    {
+        const QPoint moveGlobal = pressGlobal + QPoint{-8 * step, 0};
+        QMouseEvent   move{QEvent::MouseMove, QPointF{view->mapFromGlobal(moveGlobal)}, QPointF{moveGlobal}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &move);
+        QApplication::processEvents();
+    }
+    EXPECT_EQ(view->gpuAnnotationsBuildCountForTesting(), buildsBeforeResize) << "缩放选框途中不该重建标注纹理";
+
+    const QPoint releaseGlobal = pressGlobal + QPoint{-40, 0};
+    QMouseEvent   release{QEvent::MouseButtonRelease, QPointF{view->mapFromGlobal(releaseGlobal)}, QPointF{releaseGlobal}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    QApplication::processEvents();
+    QTest::qWait(30);
+    QApplication::processEvents();
+
+    const QRect resized = view->stageSelectionForTesting();
+    EXPECT_EQ(resized.left(), selection.left() - 40) << "左边框应向左扩 40";
+
+    const QImage shot = grabGpuStageRect(*screen, screenRect);
+    if (shot.isNull())
+    {
+        EXPECT_TRUE(gpuStageEndCapture(gpuWindow, previousAffinity));
+        window->hide();
+        GTEST_SKIP() << "屏幕抓图不可用";
+    }
+
+    const QPoint screenOrigin = screenRect.topLeft();
+    const QColor shapePixel   = gpuStageShotPixel(shot, screenRect, selection.topLeft() + QPoint{100, 90} - screenOrigin);
+    EXPECT_TRUE(gpuStageColorNear(shapePixel, QColor(255, 0, 0), 24)) << "缩放后图形屏幕位置应不动，实际 " << shapePixel.name().toStdString();
+    const QColor newBorder = gpuStageShotPixel(shot, screenRect, QPoint{resized.left(), resized.top() + resized.height() / 4} - screenOrigin);
+    EXPECT_TRUE(gpuStageColorNear(newBorder, GyanisScribe::Gui::kAccentColor, 8)) << "新边框没有上屏，实际 " << newBorder.name().toStdString();
+    const QColor oldBorder = gpuStageShotPixel(shot, screenRect, QPoint{selection.left(), selection.top() + selection.height() / 4} - screenOrigin);
+    EXPECT_FALSE(gpuStageColorNear(oldBorder, GyanisScribe::Gui::kAccentColor, 8)) << "旧边框仍留在屏幕上，实际 " << oldBorder.name().toStdString();
+
+    EXPECT_TRUE(gpuStageEndCapture(gpuWindow, previousAffinity));
+    window->hide();
+}
+
+/**
+ * @brief 失活到别的应用窗口时 GPU 顶窗必须退场，回到标注窗再restack 到它下面
+ */
+TEST_F(AnnotationWindowFixture, GpuStageHidesWhenAnotherWindowActivates)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "无可用屏幕";
+    }
+    const QRect screenRect = screen->geometry();
+    if (screenRect.width() < 640 || screenRect.height() < 480)
+    {
+        GTEST_SKIP() << "屏幕太小，放不下失活用例";
+    }
+
+    const QRect selection{QPoint{screenRect.left() + (screenRect.width() - 200) / 2, screenRect.top() + (screenRect.height() - 140) / 2}, QSize{200, 140}};
+    auto        window = makeWindow();
+    ASSERT_NE(window, nullptr);
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+
+    window->startAnnotation(makeFrozenCanvas(screenRect.size(), selection, QColor{180, 180, 180}), screenRect, screenRect, selection);
+    settleStagePaints(*window);
+
+    ASSERT_TRUE(view->gpuStageActiveForTesting()) << "全屏冻屏应改由 GPU 单表面上屏";
+    const HWND gpuWindow = view->gpuStageWindowForTesting();
+    ASSERT_NE(gpuWindow, nullptr);
+    const HWND annotationWindow = reinterpret_cast<HWND>(window->winId());
+
+    QWidget other;
+    other.setGeometry(QRect{QPoint{40, 40}, QSize{160, 120}});
+    other.show();
+    other.raise();
+    other.activateWindow();
+    SetForegroundWindow(reinterpret_cast<HWND>(other.winId()));
+    QTest::qWait(150);
+    QApplication::processEvents();
+    if (GetForegroundWindow() != reinterpret_cast<HWND>(other.winId()))
+    {
+        window->hide();
+        GTEST_SKIP() << "系统拒绝切换前台窗口，无法验证失活";
+    }
+
+    EXPECT_FALSE(IsWindowVisible(gpuWindow)) << "失活到别的应用后 GPU 顶窗不该留在屏幕上";
+
+    other.hide();
+    window->raise();
+    window->activateWindow();
+    SetForegroundWindow(annotationWindow);
+    QTest::qWait(150);
+    QApplication::processEvents();
+
+    EXPECT_TRUE(IsWindowVisible(gpuWindow)) << "回到标注窗后 GPU 顶窗应重新上屏";
+    EXPECT_EQ(GetWindow(gpuWindow, GW_HWNDPREV), annotationWindow) << "恢复后应紧贴标注窗下方";
+    window->hide();
+}
+
+/**
+ * @brief CPU 侧只入队逻辑尺寸；窗口物理矩形必须按 DPR 放大，高清屏不糊
+ */
+TEST_F(AnnotationWindowFixture, GpuStageWindowPhysicalRectHonorsDpr)
+{
+    GyanisScribe::Platform::Windows::GpuStageWindow gpu;
+    ASSERT_TRUE(gpu.create(QRect{0, 0, 800, 600}, 1.5));
+    HWND window = gpu.handleForTesting();
+    ASSERT_NE(window, nullptr);
+    RECT rect{};
+    ASSERT_NE(GetWindowRect(window, &rect), 0);
+    EXPECT_EQ(rect.right - rect.left, 1200);
+    EXPECT_EQ(rect.bottom - rect.top, 900);
+    gpu.destroy();
+
+    ASSERT_TRUE(gpu.create(QRect{0, 0, 640, 480}, 2.0));
+    window = gpu.handleForTesting();
+    ASSERT_NE(window, nullptr);
+    rect = {};
+    ASSERT_NE(GetWindowRect(window, &rect), 0);
+    EXPECT_EQ(rect.right - rect.left, 1280);
+    EXPECT_EQ(rect.bottom - rect.top, 960);
+    gpu.destroy();
 }
 #endif

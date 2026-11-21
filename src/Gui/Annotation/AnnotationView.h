@@ -25,6 +25,7 @@
 #include <QWidget>
 
 #include <array>
+#include <cstddef>
 #include <memory>
 
 #ifdef Q_OS_WIN
@@ -325,6 +326,12 @@ namespace GyanisScribe::Gui
 #ifdef Q_OS_WIN
         /// 本视图持有的 GPU 阶段窗句柄；GPU 层没接管时为 nullptr（只给用例用）
         [[nodiscard]] HWND gpuStageWindowForTesting() const noexcept;
+
+        /// 生产路径是否成功把 GPU 层排除出屏幕捕获；不支持时只降级，仍会上屏（只给用例用）
+        [[nodiscard]] bool gpuStageCaptureExcludedForTesting() const noexcept;
+
+        /// 标注纹理累计重建次数：纯拖动/缩放不该按节拍重建（只给用例用）
+        [[nodiscard]] std::size_t gpuAnnotationsBuildCountForTesting() const noexcept;
 #endif
 
         /// 让本轮全屏层跳过 GPU 层、直接走 Qt 阶段路径（只给用例用）
@@ -543,13 +550,16 @@ namespace GyanisScribe::Gui
         /**
          * @brief 把当前冻屏、压暗选框与标注纹理交给 GPU 窗
          * @param globalSelection 这一帧要画的选框，全局逻辑坐标
-         * @param rebuildAnnotations true 时重建标注纹理；拖动途中的即时帧传 false，纹理留在 16ms 节拍上
+         * @param rebuildAnnotations true 时重建标注纹理；拖动途中只换几何的帧传 false
+         * @return 这一帧确实 Present 出去返回 true；没接管或上传失败返回 false
          * @details 只递窗口局部坐标：GPU 窗就贴在捕获屏原点上，全局坐标减屏幕原点即为窗口内坐标。
-         *          首帧或上传失败都会让本轮回退到 Qt 路径；已经回退时什么都不做。
+         *          标注纹理按画布逻辑尺寸建、以 canvasOrigin 落位：拖动选框只换原点不重建，
+         *          缩放选框时原点钉在起始画布上，图形才不会跟着边框滑。
+         *          上传失败会让本轮回退到 Qt 路径；已经回退时什么都不做。
          */
-        void refreshGpuStageFrame(const QRect &globalSelection, bool rebuildAnnotations);
+        [[nodiscard]] bool refreshGpuStageFrame(const QRect &globalSelection, bool rebuildAnnotations);
 
-        /// 重建标注纹理：整视图大小的透明 ARGB32 图，只画引擎内容
+        /// 重建标注纹理：画布大小的透明 ARGB32 图，只画引擎内容；每次换新图让 GPU 重传
         void rebuildGpuAnnotations();
 
         /// 收掉 GPU 阶段窗并回退到 Qt 阶段路径；一轮全屏层只记一条 warning
@@ -650,9 +660,10 @@ namespace GyanisScribe::Gui
         bool m_gpuStageFailureForTesting = false; ///< 用例强制本轮全屏层走 Qt 路径，不试 GPU
 #ifdef Q_OS_WIN
         std::unique_ptr<StageGpuPresenter> m_gpuStagePresenter; ///< 全屏阶段底的 GPU 窗；不接管时为空
-        QImage m_gpuAnnotations;                                ///< 标注纹理：整视图透明底，只画引擎内容
-        bool   m_gpuAnnotationsDirty = true;                    ///< 引擎/几何变了，下一帧重建标注纹理
-        bool   m_gpuStageWarned      = false;                   ///< 本轮是否已因 GPU 层失败记过 warning
+        QImage      m_gpuAnnotations;                           ///< 标注纹理：画布大小的透明底，只画引擎内容
+        bool        m_gpuAnnotationsDirty = true;               ///< 引擎/倍比变了，下一帧重建标注纹理
+        bool        m_gpuStageWarned      = false;              ///< 本轮是否已因 GPU 层失败记过 warning
+        std::size_t m_gpuAnnotationsBuildCount = 0;             ///< 标注纹理重建次数，供重建节流用例核对
 #endif
     };
 

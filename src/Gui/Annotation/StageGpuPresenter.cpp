@@ -16,6 +16,8 @@
 
 #include <cmath>
 
+#include "Base/Logger.h"
+
 namespace GyanisScribe::Gui
 {
     StageGpuPresenter::StageGpuPresenter(QObject *parent) : QObject(parent)
@@ -39,8 +41,13 @@ namespace GyanisScribe::Gui
         {
             return false;
         }
-        // 再截屏时别把自己的阶段层拍进去。系统不支持亲和性就只降级，不拦展示
-        static_cast<void>(gpu->excludeFromCapture());
+        // 再截屏时别把自己的阶段层拍进去。系统不支持亲和性就只降级，不拦展示；
+        // 成败都记下来：静默失败会让用户拿到带标注层的截图，还不明所以
+        m_captureExcluded = gpu->excludeFromCapture();
+        if (!m_captureExcluded)
+        {
+            Base::Logger::warning("GPU 阶段窗未能排除出屏幕捕获：系统不支持或设置失败，截屏可能带上标注层");
+        }
         m_gpu              = std::move(gpu);
         m_annotationWindow = &annotationWindow;
         annotationWindow.installEventFilter(this);
@@ -60,6 +67,7 @@ namespace GyanisScribe::Gui
             m_gpu->destroy();
             m_gpu.reset();
         }
+        m_captureExcluded = false;
     }
 
     bool StageGpuPresenter::isActive() const noexcept
@@ -70,6 +78,11 @@ namespace GyanisScribe::Gui
     HWND StageGpuPresenter::windowHandleForTesting() const noexcept
     {
         return m_gpu != nullptr ? m_gpu->handleForTesting() : nullptr;
+    }
+
+    bool StageGpuPresenter::captureExcludedForTesting() const noexcept
+    {
+        return m_captureExcluded;
     }
 
     bool StageGpuPresenter::show()
