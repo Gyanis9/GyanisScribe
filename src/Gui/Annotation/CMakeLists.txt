@@ -12,5 +12,7 @@ set_property(GLOBAL APPEND PROPERTY GyanisScribeGuiSources
         ${CMAKE_CURRENT_LIST_DIR}/AnnotationWindow.h
         ${CMAKE_CURRENT_LIST_DIR}/CaptureInfoPanel.cpp
         ${CMAKE_CURRENT_LIST_DIR}/CaptureInfoPanel.h
+        ${CMAKE_CURRENT_LIST_DIR}/StageBorderWindow.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/StageBorderWindow.h
         ${CMAKE_CURRENT_LIST_DIR}/StageFrameRenderer.cpp
         ${CMAKE_CURRENT_LIST_DIR}/StageFrameRenderer.h)

@@ -1,0 +1,86 @@
+/**
+ * @file StageBorderWindow.h
+ * @brief 选框边框的原生分层窗呈现层
+ * @author Gyanis
+ * @date 2026-11-21
+ * @version 0.0.1
+ * @copyright Copyright (c) . All rights reserved.
+ */
+
+#pragma once
+
+#include <QRect>
+
+#include <memory>
+
+namespace GyanisScribe::Gui
+{
+    /**
+     * @brief 把全局逻辑选框换算成原生分层窗的物理矩形
+     * @param globalSelection 全局逻辑坐标的选框
+     * @param screenRectLogical 捕获屏的全局逻辑矩形
+     * @param dpr 设备像素比
+     * @param outset 边框与抓点向选框外伸出的逻辑像素数
+     * @return 相对捕获屏左上角、按 @p dpr 四舍五入后的物理像素矩形
+     */
+    [[nodiscard]] QRect stageBorderPhysicalRect(
+            const QRect &globalSelection, const QRect &screenRectLogical,
+            qreal dpr, int outset);
+
+    /**
+     * @brief 让选框边框与抓点直接上屏，不跟随任何 Qt 控件的重绘
+     * @details 平台层只收「预乘图 + 物理矩形」；换算、渲染与「只挪位置」的判断都在这里。
+     *          非 Windows 上退化成只记选框的哑对象（isAvailable() 为 false）。
+     */
+    class StageBorderWindow final
+    {
+    public:
+        /**
+         * @brief 以 ownerWindow 为属主建一扇不抢焦点的分层窗
+         * @param ownerWindow 属主窗口的原生句柄（Qt 的 winId()），本类不持有
+         */
+        explicit StageBorderWindow(quintptr ownerWindow);
+
+        ~StageBorderWindow();
+
+        StageBorderWindow(const StageBorderWindow &)            = delete;
+        StageBorderWindow &operator=(const StageBorderWindow &) = delete;
+
+        /// 原生窗口是否可用；非 Windows 恒为 false
+        [[nodiscard]] bool isAvailable() const noexcept;
+
+        /// show()/hide() 之后的状态
+        [[nodiscard]] bool isVisible() const noexcept;
+
+        /// 原生句柄，仅供用例核对
+        [[nodiscard]] quintptr handleForTesting() const noexcept;
+
+        /// 最近一次 setSelection() 交进来的全局逻辑选框
+        [[nodiscard]] QRect selectionForTesting() const;
+
+        /**
+         * @brief 记下捕获屏与设备像素比，后续 setSelection() 按它换算
+         * @param screenRectLogical 捕获屏的全局逻辑矩形
+         * @param dpr 设备像素比
+         */
+        void configure(const QRect &screenRectLogical, qreal dpr);
+
+        /**
+         * @brief 更新选框：尺寸与抓点可见性都没变时只挪窗口，变了才重画像素
+         * @param globalSelection 全局逻辑坐标的选框；空则隐藏边框窗
+         * @param gripsVisible 是否在选框的八个点画抓点
+         */
+        void setSelection(const QRect &globalSelection, bool gripsVisible);
+
+        /// 显示边框窗（不激活、不抢焦点）
+        void show();
+
+        /// 隐藏边框窗，保留窗口与内容
+        void hide();
+
+    private:
+        struct Impl;
+        std::unique_ptr<Impl> m_impl;
+    };
+
+} // namespace GyanisScribe::Gui

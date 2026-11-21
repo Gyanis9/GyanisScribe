@@ -7,6 +7,7 @@
 #include "Core/Settings/SettingsKeys.h"
 #include "Gui/Annotation/AnnotationToolbarGeometry.h"
 #include "Gui/Annotation/AnnotationWindow.h"
+#include "Gui/Annotation/StageBorderWindow.h"
 #include "Gui/Annotation/StageFrameRenderer.h"
 
 #include "Base/Text.h"
@@ -52,6 +53,18 @@
 #include <QRect>
 #include <QSize>
 #include <QWidget>
+
+#ifdef Q_OS_WIN
+#include "Platform/Windows/LayeredBorderWindow.h"
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -4895,3 +4908,48 @@ TEST_F(AnnotationWindowFixture, StageFrameRendererScalesToDevicePixelRatio)
     EXPECT_EQ(image.pixelColor(14, 100).alpha(), 0) << "边框内侧必须透明";
     EXPECT_EQ(image.pixelColor(200, 100).alpha(), 0) << "内部透明";
 }
+
+TEST_F(AnnotationWindowFixture, StageBorderPhysicalRectFollowsDpr)
+{
+    const QRect selection{100, 100, 200, 100};
+    const QRect screen{0, 0, 1920, 1080};
+    EXPECT_EQ(GyanisScribe::Gui::stageBorderPhysicalRect(selection, screen, 1.0, 5),
+              QRect(95, 95, 210, 110));
+    EXPECT_EQ(GyanisScribe::Gui::stageBorderPhysicalRect(selection, screen, 1.5, 5),
+              QRect(143, 143, 315, 165));
+    EXPECT_EQ(GyanisScribe::Gui::stageBorderPhysicalRect(selection, screen, 2.0, 5),
+              QRect(190, 190, 420, 220));
+}
+
+#ifdef Q_OS_WIN
+TEST_F(AnnotationWindowFixture, LayeredBorderWindowIsLayeredClickThroughAndOwned)
+{
+    QWidget owner;
+    owner.setGeometry(100, 100, 400, 300);
+    owner.show();
+    QApplication::processEvents();
+
+    GyanisScribe::Platform::Windows::LayeredBorderWindow window{static_cast<quintptr>(owner.winId())};
+    ASSERT_TRUE(window.isValid());
+    QImage pixels(120, 80, QImage::Format_ARGB32_Premultiplied);
+    pixels.fill(QColor(0, 0, 0, 0));
+    ASSERT_TRUE(window.setContent(pixels, QRect{100, 100, 120, 80}));
+    window.show();
+
+    const HWND hwnd = reinterpret_cast<HWND>(window.handleForTesting());
+    ASSERT_NE(hwnd, nullptr);
+    EXPECT_EQ(GetWindow(hwnd, GW_OWNER), reinterpret_cast<HWND>(owner.winId()));
+    const auto style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    EXPECT_TRUE((style & WS_EX_LAYERED) != 0);
+    EXPECT_TRUE((style & WS_EX_TRANSPARENT) != 0);
+    EXPECT_TRUE((style & WS_EX_NOACTIVATE) != 0);
+    EXPECT_TRUE((style & WS_EX_TOOLWINDOW) != 0);
+    RECT rect{};
+    ASSERT_TRUE(GetWindowRect(hwnd, &rect));
+    EXPECT_EQ(rect.left, 100);
+    EXPECT_EQ(rect.top, 100);
+    EXPECT_EQ(rect.right, 220);
+    EXPECT_EQ(rect.bottom, 180);
+    window.hide();
+}
+#endif

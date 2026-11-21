@@ -34,6 +34,8 @@ endif ()
 
 if (WIN32)
     target_sources(Platform PRIVATE
+            Windows/LayeredBorderWindow.h
+            Windows/LayeredBorderWindow.cpp
             Windows/WindowsIntegration.h
             Windows/WindowsIntegration.cpp
             Windows/WindowsStepEventSource.h
