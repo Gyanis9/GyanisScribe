@@ -974,9 +974,11 @@ namespace GyanisScribe::Gui
         }
 
         m_panOffset = {};
+        // 先钉新原点再换画布：recropCanvas 会同步发 canvasChanged，GPU 层在那次回调里就要按新原点重烘标注纹理；
+        // 顺序反了首帧会拿旧原点配新坐标，松手瞬间图形整块跳一个缩放增量，且之后没有重绘机会纠正。
+        m_stageCanvasOrigin = newSelection.topLeft();
         // 新画布原点相对旧画布挪了多少，图形坐标就反向挪多少：屏幕位置不变，撤销按现有语义清空
         m_engine.recropCanvas(*cropped, -localRect.topLeft());
-        m_stageCanvasOrigin = newSelection.topLeft();
         emit selectionCommitted(newSelection);
     }
 

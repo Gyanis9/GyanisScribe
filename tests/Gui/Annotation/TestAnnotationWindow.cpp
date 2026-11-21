@@ -5865,7 +5865,8 @@ TEST_F(AnnotationWindowFixture, GpuStageResizeKeepsAnnotationsScreenAnchored)
     ASSERT_TRUE(view->gpuStageActiveForTesting()) << "全屏冻屏应改由 GPU 单表面上屏";
 
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
-    ASSERT_TRUE(engine().setPenParameters(PenParameters{.color = QColor(255, 0, 0), .lineWidth = 2, .fontSize = 16, .fillStyle = 0}).has_value());
+    // 4px 宽：缩放后按原屏幕左边沿取一个像素就能稳定命中，不依赖 2px 笔画的栅格化落点
+    ASSERT_TRUE(engine().setPenParameters(PenParameters{.color = QColor(255, 0, 0), .lineWidth = 4, .fontSize = 16, .fillStyle = 0}).has_value());
     engine().beginStroke(QPoint{60, 60});
     engine().moveStroke(QPoint{140, 120});
     ASSERT_TRUE(engine().endStroke().has_value());
@@ -5879,6 +5880,9 @@ TEST_F(AnnotationWindowFixture, GpuStageResizeKeepsAnnotationsScreenAnchored)
     ASSERT_TRUE(gpuStageBeginCapture(gpuWindow, previousAffinity)) << "临时放开捕获排除失败";
 
     const std::size_t buildsBeforeResize = view->gpuAnnotationsBuildCountForTesting();
+    const QPoint      screenOrigin       = screenRect.topLeft();
+    // 图形画在画布 (60,60)-(140,120)：原左边沿这个点在正确实现里始终是红的，图形若跟着边框平移就会离开它
+    const QPoint      shapeEdgeGlobal    = selection.topLeft() + QPoint{60, selection.height() / 2};
     const QPoint      pressGlobal        = QPoint{selection.left(), selection.center().y()};
     QMouseEvent       press{QEvent::MouseButtonPress, QPointF{view->mapFromGlobal(pressGlobal)}, QPointF{pressGlobal}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
     QApplication::sendEvent(view, &press);
@@ -5890,6 +5894,13 @@ TEST_F(AnnotationWindowFixture, GpuStageResizeKeepsAnnotationsScreenAnchored)
         QApplication::processEvents();
     }
     EXPECT_EQ(view->gpuAnnotationsBuildCountForTesting(), buildsBeforeResize) << "缩放选框途中不该重建标注纹理";
+
+    const QImage dragShot = grabGpuStageRect(*screen, screenRect);
+    if (!dragShot.isNull())
+    {
+        const QColor dragShape = gpuStageShotPixel(dragShot, screenRect, shapeEdgeGlobal - screenOrigin);
+        EXPECT_TRUE(gpuStageColorNear(dragShape, QColor(255, 0, 0), 24)) << "拖动途中图形不应跟着边框移动，实际 " << dragShape.name().toStdString();
+    }
 
     const QPoint releaseGlobal = pressGlobal + QPoint{-40, 0};
     QMouseEvent   release{QEvent::MouseButtonRelease, QPointF{view->mapFromGlobal(releaseGlobal)}, QPointF{releaseGlobal}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
@@ -5909,9 +5920,8 @@ TEST_F(AnnotationWindowFixture, GpuStageResizeKeepsAnnotationsScreenAnchored)
         GTEST_SKIP() << "屏幕抓图不可用";
     }
 
-    const QPoint screenOrigin = screenRect.topLeft();
-    const QColor shapePixel   = gpuStageShotPixel(shot, screenRect, selection.topLeft() + QPoint{100, 90} - screenOrigin);
-    EXPECT_TRUE(gpuStageColorNear(shapePixel, QColor(255, 0, 0), 24)) << "缩放后图形屏幕位置应不动，实际 " << shapePixel.name().toStdString();
+    const QColor shapePixel = gpuStageShotPixel(shot, screenRect, shapeEdgeGlobal - screenOrigin);
+    EXPECT_TRUE(gpuStageColorNear(shapePixel, QColor(255, 0, 0), 24)) << "缩放落帧后图形屏幕位置应不动，实际 " << shapePixel.name().toStdString();
     const QColor newBorder = gpuStageShotPixel(shot, screenRect, QPoint{resized.left(), resized.top() + resized.height() / 4} - screenOrigin);
     EXPECT_TRUE(gpuStageColorNear(newBorder, GyanisScribe::Gui::kAccentColor, 8)) << "新边框没有上屏，实际 " << newBorder.name().toStdString();
     const QColor oldBorder = gpuStageShotPixel(shot, screenRect, QPoint{selection.left(), selection.top() + selection.height() / 4} - screenOrigin);
