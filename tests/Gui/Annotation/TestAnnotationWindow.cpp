@@ -5103,6 +5103,30 @@ TEST_F(AnnotationWindowFixture, GpuStageWindowPaintsFrozenDimAndSelection)
     EXPECT_EQ(probe(shot, QPoint{600, 400}), maskColor) << "选区外应压暗";
     EXPECT_EQ(probe(shot, QPoint{100, 130}), accentColor) << "左边框应为 accent";
     EXPECT_EQ(probe(shot, QPoint{150, 100}), accentColor) << "上边框应为 accent";
+    // 与 Qt 的 QRect 闭区间一致：边框落在 x+w-1 / y+h-1，x+w / y+h 已在选区外
+    EXPECT_EQ(probe(shot, QPoint{299, 120}), accentColor) << "右边框应在 x+w-1";
+    EXPECT_EQ(probe(shot, QPoint{300, 120}), maskColor) << "x+w 已在选区外";
+    EXPECT_EQ(probe(shot, QPoint{150, 199}), accentColor) << "下边框应在 y+h-1";
+    EXPECT_EQ(probe(shot, QPoint{150, 200}), maskColor) << "y+h 已在选区外";
+
+    // 整窗选框：贴视图左/上沿的线往里让 1px，右/下沿仍取闭区间
+    frame.selection = QRect{0, 0, windowRect.width(), windowRect.height()};
+    frame.dim       = frame.selection;
+    ASSERT_TRUE(gpu.setFrame(frame)) << "整窗选框 setFrame 失败";
+    shot = grabWindow();
+    if (shot.isNull() || probe(shot, QPoint{1, 50}) != accentColor)
+    {
+        shot = grabWindow();
+    }
+    if (shot.isNull())
+    {
+        static_cast<void>(gpu.hide());
+        GTEST_SKIP() << "屏幕抓图不可用";
+    }
+    EXPECT_EQ(probe(shot, QPoint{1, 50}), accentColor) << "左边框应内让 1px";
+    EXPECT_EQ(probe(shot, QPoint{50, 1}), accentColor) << "上边框应内让 1px";
+    EXPECT_EQ(probe(shot, QPoint{windowRect.width() - 2, 50}), accentColor) << "右边框应在 x+w-1";
+    EXPECT_EQ(probe(shot, QPoint{100, windowRect.height() - 2}), accentColor) << "下边框应在 y+h-1";
     static_cast<void>(gpu.hide());
     gpu.destroy();
 }
@@ -5168,6 +5192,9 @@ TEST_F(AnnotationWindowFixture, GpuStageWindowPaintsGrips)
     {
         EXPECT_EQ(probe(shot, center), gripFillColor) << "抓点中心不是 gripFill: " << center.x() << "," << center.y();
     }
+    // 抓点方块也是 8px 闭区间：右/下沿不再多盖 1px（旧实现会落到 303/203）
+    EXPECT_EQ(probe(shot, QPoint{303, 150}), maskColor) << "右中抓点右沿多画了 1px";
+    EXPECT_EQ(probe(shot, QPoint{203, 200}), maskColor) << "下中抓点下沿多画了 1px";
 
     frame.gripsVisible = false;
     ASSERT_TRUE(gpu.setFrame(frame));
@@ -5183,6 +5210,66 @@ TEST_F(AnnotationWindowFixture, GpuStageWindowPaintsGrips)
         GTEST_SKIP() << "屏幕抓图不可用";
     }
     EXPECT_EQ(probe(shot, QPoint{302, 98}), maskColor) << "gripsVisible=false 仍画了抓点";
+    static_cast<void>(gpu.hide());
+    gpu.destroy();
+}
+
+/**
+ * @brief 非 (0,0) 窗口原点：dim 是窗口局部坐标，不能拿全局屏幕矩形去裁
+ * @details 旧实现拿 logicalRect（屏幕矩形）与局部 dim 求交，非零原点时洞被裁空、整窗压暗。
+ */
+TEST_F(AnnotationWindowFixture, GpuStageWindowPaintsLocalDimAtNonZeroOrigin)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "screen unavailable";
+    }
+    const QRect windowRect{100, 50, 320, 200};
+    if (!screen->geometry().contains(windowRect))
+    {
+        GTEST_SKIP() << "window origin unavailable";
+    }
+    GyanisScribe::Platform::Windows::GpuStageWindow gpu;
+    if (!gpu.create(windowRect, 1.0))
+    {
+        GTEST_SKIP() << "GPU window unavailable";
+    }
+    ASSERT_TRUE(gpu.show());
+
+    const QColor                                   frozenColor{40, 120, 200};
+    const QColor                                   maskColor{0, 0, 0, 255};
+    GyanisScribe::Platform::Windows::GpuStageFrame frame;
+    frame.frozen = QImage{QSize{windowRect.width(), windowRect.height()}, QImage::Format_ARGB32_Premultiplied};
+    frame.frozen.fill(frozenColor);
+    frame.dim       = QRect{10, 10, 50, 50};
+    frame.maskColor = maskColor;
+
+    const auto grabWindow = [screen, &windowRect]()
+    {
+        QApplication::processEvents();
+        QTest::qWait(60);
+        return screen->grabWindow(0, windowRect.x(), windowRect.y(), windowRect.width(), windowRect.height()).toImage();
+    };
+    const auto probe = [&windowRect](const QImage &shot, const QPoint &logicalPoint)
+    {
+        const qreal scale = static_cast<qreal>(shot.width()) / static_cast<qreal>(windowRect.width());
+        return shot.pixelColor(qBound(0, qRound(logicalPoint.x() * scale), shot.width() - 1), qBound(0, qRound(logicalPoint.y() * scale), shot.height() - 1));
+    };
+
+    ASSERT_TRUE(gpu.setFrame(frame));
+    QImage shot = grabWindow();
+    if (shot.isNull() || probe(shot, QPoint{20, 20}) != frozenColor)
+    {
+        shot = grabWindow();
+    }
+    if (shot.isNull())
+    {
+        static_cast<void>(gpu.hide());
+        GTEST_SKIP() << "屏幕抓图不可用";
+    }
+    EXPECT_EQ(probe(shot, QPoint{20, 20}), frozenColor) << "局部 dim 洞内应看到冻屏";
+    EXPECT_EQ(probe(shot, QPoint{150, 150}), maskColor) << "洞外应压暗";
     static_cast<void>(gpu.hide());
     gpu.destroy();
 }

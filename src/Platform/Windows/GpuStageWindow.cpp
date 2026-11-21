@@ -88,6 +88,16 @@ namespace GyanisScribe::Platform::Windows
         {
             return D2D1::ColorF(static_cast<float>(color.redF()), static_cast<float>(color.greenF()), static_cast<float>(color.blueF()), static_cast<float>(color.alphaF()));
         }
+
+        /// 与 Gui/Annotation/StageFrameRenderer.cpp 的 paintSelectionFrame 同几何：
+        /// Qt 用 QRect 闭区间 right()/bottom()（x+w-1），贴窗口左/上沿时线往里让 1px。
+        [[nodiscard]] D2D1_RECT_F frameBorderPhysical(const QRect &selection, const qreal dpr)
+        {
+            const int left = selection.left() == 0 ? 1 : selection.left();
+            const int top  = selection.top() == 0 ? 1 : selection.top();
+            return D2D1::RectF(static_cast<float>(left * dpr), static_cast<float>(top * dpr), static_cast<float>(selection.right() * dpr),
+                               static_cast<float>(selection.bottom() * dpr));
+        }
     } // namespace
 
     struct GpuStageWindow::Impl
@@ -314,7 +324,9 @@ namespace GyanisScribe::Platform::Windows
             }
         }
 
-        const QRect dimLogical = frame.dim.intersected(m_impl->logicalRect);
+        // GpuStageFrame 的矩形都是窗口局部坐标，不能拿屏幕矩形 logicalRect 去裁
+        const QRect localRect{QPoint{0, 0}, m_impl->logicalRect.size()};
+        const QRect dimLogical = frame.dim.intersected(localRect);
         const bool  fullDim    = frame.dim.isEmpty() || dimLogical.isEmpty();
 
         // 圆角预览：dim 的洞按半径切掉四角，切掉的角再用压暗色补回去
@@ -425,23 +437,25 @@ namespace GyanisScribe::Platform::Windows
         }
 
         // 边框 2px、抓点 8px：与 Qt 侧 StageFrameRenderer 的 kStageFramePenWidth/kSelectionGripEdge 对齐
-        const QRectF selection = QRectF{frame.selection};
         if (accentBrush != nullptr && !frame.selection.isEmpty())
         {
-            context->DrawRectangle(physicalRect(selection, m_impl->dpr), accentBrush.Get(), static_cast<float>(2.0 * m_impl->dpr));
+            context->DrawRectangle(frameBorderPhysical(frame.selection, m_impl->dpr), accentBrush.Get(), static_cast<float>(2.0 * m_impl->dpr));
         }
         if (frame.gripsVisible && !frame.selection.isEmpty() && (gripBrush != nullptr || accentBrush != nullptr))
         {
-            const QPointF centers[] = {
-                    QPointF{selection.left(), selection.top()},     QPointF{selection.left() + selection.width() / 2.0, selection.top()},
-                    QPointF{selection.right(), selection.top()},    QPointF{selection.right(), selection.top() + selection.height() / 2.0},
-                    QPointF{selection.right(), selection.bottom()}, QPointF{selection.left() + selection.width() / 2.0, selection.bottom()},
-                    QPointF{selection.left(), selection.bottom()},  QPointF{selection.left(), selection.top() + selection.height() / 2.0},
+            const QRect  selection = frame.selection;
+            const int    middleX   = (selection.left() + selection.right()) / 2;
+            const int    middleY   = (selection.top() + selection.bottom()) / 2;
+            const QPoint centers[] = {
+                    QPoint{selection.left(), selection.top()},     QPoint{middleX, selection.top()},
+                    QPoint{selection.right(), selection.top()},    QPoint{selection.right(), middleY},
+                    QPoint{selection.right(), selection.bottom()}, QPoint{middleX, selection.bottom()},
+                    QPoint{selection.left(), selection.bottom()},  QPoint{selection.left(), middleY},
             };
             const float edge    = static_cast<float>(8.0 * m_impl->dpr);
             const float half    = edge / 2.0f;
             const float outline = static_cast<float>(m_impl->dpr);
-            for (const QPointF &center: centers)
+            for (const QPoint &center: centers)
             {
                 const float       cx       = static_cast<float>(center.x() * m_impl->dpr);
                 const float       cy       = static_cast<float>(center.y() * m_impl->dpr);
@@ -452,7 +466,8 @@ namespace GyanisScribe::Platform::Windows
                 }
                 if (accentBrush != nullptr)
                 {
-                    context->DrawRectangle(gripRect, accentBrush.Get(), outline);
+                    // Qt 的 drawRect(QRect{center-edge/2, edge×edge}) 用闭区间右下沿，描边落回方块内侧
+                    context->DrawRectangle(D2D1::RectF(cx - half, cy - half, cx + half - outline, cy + half - outline), accentBrush.Get(), outline);
                 }
             }
         }
