@@ -55,9 +55,11 @@ namespace GyanisScribe::Platform::Windows
         bool setContent(const QImage &pixels, const QRect &ownerLocalPhysicalRect);
 
         /**
-         * @brief 只挪位置不动内容
+         * @brief 只挪位置，但把同一张预乘表面随位置一起重新提交
          * @param ownerLocalPhysicalRect 相对属主窗口左上角的物理矩形，取其左上角
-         * @return SetWindowPos 是否成功
+         * @return UpdateLayeredWindow 是否成功；内容尺寸变了会返回 false，由调用方重新 setContent
+         * @details 不用 SetWindowPos：分层窗只挪 HWND 时，DWM/MPO 可能把旧表面多留几帧，
+         *          表现为“边框在移动路径上拖影”。重新提交表面能保证位置与像素一起切换。
          */
         bool moveTo(const QRect &ownerLocalPhysicalRect);
 

@@ -5010,6 +5010,15 @@ TEST_F(AnnotationWindowFixture, LayeredBorderWindowIsLayeredClickThroughAndOwned
     EXPECT_EQ(rect.top, ownerRect.top + 100);
     EXPECT_EQ(rect.right, ownerRect.left + 100 + 120);
     EXPECT_EQ(rect.bottom, ownerRect.top + 100 + 80);
+
+    // 同尺寸移动也必须走 UpdateLayeredWindow，而不是只挪 HWND：分层窗只挪窗口时，
+    // DWM/MPO 可能把旧表面多留几帧，屏幕上就是边框拖影。
+    ASSERT_TRUE(window.moveTo(QRect{140, 130, 120, 80}));
+    ASSERT_TRUE(GetWindowRect(hwnd, &rect));
+    EXPECT_EQ(rect.left, ownerRect.left + 140);
+    EXPECT_EQ(rect.top, ownerRect.top + 130);
+    EXPECT_EQ(rect.right, ownerRect.left + 140 + 120);
+    EXPECT_EQ(rect.bottom, ownerRect.top + 130 + 80);
     window.hide();
 }
 #endif

@@ -77,6 +77,48 @@ namespace GyanisScribe::Platform::Windows
         HWND hwnd    = nullptr; ///< 原生窗口，析构时 DestroyWindow
         HWND owner   = nullptr; ///< 属主窗口，用于把 owner-relative 坐标换算成屏幕坐标
         bool visible = false;   ///< show()/hide() 之后的状态，仅用于 isVisible()
+
+        // 内容位图常驻：移动时用同一张位图再走 UpdateLayeredWindow。
+        // SetWindowPos 只挪窗口、不重新提交表面；分层窗靠它移动时，
+        // DWM/覆盖层可能把旧表面多留几帧，这正是“边框拖影”的来源。
+        HDC     memoryDc       = nullptr;
+        HBITMAP bitmap         = nullptr;
+        HGDIOBJ previousBitmap = nullptr;
+        void   *bits           = nullptr;
+        SIZE    surfaceSize{};
+
+        void releaseSurface()
+        {
+            if (memoryDc != nullptr)
+            {
+                if (previousBitmap != nullptr)
+                {
+                    SelectObject(memoryDc, previousBitmap);
+                }
+                DeleteDC(memoryDc);
+            }
+            if (bitmap != nullptr)
+            {
+                DeleteObject(bitmap);
+            }
+            memoryDc       = nullptr;
+            bitmap         = nullptr;
+            previousBitmap = nullptr;
+            bits           = nullptr;
+            surfaceSize    = SIZE{};
+        }
+
+        bool commitSurface(POINT destination)
+        {
+            if (hwnd == nullptr || memoryDc == nullptr || surfaceSize.cx <= 0 || surfaceSize.cy <= 0)
+            {
+                return false;
+            }
+            SIZE          size = surfaceSize;
+            POINT         source{0, 0};
+            BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+            return UpdateLayeredWindow(hwnd, nullptr, &destination, &size, memoryDc, &source, 0, &blend, ULW_ALPHA) != 0;
+        }
     };
 
     LayeredBorderWindow::LayeredBorderWindow(const quintptr ownerWindow) : m_impl{std::make_unique<Impl>()}
@@ -104,6 +146,10 @@ namespace GyanisScribe::Platform::Windows
         {
             ShowWindow(m_impl->hwnd, SW_HIDE);
             DestroyWindow(m_impl->hwnd);
+        }
+        if (m_impl != nullptr)
+        {
+            m_impl->releaseSurface();
         }
     }
 
@@ -135,67 +181,84 @@ namespace GyanisScribe::Platform::Windows
             return false;
         }
 
-        const HDC screenDc = GetDC(nullptr);
-        if (screenDc == nullptr)
+        if (m_impl->memoryDc == nullptr || m_impl->surfaceSize.cx != ownerLocalPhysicalRect.width() ||
+            m_impl->surfaceSize.cy != ownerLocalPhysicalRect.height())
         {
-            return false;
-        }
+            m_impl->releaseSurface();
 
-        BITMAPINFO bitmapInfo{};
-        bitmapInfo.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-        bitmapInfo.bmiHeader.biWidth       = ownerLocalPhysicalRect.width();
-        bitmapInfo.bmiHeader.biHeight      = -ownerLocalPhysicalRect.height(); // 负高=自上而下，与 QImage 行序一致
-        bitmapInfo.bmiHeader.biPlanes      = 1;
-        bitmapInfo.bmiHeader.biBitCount    = 32;
-        bitmapInfo.bmiHeader.biCompression = BI_RGB;
-
-        void         *bits     = nullptr;
-        const HBITMAP bitmap   = CreateDIBSection(screenDc, &bitmapInfo, DIB_RGB_COLORS, &bits, nullptr, 0);
-        const HDC     memoryDc = CreateCompatibleDC(screenDc);
-        bool          updated  = false;
-        if (bitmap != nullptr && memoryDc != nullptr && bits != nullptr)
-        {
-            const HGDIOBJ previous = SelectObject(memoryDc, bitmap);
-            const int     rowBytes = ownerLocalPhysicalRect.width() * 4;
-            for (int y = 0; y < ownerLocalPhysicalRect.height(); ++y)
+            const HDC screenDc = GetDC(nullptr);
+            if (screenDc == nullptr)
             {
-                std::memcpy(static_cast<BYTE *>(bits) + static_cast<qsizetype>(y) * rowBytes,
-                            pixels.constScanLine(y),
-                            static_cast<size_t>(rowBytes));
+                return false;
             }
-            POINT         destination{ownerOrigin.x + ownerLocalPhysicalRect.x(), ownerOrigin.y + ownerLocalPhysicalRect.y()};
-            SIZE          size{ownerLocalPhysicalRect.width(), ownerLocalPhysicalRect.height()};
-            POINT         source{0, 0};
-            BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-            updated = UpdateLayeredWindow(m_impl->hwnd, nullptr, &destination, &size, memoryDc, &source, 0, &blend, ULW_ALPHA) != 0;
-            SelectObject(memoryDc, previous);
+
+            BITMAPINFO bitmapInfo{};
+            bitmapInfo.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+            bitmapInfo.bmiHeader.biWidth       = ownerLocalPhysicalRect.width();
+            bitmapInfo.bmiHeader.biHeight      = -ownerLocalPhysicalRect.height(); // 负高=自上而下，与 QImage 行序一致
+            bitmapInfo.bmiHeader.biPlanes      = 1;
+            bitmapInfo.bmiHeader.biBitCount    = 32;
+            bitmapInfo.bmiHeader.biCompression = BI_RGB;
+
+            void         *bits     = nullptr;
+            const HBITMAP bitmap   = CreateDIBSection(screenDc, &bitmapInfo, DIB_RGB_COLORS, &bits, nullptr, 0);
+            const HDC     memoryDc = CreateCompatibleDC(screenDc);
+            if (bitmap != nullptr && memoryDc != nullptr && bits != nullptr)
+            {
+                m_impl->memoryDc       = memoryDc;
+                m_impl->bitmap         = bitmap;
+                m_impl->previousBitmap = SelectObject(memoryDc, bitmap);
+                m_impl->bits           = bits;
+                m_impl->surfaceSize    = SIZE{ownerLocalPhysicalRect.width(), ownerLocalPhysicalRect.height()};
+            } else
+            {
+                if (memoryDc != nullptr)
+                {
+                    DeleteDC(memoryDc);
+                }
+                if (bitmap != nullptr)
+                {
+                    DeleteObject(bitmap);
+                }
+            }
+            ReleaseDC(nullptr, screenDc);
+            if (m_impl->memoryDc == nullptr)
+            {
+                return false;
+            }
         }
-        if (memoryDc != nullptr)
+
+        const int rowBytes = ownerLocalPhysicalRect.width() * 4;
+        for (int y = 0; y < ownerLocalPhysicalRect.height(); ++y)
         {
-            DeleteDC(memoryDc);
+            std::memcpy(static_cast<BYTE *>(m_impl->bits) + static_cast<qsizetype>(y) * rowBytes,
+                        pixels.constScanLine(y),
+                        static_cast<size_t>(rowBytes));
         }
-        if (bitmap != nullptr)
-        {
-            DeleteObject(bitmap);
-        }
-        ReleaseDC(nullptr, screenDc);
-        return updated;
+
+        const POINT destination{ownerOrigin.x + ownerLocalPhysicalRect.x(), ownerOrigin.y + ownerLocalPhysicalRect.y()};
+        return m_impl->commitSurface(destination);
     }
 
     bool LayeredBorderWindow::moveTo(const QRect &ownerLocalPhysicalRect)
     {
-        if (!isValid())
+        if (!isValid() || m_impl->memoryDc == nullptr)
         {
             return false;
         }
+        // 位置变化也必须重新提交整张层表面：SetWindowPos 只挪 HWND，
+        // 某些 DWM/MPO 路径下旧表面会多留几帧，形成“边框拖影”。
         POINT ownerOrigin{};
         if (!ownerPhysicalOrigin(m_impl->owner, ownerOrigin))
         {
             return false;
         }
-        return SetWindowPos(m_impl->hwnd, HWND_TOP, ownerOrigin.x + ownerLocalPhysicalRect.x(),
-                            ownerOrigin.y + ownerLocalPhysicalRect.y(), 0, 0,
-                            SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) != 0;
+        if (m_impl->surfaceSize.cx != ownerLocalPhysicalRect.width() || m_impl->surfaceSize.cy != ownerLocalPhysicalRect.height())
+        {
+            return false;
+        }
+        const POINT destination{ownerOrigin.x + ownerLocalPhysicalRect.x(), ownerOrigin.y + ownerLocalPhysicalRect.y()};
+        return m_impl->commitSurface(destination);
     }
 
     bool LayeredBorderWindow::show()
