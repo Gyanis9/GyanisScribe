@@ -7,6 +7,7 @@
 #include "Core/Settings/SettingsKeys.h"
 #include "Gui/Annotation/AnnotationToolbarGeometry.h"
 #include "Gui/Annotation/AnnotationWindow.h"
+#include "Gui/Annotation/StageFrameRenderer.h"
 
 #include "Base/Text.h"
 #include "Core/Annotation/AnnotationEngine.h"
@@ -4870,4 +4871,27 @@ TEST_F(AnnotationWindowFixture, StageOpenPaintsOnlyWholeFrames)
         QApplication::processEvents(QEventLoop::AllEvents, 20);
     }
     EXPECT_EQ(watcher.count(), afterOpen) << "开窗落定后还在重绘";
+}
+
+TEST_F(AnnotationWindowFixture, StageFrameRendererKeepsInteriorTransparentAndFrameAccent)
+{
+    const QImage image = GyanisScribe::Gui::renderStageFrameImage(
+        QSize{200, 100}, 1.0, QRect{5, 5, 190, 90}, true);
+    ASSERT_EQ(image.size(), (QSize{200, 100}));
+    EXPECT_EQ(image.pixelColor(100, 50).alpha(), 0) << "选框内部必须透明";
+    EXPECT_EQ(image.pixelColor(5, 30), GyanisScribe::Gui::kAccentColor) << "左边框";
+    EXPECT_EQ(image.pixelColor(194, 30), GyanisScribe::Gui::kAccentColor) << "右边框";
+    EXPECT_EQ(image.pixelColor(5, 1), GyanisScribe::Gui::kAccentColor) << "左上抓点";
+    EXPECT_EQ(image.pixelColor(0, 0).alpha(), 0) << "窗口外扩区必须透明";
+}
+
+TEST_F(AnnotationWindowFixture, StageFrameRendererScalesToDevicePixelRatio)
+{
+    const QImage image = GyanisScribe::Gui::renderStageFrameImage(
+        QSize{200, 100}, 2.0, QRect{5, 5, 190, 90}, false);
+    ASSERT_EQ(image.size(), (QSize{400, 200}));
+    EXPECT_EQ(image.pixelColor(10, 100), GyanisScribe::Gui::kAccentColor) << "左边框物理位置";
+    EXPECT_EQ(image.pixelColor(11, 100), GyanisScribe::Gui::kAccentColor) << "2 逻辑像素线宽=4 物理像素";
+    EXPECT_EQ(image.pixelColor(14, 100).alpha(), 0) << "边框内侧必须透明";
+    EXPECT_EQ(image.pixelColor(200, 100).alpha(), 0) << "内部透明";
 }

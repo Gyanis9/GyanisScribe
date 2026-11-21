@@ -1,5 +1,7 @@
 #include "Gui/Annotation/AnnotationView.h"
 
+#include "Gui/Annotation/StageFrameRenderer.h"
+
 #include "Core/Geometry/ContinuousCorner.h"
 #include "Core/Image/ImageFit.h"
 #include "Core/Pick/PickGeometry.h"
@@ -67,9 +69,6 @@ namespace
     /// 拖动节拍：16ms 一拍（约 60Hz），对齐常见显示器刷新率；再密只是把主线程烧在重复帧上
     constexpr int kDragUpdateIntervalMs = 16;
 
-    /// 选框提示线的线宽，逻辑像素
-    constexpr int kStageFramePenWidth = 2;
-
     /// 滚轮一格的平移距离，逻辑像素：与多数的看图工具同档，一屏长图滚十来格就走完
     constexpr int kWheelPanStep = 48;
 
@@ -136,9 +135,6 @@ namespace
         return rect;
     }
 
-    /// 选框边框与抓点向外伸出的最大距离：脏区多让这么多，旧像素才清得干净
-    constexpr int kStageFrameOutset = std::max(kStageFramePenWidth, GyanisScribe::Gui::kSelectionGripEdge / 2 + 1);
-
     /// 选框边框与抓点所在的环；矩形为空时返回空区域
     [[nodiscard]] QRegion selectionFrameRing(const QRect &rect)
     {
@@ -146,66 +142,9 @@ namespace
         {
             return {};
         }
-        const QRect outer = rect.adjusted(-kStageFrameOutset, -kStageFrameOutset, kStageFrameOutset, kStageFrameOutset);
-        const QRect inner = rect.adjusted(kStageFrameOutset, kStageFrameOutset, -kStageFrameOutset, -kStageFrameOutset);
+        const QRect outer = rect.adjusted(-GyanisScribe::Gui::kStageFrameOutset, -GyanisScribe::Gui::kStageFrameOutset, GyanisScribe::Gui::kStageFrameOutset, GyanisScribe::Gui::kStageFrameOutset);
+        const QRect inner = rect.adjusted(GyanisScribe::Gui::kStageFrameOutset, GyanisScribe::Gui::kStageFrameOutset, -GyanisScribe::Gui::kStageFrameOutset, -GyanisScribe::Gui::kStageFrameOutset);
         return QRegion{outer} - QRegion{inner};
-    }
-
-    /**
-     * @brief 画选框提示线与抓点：视图的本地裁剪与全屏层的覆盖层共用这一份
-     * @param painter 画笔
-     * @param frameRect 选框在控件里的矩形
-     * @param viewRect 视图矩形：贴近左/上沿的线往里让一像素，四条线只画露在视口里的部分
-     * @param drawGrips 是否在选框的八个点画抓点
-     */
-    void paintSelectionFrame(QPainter &painter, const QRect &frameRect, const QRect &viewRect, bool drawGrips)
-    {
-        painter.setRenderHint(QPainter::Antialiasing, false);
-        painter.setPen(QPen{GyanisScribe::Gui::kAccentColor, kStageFramePenWidth});
-        painter.setBrush(Qt::NoBrush);
-
-        const int left   = frameRect.left() == viewRect.left() ? viewRect.left() + 1 : frameRect.left();
-        const int top    = frameRect.top() == viewRect.top() ? viewRect.top() + 1 : frameRect.top();
-        const int right  = frameRect.right();
-        const int bottom = frameRect.bottom();
-
-        const int spanTop    = std::max(viewRect.top(), top);
-        const int spanBottom = std::min(viewRect.bottom(), bottom);
-        const int spanLeft   = std::max(viewRect.left(), left);
-        const int spanRight  = std::min(viewRect.right(), right);
-        if (left >= viewRect.left() && left <= viewRect.right())
-        {
-            painter.drawLine(left, spanTop, left, spanBottom);
-        }
-        if (right >= viewRect.left() && right <= viewRect.right())
-        {
-            painter.drawLine(right, spanTop, right, spanBottom);
-        }
-        if (top >= viewRect.top() && top <= viewRect.bottom())
-        {
-            painter.drawLine(spanLeft, top, spanRight, top);
-        }
-        if (bottom >= viewRect.top() && bottom <= viewRect.bottom())
-        {
-            painter.drawLine(spanLeft, bottom, spanRight, bottom);
-        }
-
-        if (!drawGrips)
-        {
-            return;
-        }
-        const int              middleX = (frameRect.left() + frameRect.right()) / 2;
-        const int              middleY = (frameRect.top() + frameRect.bottom()) / 2;
-        const int              edge    = GyanisScribe::Gui::kSelectionGripEdge;
-        const std::array<QPoint, 8> centers{
-                QPoint{frameRect.left(), frameRect.top()},     QPoint{middleX, frameRect.top()},    QPoint{frameRect.right(), frameRect.top()},   QPoint{frameRect.right(), middleY},
-                QPoint{frameRect.right(), frameRect.bottom()}, QPoint{middleX, frameRect.bottom()}, QPoint{frameRect.left(), frameRect.bottom()}, QPoint{frameRect.left(), middleY}};
-        painter.setPen(QPen{GyanisScribe::Gui::kAccentColor, 1});
-        painter.setBrush(GyanisScribe::Gui::kCaptureHintBackgroundColor);
-        for (const auto &center: centers)
-        {
-            painter.drawRect(QRect{center - QPoint{edge / 2, edge / 2}, QSize{edge, edge}});
-        }
     }
 
     /**
