@@ -144,6 +144,9 @@ namespace GyanisScribe::Gui
     {
         // 无边框 + 置顶：标注的是刚刚截下的那一块，界面不该被别的窗口盖住，也不该带一条系统标题栏
         setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+        // 透明底 + 不画系统底色：阶段层铺在下面的 GPU 窗上时，合成里只留视图的 alpha 1 底与控件
+        setAttribute(Qt::WA_TranslucentBackground);
+        setAttribute(Qt::WA_NoSystemBackground);
         setFocusPolicy(Qt::StrongFocus);
 
         auto *layout = new QVBoxLayout{this};

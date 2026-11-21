@@ -55,6 +55,7 @@
 #include <QWidget>
 
 #ifdef Q_OS_WIN
+#include "Gui/Annotation/StageGpuPresenter.h"
 #include "Platform/Windows/GpuStageWindow.h"
 #include "Platform/Windows/LayeredBorderWindow.h"
 
@@ -5272,5 +5273,257 @@ TEST_F(AnnotationWindowFixture, GpuStageWindowPaintsLocalDimAtNonZeroOrigin)
     EXPECT_EQ(probe(shot, QPoint{150, 150}), maskColor) << "洞外应压暗";
     static_cast<void>(gpu.hide());
     gpu.destroy();
+}
+
+namespace
+{
+    /// @brief 主屏可用区里切一块给 B 拓扑用例：留边避开任务栏和屏幕边沿
+    [[nodiscard]] QRect gpuStageTestRect(QScreen &screen)
+    {
+        const QRect available = screen.availableGeometry();
+        const int   width     = qMin(640, available.width() - 80);
+        const int   height    = qMin(480, available.height() - 80);
+        if (width < 400 || height < 240)
+        {
+            return {};
+        }
+        return QRect{available.topLeft() + QPoint{40, 40}, QSize{width, height}};
+    }
+
+    /// @brief 桌面上抓一块：DWM 合成有延迟，先等一拍；抓空再等一拍重试一次（判据不放松）
+    [[nodiscard]] QImage grabGpuStageRect(QScreen &screen, const QRect &rect)
+    {
+        QApplication::processEvents();
+        QTest::qWait(80);
+        QImage shot = screen.grabWindow(0, rect.x(), rect.y(), rect.width(), rect.height()).toImage();
+        if (shot.isNull())
+        {
+            QApplication::processEvents();
+            QTest::qWait(120);
+            shot = screen.grabWindow(0, rect.x(), rect.y(), rect.width(), rect.height()).toImage();
+        }
+        return shot;
+    }
+
+    /// @brief 逻辑点对应的抓图像素；抓图按屏幕倍比放大，这里按宽度比例换算
+    [[nodiscard]] QColor gpuStageShotPixel(const QImage &shot, const QRect &rect, const QPoint &logicalPoint)
+    {
+        if (shot.isNull() || rect.isEmpty())
+        {
+            return {};
+        }
+        const qreal scale = static_cast<qreal>(shot.width()) / static_cast<qreal>(rect.width());
+        return shot.pixelColor(qBound(0, qRound(logicalPoint.x() * scale), shot.width() - 1), qBound(0, qRound(logicalPoint.y() * scale), shot.height() - 1));
+    }
+
+    /// @brief alpha 1 的透明底会把下层颜色压暗不足 1/255，比色留几个数的容差
+    [[nodiscard]] bool gpuStageColorNear(const QColor &actual, const QColor &expected, const int tolerance = 8)
+    {
+        return actual.isValid() && qAbs(actual.red() - expected.red()) <= tolerance && qAbs(actual.green() - expected.green()) <= tolerance &&
+               qAbs(actual.blue() - expected.blue()) <= tolerance;
+    }
+
+    [[nodiscard]] HWND gpuStageWindowFromGlobal(const QPoint &globalPoint)
+    {
+        const POINT nativePoint{globalPoint.x(), globalPoint.y()};
+        return WindowFromPoint(nativePoint);
+    }
+
+    /// @brief 与 putFrame 同解：冻屏是物理像素，DPR 只给标注图换算用
+    [[nodiscard]] GyanisScribe::Platform::Windows::GpuStageFrame solidGpuFrame(const QRect &logicalRect, const QColor &color, const qreal dpr)
+    {
+        const QSize physical{qMax(1, qRound(logicalRect.width() * dpr)), qMax(1, qRound(logicalRect.height() * dpr))};
+        GyanisScribe::Platform::Windows::GpuStageFrame frame;
+        frame.frozen = QImage{physical, QImage::Format_ARGB32_Premultiplied};
+        frame.frozen.setDevicePixelRatio(dpr);
+        frame.frozen.fill(color);
+        return frame;
+    }
+
+    /// @brief B 拓扑的公用布景：透明标注窗 + 一个不透明 Qt 控件 + alpha 1 的视图底
+    struct GpuStageScene
+    {
+        GyanisScribe::Gui::AnnotationView *view   = nullptr;
+        QTextEdit                         *editor = nullptr;
+    };
+
+    [[nodiscard]] GpuStageScene dressGpuStageScene(AnnotationWindow &window, const QRect &rect)
+    {
+        GpuStageScene scene;
+        scene.view = window.findChild<GyanisScribe::Gui::AnnotationView *>();
+        if (scene.view == nullptr)
+        {
+            return scene;
+        }
+        window.setGeometry(rect);
+        scene.view->setGpuStageActive(true);
+
+        scene.editor = new QTextEdit{&window};
+        scene.editor->setObjectName(QStringLiteral("gpuStageControlProbe"));
+        scene.editor->setGeometry(QRect{QPoint{24, 24}, QSize{320, 80}});
+        scene.editor->setPlainText(QStringLiteral("QT CONTROL ABOVE GPU"));
+        scene.editor->setStyleSheet(QStringLiteral("QTextEdit{background:#ffffff;color:#000000;}"));
+        scene.editor->show();
+        scene.editor->raise();
+        return scene;
+    }
+}
+
+/**
+ * @brief B 拓扑打底：透明 Qt 标注窗盖在 GPU 阶段层上，控件不透明、alpha 1 的底不抢鼠标
+ * @details 抓屏看到的必须是「GPU 颜色 + Qt 控件」，命中测试在透明区与控件上都落回标注窗。
+ *          显示亲和性先钉住 prepare 的捕获排除，再临时放开——桌面抓图同样跳过被排除的窗，
+ *          不放开就拍不到合成结果；这里验的是 z 序与 alpha，不是排除本身。
+ */
+TEST_F(AnnotationWindowFixture, TransparentAnnotationWindowKeepsQtControlsAboveGpu)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "无可用屏幕";
+    }
+    const QRect stageRect = gpuStageTestRect(*screen);
+    if (stageRect.isEmpty())
+    {
+        GTEST_SKIP() << "屏幕太小，放不下 B 拓扑用例";
+    }
+
+    auto window = makeWindow();
+    ASSERT_NE(window, nullptr);
+    GpuStageScene scene = dressGpuStageScene(*window, stageRect);
+    ASSERT_NE(scene.view, nullptr);
+    ASSERT_NE(scene.editor, nullptr);
+    EXPECT_TRUE(window->testAttribute(Qt::WA_TranslucentBackground)) << "标注窗应为透明背景，GPU 层才透得上来";
+    EXPECT_TRUE(window->testAttribute(Qt::WA_NoSystemBackground));
+    EXPECT_TRUE(scene.view->gpuStageActiveForTesting());
+
+    window->show();
+    window->raise();
+    QApplication::processEvents();
+    QTest::qWait(100);
+
+    GyanisScribe::Gui::StageGpuPresenter presenter;
+    ASSERT_TRUE(presenter.prepare(stageRect, screen->devicePixelRatio(), *window)) << "GPU 阶段层 prepare 失败";
+    EXPECT_TRUE(presenter.isActive());
+    const HWND gpuHwnd = presenter.windowHandleForTesting();
+    ASSERT_NE(gpuHwnd, nullptr);
+
+    DWORD affinity = 0;
+    if (GetWindowDisplayAffinity(gpuHwnd, &affinity) != 0)
+    {
+        EXPECT_EQ(affinity, static_cast<DWORD>(WDA_EXCLUDEFROMCAPTURE)) << "prepare 应把 GPU 层排除出捕获";
+    }
+    ASSERT_TRUE(SetWindowDisplayAffinity(gpuHwnd, WDA_NONE) != 0) << "临时放开捕获排除失败";
+
+    const QColor gpuColor{20, 170, 80};
+    ASSERT_TRUE(presenter.updateFrame(solidGpuFrame(stageRect, gpuColor, screen->devicePixelRatio())));
+    ASSERT_TRUE(presenter.show());
+    QApplication::processEvents();
+    QTest::qWait(120);
+
+    const QPoint gpuPoint{stageRect.width() * 3 / 4, stageRect.height() * 3 / 4};
+    const QPoint editorPoint   = scene.editor->geometry().center() + QPoint{120, 30};
+    QImage       shot          = grabGpuStageRect(*screen, stageRect);
+    if (shot.isNull() || !gpuStageColorNear(gpuStageShotPixel(shot, stageRect, gpuPoint), gpuColor))
+    {
+        shot = grabGpuStageRect(*screen, stageRect);
+    }
+    if (shot.isNull())
+    {
+        presenter.release();
+        GTEST_SKIP() << "屏幕抓图不可用";
+    }
+    const QColor gpuPixel = gpuStageShotPixel(shot, stageRect, gpuPoint);
+    EXPECT_TRUE(gpuStageColorNear(gpuPixel, gpuColor)) << "透明区应透出 GPU 阶段层，实际 " << gpuPixel.name().toStdString();
+    const QColor editorPixel = gpuStageShotPixel(shot, stageRect, editorPoint);
+    EXPECT_TRUE(gpuStageColorNear(editorPixel, QColor{255, 255, 255})) << "Qt 控件应盖在 GPU 层之上，实际 " << editorPixel.name().toStdString();
+
+    const HWND annotationHwnd = reinterpret_cast<HWND>(window->winId());
+    ASSERT_NE(annotationHwnd, nullptr);
+    EXPECT_EQ(gpuStageWindowFromGlobal(window->mapToGlobal(gpuPoint)), annotationHwnd) << "alpha 1 的透明区应命中标注窗";
+    EXPECT_EQ(gpuStageWindowFromGlobal(scene.editor->mapToGlobal(QPoint{160, 70})), annotationHwnd) << "Qt 控件区域也应命中标注窗";
+
+    presenter.release();
+    window->hide();
+}
+
+/**
+ * @brief B 拓扑的 z 序重钉：GPU 先露脸，标注窗再 show/激活，Qt 控件仍得在上面
+ * @details 断言三件事：Show/激活后 GPU 在标注窗正下方；阶段层自己再 show 一次也会立刻压回；
+ *          外部把它抬起来后，标注窗改尺寸触发过滤器 Resize 分支同样能压回。像素与命中测试收尾。
+ */
+TEST_F(AnnotationWindowFixture, GpuStageRestacksBelowAnnotationOnShow)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "无可用屏幕";
+    }
+    const QRect stageRect = gpuStageTestRect(*screen);
+    if (stageRect.isEmpty())
+    {
+        GTEST_SKIP() << "屏幕太小，放不下 B 拓扑用例";
+    }
+
+    auto window = makeWindow();
+    ASSERT_NE(window, nullptr);
+    GpuStageScene scene = dressGpuStageScene(*window, stageRect);
+    ASSERT_NE(scene.view, nullptr);
+    ASSERT_NE(scene.editor, nullptr);
+
+    GyanisScribe::Gui::StageGpuPresenter presenter;
+    ASSERT_TRUE(presenter.prepare(stageRect, screen->devicePixelRatio(), *window)) << "GPU 阶段层 prepare 失败";
+    const HWND gpuHwnd = presenter.windowHandleForTesting();
+    ASSERT_NE(gpuHwnd, nullptr);
+    ASSERT_TRUE(SetWindowDisplayAffinity(gpuHwnd, WDA_NONE) != 0) << "临时放开捕获排除失败";
+
+    const QColor gpuColor{20, 170, 80};
+    ASSERT_TRUE(presenter.updateFrame(solidGpuFrame(stageRect, gpuColor, screen->devicePixelRatio())));
+    ASSERT_TRUE(presenter.show()) << "GPU 层应先于标注窗露脸";
+
+    window->show();
+    window->raise();
+    window->activateWindow();
+    QApplication::processEvents();
+    QTest::qWait(150);
+
+    const HWND annotationHwnd = reinterpret_cast<HWND>(window->winId());
+    ASSERT_NE(annotationHwnd, nullptr);
+    // GW_HWNDPREV 是 z 序上更靠上的那一扇：GPU 的上一扇必须是标注窗
+    EXPECT_EQ(GetWindow(gpuHwnd, GW_HWNDPREV), annotationHwnd) << "GPU 层应紧贴在标注窗正下方";
+
+    // 阶段层再露一次脸：show() 自己会先抬到置顶带最前，随后必须压回标注窗下面
+    ASSERT_TRUE(presenter.show());
+    QApplication::processEvents();
+    EXPECT_EQ(GetWindow(gpuHwnd, GW_HWNDPREV), annotationHwnd) << "show() 之后 GPU 层应立刻压回标注窗正下方";
+
+    // 外部把阶段层重新抬起后，Qt 窗改尺寸（过滤器的 Resize 分支）必须把它压回去
+    ASSERT_TRUE(SetWindowPos(gpuHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != 0);
+    QApplication::processEvents();
+    window->resize(window->width() - 4, window->height() - 4);
+    QApplication::processEvents();
+    QTest::qWait(80);
+    EXPECT_EQ(GetWindow(gpuHwnd, GW_HWNDPREV), annotationHwnd) << "标注窗改尺寸后 GPU 层应重新压回其下";
+
+    const QPoint gpuPoint    = QPoint{stageRect.width() * 3 / 4, stageRect.height() * 3 / 4};
+    const QPoint editorPoint = scene.editor->geometry().center() + QPoint{120, 30};
+    QImage       shot        = grabGpuStageRect(*screen, stageRect);
+    if (shot.isNull() || !gpuStageColorNear(gpuStageShotPixel(shot, stageRect, editorPoint), QColor{255, 255, 255}))
+    {
+        shot = grabGpuStageRect(*screen, stageRect);
+    }
+    if (shot.isNull())
+    {
+        presenter.release();
+        GTEST_SKIP() << "屏幕抓图不可用";
+    }
+    const QColor editorPixel = gpuStageShotPixel(shot, stageRect, editorPoint);
+    EXPECT_TRUE(gpuStageColorNear(editorPixel, QColor{255, 255, 255})) << "标注窗重新 show 后 Qt 控件仍应在 GPU 之上，实际 " << editorPixel.name().toStdString();
+    const QColor gpuPixel = gpuStageShotPixel(shot, stageRect, gpuPoint);
+    EXPECT_TRUE(gpuStageColorNear(gpuPixel, gpuColor)) << "压回下层后 GPU 层仍应在透明区透出来，实际 " << gpuPixel.name().toStdString();
+    EXPECT_EQ(gpuStageWindowFromGlobal(scene.editor->mapToGlobal(QPoint{160, 70})), annotationHwnd) << "控件区域应命中标注窗";
+
+    presenter.release();
+    window->hide();
 }
 #endif

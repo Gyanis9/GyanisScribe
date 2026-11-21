@@ -15,4 +15,6 @@ set_property(GLOBAL APPEND PROPERTY GyanisScribeGuiSources
         ${CMAKE_CURRENT_LIST_DIR}/StageBorderWindow.cpp
         ${CMAKE_CURRENT_LIST_DIR}/StageBorderWindow.h
         ${CMAKE_CURRENT_LIST_DIR}/StageFrameRenderer.cpp
-        ${CMAKE_CURRENT_LIST_DIR}/StageFrameRenderer.h)
+        ${CMAKE_CURRENT_LIST_DIR}/StageFrameRenderer.h
+        ${CMAKE_CURRENT_LIST_DIR}/StageGpuPresenter.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/StageGpuPresenter.h)

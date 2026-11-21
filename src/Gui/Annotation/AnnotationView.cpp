@@ -429,6 +429,21 @@ namespace GyanisScribe::Gui
         return m_frozenStageActive;
     }
 
+    void AnnotationView::setGpuStageActive(const bool active)
+    {
+        if (m_gpuStageActive == active)
+        {
+            return;
+        }
+        m_gpuStageActive = active;
+        update();
+    }
+
+    bool AnnotationView::gpuStageActiveForTesting() const noexcept
+    {
+        return m_gpuStageActive;
+    }
+
     QRect AnnotationView::stageSelectionForTesting() const
     {
         return m_stageSelection;
@@ -517,6 +532,14 @@ namespace GyanisScribe::Gui
     void AnnotationView::paintEvent(QPaintEvent *event)
     {
         m_lastPaintRegion = event->region();
+
+        if (m_gpuStageActive)
+        {
+            // 阶段底在下面那扇 GPU 窗里：这里只留 alpha 1 的透明层，合成时透出 GPU，命中也留在 Qt 窗上
+            QPainter painter{this};
+            painter.fillRect(rect(), QColor(0, 0, 0, 1));
+            return;
+        }
 
         const auto &canvas     = m_engine.canvas();
         const auto  rect       = currentDisplayRect();

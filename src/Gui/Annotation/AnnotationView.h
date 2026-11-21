@@ -301,6 +301,17 @@ namespace GyanisScribe::Gui
         void clearFrozenStage();
 
         /**
+         * @brief 全屏阶段底交给原生 GPU 层，本视图只铺一层 alpha 1 的黑
+         * @param active true 时 paintEvent 不再画阶段内容，也不改小窗路径
+         * @details 透明底让下面的 GPU 窗透上来，alpha 1 又让鼠标命中留在 Qt 窗上；
+         *          完整阶段帧的接线上层（Task 4）再做，本开关只验证 B 拓扑。
+         */
+        void setGpuStageActive(bool active);
+
+        /// 视图此刻是否把阶段底让给了 GPU 层（只给用例用）
+        [[nodiscard]] bool gpuStageActiveForTesting() const noexcept;
+
+        /**
          * @brief 换上重新抓到的整屏冻屏
          * @param frozen 新冻屏：逻辑尺寸、倍比与屏名要与本轮一致
          * @details 只换背景这一份，选框、画布原点与图形都不动；首帧交接已经完成，不重报。
@@ -589,6 +600,7 @@ namespace GyanisScribe::Gui
         QRect                m_stageResizeStartSelection;                      ///< 缩放按下前的选框
         QRegion             m_lastPaintRegion;           ///< 最后一次绘制事件收到的区域，供用例读
         bool                m_firstFramePainted = false; ///< 首帧是否已经报出去
+        bool                m_gpuStageActive    = false; ///< 原生 GPU 层是否接管阶段底（本视图只铺 alpha 1）
         StageBorderOverlay *m_stageBorderOverlay = nullptr; ///< 全屏层即时跟手的边框覆盖层，视图的子控件
         std::unique_ptr<StageBorderWindow> m_stageBorderWindow; ///< 全屏层的原生分层边框窗；属主没了它就没了
         bool m_stageBorderFallbackWarned = false; ///< 本轮是否已因原生边框窗失败记过 warning
