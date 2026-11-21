@@ -17,8 +17,8 @@
 namespace GyanisScribe::Platform::Windows
 {
     /**
-     * @brief 只认「像素 + 物理矩形」的分层边框窗
-     * @details 这一层不懂选框语义：调用方把算好的物理矩形与预乘图交进来即可。
+     * @brief 只认「像素 + 相对属主窗口左上角的物理矩形」的分层边框窗
+     * @details 这一层不懂选框语义：调用方把算好的属主内物理矩形与预乘图交进来即可。
      *          窗口不吃鼠标、不抢焦点、不占任务栏，位置与尺寸都由 UpdateLayeredWindow 决定。
      */
     class LayeredBorderWindow final
@@ -46,19 +46,20 @@ namespace GyanisScribe::Platform::Windows
         [[nodiscard]] bool isVisible() const noexcept;
 
         /**
-         * @brief 把一张预乘图贴到指定物理矩形上
-         * @param pixels 必须是 ARGB32_Premultiplied，且尺寸等于 @p physicalRect.size()
-         * @param physicalRect 物理像素坐标，同时决定窗口的位置与大小
-         * @return 成功返回 true；格式/尺寸不合或系统拒绝返回 false
+         * @brief 把一张预乘图贴到属主窗口内的指定位置
+         * @param pixels 必须是 ARGB32_Premultiplied，且尺寸等于 @p ownerLocalPhysicalRect.size()
+         * @param ownerLocalPhysicalRect 相对属主窗口左上角的物理像素矩形；本类内部加上属主窗口的
+         *        屏幕原点后交给 UpdateLayeredWindow，窗口因此落在正确的全局位置上
+         * @return 成功返回 true；格式/尺寸不合、取不到属主位置或系统拒绝返回 false
          */
-        bool setContent(const QImage &pixels, const QRect &physicalRect);
+        bool setContent(const QImage &pixels, const QRect &ownerLocalPhysicalRect);
 
         /**
          * @brief 只挪位置不动内容
-         * @param physicalRect 新的物理矩形，取其左上角
+         * @param ownerLocalPhysicalRect 相对属主窗口左上角的物理矩形，取其左上角
          * @return SetWindowPos 是否成功
          */
-        bool moveTo(const QRect &physicalRect);
+        bool moveTo(const QRect &ownerLocalPhysicalRect);
 
         /// 不激活地显示：不改 z 序之外的状态，也不从属主手里抢焦点
         void show();

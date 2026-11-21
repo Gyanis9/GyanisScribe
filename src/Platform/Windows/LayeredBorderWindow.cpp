@@ -41,6 +41,23 @@ namespace GyanisScribe::Platform::Windows
             }
         }
 
+        /// 属主窗口的物理屏幕原点；属主为空按 {0,0} 处理，取不到位置则失败
+        bool ownerPhysicalOrigin(const HWND owner, POINT &origin)
+        {
+            origin = POINT{0, 0};
+            if (owner == nullptr)
+            {
+                return true;
+            }
+            RECT ownerRect{};
+            if (GetWindowRect(owner, &ownerRect) == 0)
+            {
+                return false;
+            }
+            origin = POINT{ownerRect.left, ownerRect.top};
+            return true;
+        }
+
         void ensureWindowClassRegistered()
         {
             std::call_once(g_windowClassRegistered, [] {
@@ -58,13 +75,15 @@ namespace GyanisScribe::Platform::Windows
     struct LayeredBorderWindow::Impl
     {
         HWND hwnd    = nullptr; ///< 原生窗口，析构时 DestroyWindow
+        HWND owner   = nullptr; ///< 属主窗口，用于把 owner-relative 坐标换算成屏幕坐标
         bool visible = false;   ///< show()/hide() 之后的状态，仅用于 isVisible()
     };
 
     LayeredBorderWindow::LayeredBorderWindow(const quintptr ownerWindow) : m_impl{std::make_unique<Impl>()}
     {
         ensureWindowClassRegistered();
-        m_impl->hwnd = CreateWindowExW(
+        m_impl->owner = reinterpret_cast<HWND>(ownerWindow);
+        m_impl->hwnd  = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 kWindowClassName,
                 L"",
@@ -103,9 +122,15 @@ namespace GyanisScribe::Platform::Windows
         return m_impl != nullptr && m_impl->visible;
     }
 
-    bool LayeredBorderWindow::setContent(const QImage &pixels, const QRect &physicalRect)
+    bool LayeredBorderWindow::setContent(const QImage &pixels, const QRect &ownerLocalPhysicalRect)
     {
-        if (!isValid() || pixels.format() != QImage::Format_ARGB32_Premultiplied || pixels.size() != physicalRect.size() || physicalRect.isEmpty())
+        if (!isValid() || pixels.format() != QImage::Format_ARGB32_Premultiplied || pixels.size() != ownerLocalPhysicalRect.size() || ownerLocalPhysicalRect.isEmpty())
+        {
+            return false;
+        }
+
+        POINT ownerOrigin{};
+        if (!ownerPhysicalOrigin(m_impl->owner, ownerOrigin))
         {
             return false;
         }
@@ -118,8 +143,8 @@ namespace GyanisScribe::Platform::Windows
 
         BITMAPINFO bitmapInfo{};
         bitmapInfo.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-        bitmapInfo.bmiHeader.biWidth       = physicalRect.width();
-        bitmapInfo.bmiHeader.biHeight      = -physicalRect.height(); // 负高=自上而下，与 QImage 行序一致
+        bitmapInfo.bmiHeader.biWidth       = ownerLocalPhysicalRect.width();
+        bitmapInfo.bmiHeader.biHeight      = -ownerLocalPhysicalRect.height(); // 负高=自上而下，与 QImage 行序一致
         bitmapInfo.bmiHeader.biPlanes      = 1;
         bitmapInfo.bmiHeader.biBitCount    = 32;
         bitmapInfo.bmiHeader.biCompression = BI_RGB;
@@ -131,15 +156,15 @@ namespace GyanisScribe::Platform::Windows
         if (bitmap != nullptr && memoryDc != nullptr && bits != nullptr)
         {
             const HGDIOBJ previous = SelectObject(memoryDc, bitmap);
-            const int     rowBytes = physicalRect.width() * 4;
-            for (int y = 0; y < physicalRect.height(); ++y)
+            const int     rowBytes = ownerLocalPhysicalRect.width() * 4;
+            for (int y = 0; y < ownerLocalPhysicalRect.height(); ++y)
             {
                 std::memcpy(static_cast<BYTE *>(bits) + static_cast<qsizetype>(y) * rowBytes,
                             pixels.constScanLine(y),
                             static_cast<size_t>(rowBytes));
             }
-            POINT         destination{physicalRect.x(), physicalRect.y()};
-            SIZE          size{physicalRect.width(), physicalRect.height()};
+            POINT         destination{ownerOrigin.x + ownerLocalPhysicalRect.x(), ownerOrigin.y + ownerLocalPhysicalRect.y()};
+            SIZE          size{ownerLocalPhysicalRect.width(), ownerLocalPhysicalRect.height()};
             POINT         source{0, 0};
             BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
             updated = UpdateLayeredWindow(m_impl->hwnd, nullptr, &destination, &size, memoryDc, &source, 0, &blend, ULW_ALPHA) != 0;
@@ -157,13 +182,19 @@ namespace GyanisScribe::Platform::Windows
         return updated;
     }
 
-    bool LayeredBorderWindow::moveTo(const QRect &physicalRect)
+    bool LayeredBorderWindow::moveTo(const QRect &ownerLocalPhysicalRect)
     {
         if (!isValid())
         {
             return false;
         }
-        return SetWindowPos(m_impl->hwnd, HWND_TOP, physicalRect.x(), physicalRect.y(), 0, 0,
+        POINT ownerOrigin{};
+        if (!ownerPhysicalOrigin(m_impl->owner, ownerOrigin))
+        {
+            return false;
+        }
+        return SetWindowPos(m_impl->hwnd, HWND_TOP, ownerOrigin.x + ownerLocalPhysicalRect.x(),
+                            ownerOrigin.y + ownerLocalPhysicalRect.y(), 0, 0,
                             SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) != 0;
     }
 

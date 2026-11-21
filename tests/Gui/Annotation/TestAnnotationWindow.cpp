@@ -4919,13 +4919,21 @@ TEST_F(AnnotationWindowFixture, StageBorderPhysicalRectFollowsDpr)
               QRect(143, 143, 315, 165));
     EXPECT_EQ(GyanisScribe::Gui::stageBorderPhysicalRect(selection, screen, 2.0, 5),
               QRect(190, 190, 420, 220));
+
+    // 捕获屏原点不为 0 时仍然只扣屏原点：2020-1920=100，与主屏上的选区无关
+    const QRect secondaryScreen{1920, 0, 1920, 1080};
+    const QRect secondarySelection{2020, 100, 200, 100};
+    EXPECT_EQ(GyanisScribe::Gui::stageBorderPhysicalRect(secondarySelection, secondaryScreen, 1.0, 0),
+              QRect(100, 100, 200, 100));
 }
 
 #ifdef Q_OS_WIN
 TEST_F(AnnotationWindowFixture, LayeredBorderWindowIsLayeredClickThroughAndOwned)
 {
     QWidget owner;
-    owner.setGeometry(100, 100, 400, 300);
+    // 无边框保证 GetWindowRect 恰好等于 setGeometry 的矩形
+    owner.setWindowFlags(Qt::FramelessWindowHint);
+    owner.setGeometry(80, 60, 400, 300);
     owner.show();
     QApplication::processEvents();
 
@@ -4933,6 +4941,7 @@ TEST_F(AnnotationWindowFixture, LayeredBorderWindowIsLayeredClickThroughAndOwned
     ASSERT_TRUE(window.isValid());
     QImage pixels(120, 80, QImage::Format_ARGB32_Premultiplied);
     pixels.fill(QColor(0, 0, 0, 0));
+    // 属主内坐标 100,100 + 属主屏幕原点 80,60 = 屏幕上 180,160
     ASSERT_TRUE(window.setContent(pixels, QRect{100, 100, 120, 80}));
     window.show();
 
@@ -4946,10 +4955,10 @@ TEST_F(AnnotationWindowFixture, LayeredBorderWindowIsLayeredClickThroughAndOwned
     EXPECT_TRUE((style & WS_EX_TOOLWINDOW) != 0);
     RECT rect{};
     ASSERT_TRUE(GetWindowRect(hwnd, &rect));
-    EXPECT_EQ(rect.left, 100);
-    EXPECT_EQ(rect.top, 100);
-    EXPECT_EQ(rect.right, 220);
-    EXPECT_EQ(rect.bottom, 180);
+    EXPECT_EQ(rect.left, 180);
+    EXPECT_EQ(rect.top, 160);
+    EXPECT_EQ(rect.right, 300);
+    EXPECT_EQ(rect.bottom, 240);
     window.hide();
 }
 #endif

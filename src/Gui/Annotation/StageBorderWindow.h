@@ -29,7 +29,8 @@ namespace GyanisScribe::Gui
 
     /**
      * @brief 让选框边框与抓点直接上屏，不跟随任何 Qt 控件的重绘
-     * @details 平台层只收「预乘图 + 物理矩形」；换算、渲染与「只挪位置」的判断都在这里。
+     * @details 平台层只收「预乘图 + 相对属主窗口左上角的物理矩形」；换算、渲染与「只挪位置」的判断都在这里。
+     *          属主窗口贴在捕获屏左上角时，screen-local 与 owner-local 坐标重合。
      *          非 Windows 上退化成只记选框的哑对象（isAvailable() 为 false）。
      */
     class StageBorderWindow final

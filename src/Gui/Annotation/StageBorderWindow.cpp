@@ -129,12 +129,13 @@ namespace GyanisScribe::Gui
 
     void StageBorderWindow::show()
     {
+        if (!isAvailable())
+        {
+            return;
+        }
         m_impl->visible = true;
 #ifdef Q_OS_WIN
-        if (m_impl->native != nullptr)
-        {
-            m_impl->native->show();
-        }
+        m_impl->native->show();
 #endif
     }
 
