@@ -55,6 +55,7 @@
 #include <QWidget>
 
 #ifdef Q_OS_WIN
+#include "Platform/Windows/GpuStageWindow.h"
 #include "Platform/Windows/LayeredBorderWindow.h"
 
 #ifndef NOMINMAX
@@ -5020,5 +5021,24 @@ TEST_F(AnnotationWindowFixture, LayeredBorderWindowIsLayeredClickThroughAndOwned
     EXPECT_EQ(rect.right, ownerRect.left + 140 + 120);
     EXPECT_EQ(rect.bottom, ownerRect.top + 130 + 80);
     window.hide();
+}
+
+/**
+ * @brief 钉住 GPU stage 顶层窗的身份：tool window、不激活、置顶，且设备/交换链建得起来
+ * @details 本任务只建窗与设备，不画 stage；机器没有可用 GPU 或系统拒绝建窗时跳过并记录原因。
+ */
+TEST_F(AnnotationWindowFixture, GpuStageWindowCreatesTopmostToolWindow)
+{
+    GyanisScribe::Platform::Windows::GpuStageWindow gpu;
+    if (!gpu.create(QRect{0, 0, 640, 480}, 1.0))
+    {
+        GTEST_SKIP() << "GPU window unavailable";
+    }
+    ASSERT_NE(gpu.handleForTesting(), nullptr);
+    const LONG_PTR exStyle = GetWindowLongPtrW(gpu.handleForTesting(), GWL_EXSTYLE);
+    EXPECT_NE(exStyle & WS_EX_TOOLWINDOW, 0) << "缺少 WS_EX_TOOLWINDOW";
+    EXPECT_NE(exStyle & WS_EX_NOACTIVATE, 0) << "缺少 WS_EX_NOACTIVATE";
+    EXPECT_NE(exStyle & WS_EX_TOPMOST, 0) << "缺少 WS_EX_TOPMOST";
+    gpu.destroy();
 }
 #endif

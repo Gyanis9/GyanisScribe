@@ -34,6 +34,8 @@ endif ()
 
 if (WIN32)
     target_sources(Platform PRIVATE
+            Windows/GpuStageWindow.h
+            Windows/GpuStageWindow.cpp
             Windows/LayeredBorderWindow.h
             Windows/LayeredBorderWindow.cpp
             Windows/WindowsIntegration.h
@@ -46,6 +48,9 @@ if (WIN32)
             Windows/Win32HotkeyMapping.cpp
             Windows/Win32Autostart.h
             Windows/Win32Autostart.cpp)
+
+    # GPU stage 窗直接用 D3D11/DXGI/D2D：Qt6::Gui 不带这些系统库，不显式链就是 LNK2019
+    target_link_libraries(Platform PRIVATE d3d11 dxgi d2d1)
 
     # 窗口枚举要用 DwmGetWindowAttribute 取「实际可见的那圈边界」，它在 dwmapi 里；
     # user32 由 Qt6::Gui 带进来，这一份没人给，不显式链就上 LNK2019
