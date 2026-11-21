@@ -3,6 +3,10 @@
 #include "Gui/Annotation/StageBorderWindow.h"
 #include "Gui/Annotation/StageFrameRenderer.h"
 
+#ifdef Q_OS_WIN
+#include "Gui/Annotation/StageGpuPresenter.h"
+#endif
+
 #include "Core/Geometry/ContinuousCorner.h"
 #include "Core/Image/ImageFit.h"
 #include "Core/Pick/PickGeometry.h"
@@ -312,6 +316,13 @@ namespace GyanisScribe::Gui
                              // 全屏层画的是那层冻屏，换画布不改屏上画面：只补当前选框那一小块
                              if (m_frozenStageActive)
                              {
+#ifdef Q_OS_WIN
+                                 if (m_gpuStagePresenter != nullptr && m_gpuStageActive)
+                                 {
+                                     // GPU 层没有 Qt 重绘兜底：换画布要立刻重建标注纹理
+                                     refreshGpuStageFrame(m_stageDimSelection, true);
+                                 }
+#endif
                                  update(currentDisplayRect());
                              } else
                              {
@@ -359,6 +370,10 @@ namespace GyanisScribe::Gui
             m_stageBorderWindow->show();
         }
         // 不可用/上屏失败/显示失败都在这里统一回退到子控件并记一条 warning
+#ifdef Q_OS_WIN
+        m_gpuStageWarned = false;
+        prepareGpuStage();
+#endif
         syncStageBorderOverlay();
         update();
         if (window() != nullptr)
@@ -370,6 +385,17 @@ namespace GyanisScribe::Gui
 
     void AnnotationView::clearFrozenStage()
     {
+#ifdef Q_OS_WIN
+        // GPU 窗不能活过这一轮：先收掉，免得留一扇置顶窗盖住桌面
+        if (m_gpuStagePresenter != nullptr)
+        {
+            m_gpuStagePresenter->release();
+            m_gpuStagePresenter.reset();
+        }
+        m_gpuStageActive      = false;
+        m_gpuAnnotations      = {};
+        m_gpuAnnotationsDirty = true;
+#endif
         m_frozenStageActive      = false;
         m_frozenImage            = {};
         m_frozenLogicalSize      = {};
@@ -444,6 +470,25 @@ namespace GyanisScribe::Gui
         return m_gpuStageActive;
     }
 
+#ifdef Q_OS_WIN
+    HWND AnnotationView::gpuStageWindowForTesting() const noexcept
+    {
+        return m_gpuStagePresenter != nullptr ? m_gpuStagePresenter->windowHandleForTesting() : nullptr;
+    }
+#endif
+
+    void AnnotationView::setGpuStageFailureForTesting(const bool fail)
+    {
+        m_gpuStageFailureForTesting = fail;
+#ifdef Q_OS_WIN
+        if (fail && m_gpuStagePresenter != nullptr)
+        {
+            failGpuStage();
+            syncStageBorderOverlay();
+        }
+#endif
+    }
+
     QRect AnnotationView::stageSelectionForTesting() const
     {
         return m_stageSelection;
@@ -456,6 +501,13 @@ namespace GyanisScribe::Gui
 
     bool AnnotationView::stageBorderOverlayVisibleForTesting() const noexcept
     {
+#ifdef Q_OS_WIN
+        // GPU 层接管时边框由 GPU 窗自己画，原生窗与子控件都退场，但对用例仍算「边框在」
+        if (m_gpuStagePresenter != nullptr && m_gpuStageActive)
+        {
+            return true;
+        }
+#endif
         // 原生窗可用时回退子控件是藏着的：两个里有一个显形就算边框在
         return (m_stageBorderWindow != nullptr && m_stageBorderWindow->isVisible()) ||
                (m_stageBorderOverlay != nullptr && m_stageBorderOverlay->isVisible());
@@ -473,6 +525,13 @@ namespace GyanisScribe::Gui
 
     QRect AnnotationView::stageBorderSelectionForTesting() const
     {
+#ifdef Q_OS_WIN
+        // GPU 层：边框落在最新压暗选框上，原生窗与子控件都只是待命状态
+        if (m_gpuStagePresenter != nullptr && m_gpuStageActive)
+        {
+            return m_stageDimSelection;
+        }
+#endif
         // 原生窗可见时以它为准：回退子控件虽然同步着状态，真正上屏的是原生窗
         if (m_stageBorderWindow != nullptr && m_stageBorderWindow->isVisible())
         {
@@ -538,6 +597,12 @@ namespace GyanisScribe::Gui
             // 阶段底在下面那扇 GPU 窗里：这里只留 alpha 1 的透明层，合成时透出 GPU，命中也留在 Qt 窗上
             QPainter painter{this};
             painter.fillRect(rect(), QColor(0, 0, 0, 1));
+            if (!m_firstFramePainted)
+            {
+                // 首帧在 prepare 里就已经 Present 过；这里只负责把它报到宿主
+                m_firstFramePainted = true;
+                emit firstFramePainted();
+            }
             return;
         }
 
@@ -1043,12 +1108,156 @@ namespace GyanisScribe::Gui
         Base::Logger::warning("原生分层边框窗口不可用或上屏失败，回退到透明子控件覆盖层");
     }
 
+#ifdef Q_OS_WIN
+    void AnnotationView::prepareGpuStage()
+    {
+        if (m_gpuStagePresenter != nullptr)
+        {
+            m_gpuStagePresenter->release();
+            m_gpuStagePresenter.reset();
+        }
+        m_gpuStageActive = false;
+        if (m_gpuStageFailureForTesting)
+        {
+            return;
+        }
+        QWidget *annotationWindow = window();
+        if (annotationWindow == nullptr || annotationWindow->screen() == nullptr)
+        {
+            failGpuStage();
+            return;
+        }
+        const QRect screenGeometry = annotationWindow->screen()->geometry();
+        const qreal dpr           = annotationWindow->devicePixelRatioF();
+        auto        presenter     = std::make_unique<StageGpuPresenter>();
+        if (!presenter->prepare(screenGeometry, dpr, *annotationWindow))
+        {
+            failGpuStage();
+            return;
+        }
+        m_gpuStagePresenter   = std::move(presenter);
+        m_gpuStageActive      = true;
+        m_gpuAnnotationsDirty = true;
+        // 先交一帧再谈 show：窗口已经可见时 GPU 窗立刻贴到标注窗下面
+        refreshGpuStageFrame(m_stageDimSelection, true);
+        if (m_gpuStageActive && annotationWindow->isVisible() && !m_gpuStagePresenter->show())
+        {
+            failGpuStage();
+        }
+    }
+
+    void AnnotationView::refreshGpuStageFrame(const QRect &globalSelection, const bool rebuildAnnotations)
+    {
+        if (m_gpuStagePresenter == nullptr || !m_gpuStageActive)
+        {
+            return;
+        }
+        if (rebuildAnnotations || m_gpuAnnotations.isNull())
+        {
+            rebuildGpuAnnotations();
+            m_gpuAnnotationsDirty = false;
+        }
+        const QRect localSelection = globalSelection.translated(-m_stageScreenOrigin);
+        // dim 为空在 GPU 侧表示「整窗压暗」，这里绝不能让空选框把整块屏幕压黑
+        const QRect localBounds{QPoint{0, 0}, m_frozenLogicalSize};
+        QRect       localDim = localSelection.intersected(localBounds);
+        if (localDim.isEmpty())
+        {
+            localDim = localBounds;
+        }
+        Platform::Windows::GpuStageFrame frame;
+        frame.frozen          = m_frozenImage;
+        frame.annotations     = m_gpuAnnotations;
+        frame.selection       = localSelection;
+        frame.dim             = localDim;
+        frame.canvasOrigin    = QPoint{0, 0};
+        frame.gripsVisible    = m_canvasGripsVisible;
+        frame.maskColor       = kCaptureMaskColor;
+        frame.accentColor     = kAccentColor;
+        frame.gripFillColor   = kCaptureHintBackgroundColor;
+        frame.cornerRadius    = m_captureCornerRadius;
+        if (!m_gpuStagePresenter->updateFrame(frame))
+        {
+            failGpuStage();
+        }
+    }
+
+    void AnnotationView::rebuildGpuAnnotations()
+    {
+        qreal dpr = devicePixelRatioF();
+        if (!std::isfinite(dpr) || dpr <= 0.0)
+        {
+            dpr = 1.0;
+        }
+        const QSize physicalSize{std::max(1, qRound(width() * dpr)), std::max(1, qRound(height() * dpr))};
+        QImage      image{physicalSize, QImage::Format_ARGB32_Premultiplied};
+        image.setDevicePixelRatio(dpr);
+        image.fill(Qt::transparent);
+        if (!image.isNull())
+        {
+            // 只画引擎内容：冻屏、压暗、圆角与选框边框都由 GPU 窗负责，两边各画一半才会叠色
+            QPainter  painter{&image};
+            const int cornerRadius = m_captureCornerRadius;
+            m_captureCornerRadius  = 0;
+            paintEngineContent(painter, currentDisplayRect(), stageDimDisplayRect());
+            m_captureCornerRadius = cornerRadius;
+        }
+        // 每次换新图：GPU 窗按 QImage::cacheKey 判断要不要重传纹理
+        m_gpuAnnotations = image;
+    }
+
+    void AnnotationView::failGpuStage()
+    {
+        if (m_gpuStagePresenter != nullptr)
+        {
+            m_gpuStagePresenter->release();
+            m_gpuStagePresenter.reset();
+        }
+        m_gpuStageActive      = false;
+        m_gpuAnnotations      = {};
+        m_gpuAnnotationsDirty = true;
+        if (!m_gpuStageWarned)
+        {
+            m_gpuStageWarned = true;
+            Base::Logger::warning("GPU 单表面不可用或上屏失败，回退到 Qt 阶段层");
+        }
+        update();
+    }
+#endif
+
     void AnnotationView::syncStageBorderOverlay(const QRect &globalSelection)
     {
         if (!m_frozenStageActive)
         {
             return;
         }
+#ifdef Q_OS_WIN
+        if (m_gpuStagePresenter != nullptr && m_gpuStageActive)
+        {
+            // GPU 层自己画边框与压暗：拖动途中只换几何，落定的选框才重建标注纹理
+            const bool settled = globalSelection == m_stageDimSelection;
+            if (settled)
+            {
+                m_gpuAnnotationsDirty = true;
+            }
+            refreshGpuStageFrame(globalSelection, m_gpuAnnotationsDirty);
+            if (m_gpuStagePresenter != nullptr && m_gpuStageActive)
+            {
+                // 原生窗与子控件都只待命：GPU 层是唯一上屏路径
+                if (m_stageBorderWindow != nullptr)
+                {
+                    m_stageBorderWindow->hide();
+                }
+                if (m_stageBorderOverlay != nullptr)
+                {
+                    m_stageBorderOverlay->setGeometry(rect());
+                    m_stageBorderOverlay->setSelection(globalSelection.translated(-m_stageScreenOrigin), m_canvasGripsVisible);
+                    m_stageBorderOverlay->hide();
+                }
+                return;
+            }
+        }
+#endif
         // 原生窗是唯一真上屏的路径：明确可用且选框已上屏，回退子控件才退场
         bool nativeShown = false;
         if (m_stageBorderWindow != nullptr)
@@ -1281,6 +1490,13 @@ namespace GyanisScribe::Gui
         {
             m_stageBorderOverlay->setGeometry(rect());
         }
+#ifdef Q_OS_WIN
+        if (m_gpuStageActive)
+        {
+            // 标注纹理按视图尺寸建：视口变了，下一帧必须换图
+            m_gpuAnnotationsDirty = true;
+        }
+#endif
         // 原生窗不随视口重建：syncStageBorderOverlay 会按当前选框再对齐一次，失败就回退到子控件
         syncStageBorderOverlay();
         QWidget::resizeEvent(event);
@@ -1290,6 +1506,13 @@ namespace GyanisScribe::Gui
     {
         QWidget::hideEvent(event);
         // 整个标注窗收起时边框不能留在桌面上；原生窗留着状态，重新显示再摆出来
+#ifdef Q_OS_WIN
+        // GPU 窗是独立置顶窗：不跟着隐藏就会在桌面上留一帧冻屏
+        if (m_gpuStagePresenter != nullptr)
+        {
+            static_cast<void>(m_gpuStagePresenter->hide());
+        }
+#endif
         if (m_stageBorderWindow != nullptr)
         {
             m_stageBorderWindow->hide();
@@ -1307,6 +1530,27 @@ namespace GyanisScribe::Gui
         {
             return;
         }
+#ifdef Q_OS_WIN
+        if (m_gpuStagePresenter != nullptr && m_gpuStageActive)
+        {
+            // GPU 窗在顶层窗口露面之前不 show：先露脸再压回标注窗正下方，最后补一帧把内容顶上去
+            if (!m_gpuStagePresenter->show())
+            {
+                failGpuStage();
+            } else
+            {
+                refreshGpuStageFrame(m_stageDimSelection, m_gpuAnnotationsDirty);
+                syncStageBorderOverlay();
+                if (!m_firstFramePainted)
+                {
+                    // GPU 帧已经 Present 过：首帧在这里报给宿主，alpha 1 的绘制分支不抢跑
+                    m_firstFramePainted = true;
+                    emit firstFramePainted();
+                }
+                return;
+            }
+        }
+#endif
         // 原生窗可能在顶层窗口露面之前就 show 过：属主显示后要再 show 一次并重新对齐。
         // show 失败会把自己标成不可用，紧接着的 sync 会回退到子控件
         if (m_stageBorderWindow != nullptr && !m_stageBorderWindow->show())
@@ -2004,6 +2248,19 @@ namespace GyanisScribe::Gui
                 }
             } else if (event->type() == QEvent::WindowActivate && m_frozenStageActive)
             {
+#ifdef Q_OS_WIN
+                if (m_gpuStagePresenter != nullptr && m_gpuStageActive)
+                {
+                    // GPU 窗不跟着失活隐藏：回到这一屏只需重新压到标注窗下面并同步边框；
+                    // 原生边框窗在 GPU 接管时保持隐藏，别再 show 一下让它闪出来
+                    if (m_gpuStagePresenter->show())
+                    {
+                        syncStageBorderOverlay();
+                        return QWidget::eventFilter(watched, event);
+                    }
+                    failGpuStage();
+                }
+#endif
                 // 回到这一屏先把原生窗摆出去；不可用或显示失败都由 sync 回退到子控件
                 if (m_stageBorderWindow != nullptr && !m_stageBorderWindow->show())
                 {

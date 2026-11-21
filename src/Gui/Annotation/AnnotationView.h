@@ -27,6 +27,16 @@
 #include <array>
 #include <memory>
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 class QEnterEvent;
 class QEvent;
 class QHideEvent;
@@ -83,6 +93,7 @@ namespace GyanisScribe::Gui
      */
     class StageBorderOverlay;
     class StageBorderWindow;
+    class StageGpuPresenter;
 
     class AnnotationView : public QWidget
     {
@@ -304,12 +315,20 @@ namespace GyanisScribe::Gui
          * @brief 全屏阶段底交给原生 GPU 层，本视图只铺一层 alpha 1 的黑
          * @param active true 时 paintEvent 不再画阶段内容，也不改小窗路径
          * @details 透明底让下面的 GPU 窗透上来，alpha 1 又让鼠标命中留在 Qt 窗上；
-         *          完整阶段帧的接线上层（Task 4）再做，本开关只验证 B 拓扑。
+         *          正式接线由 setFrozenStage 自己准备 GPU 层，本开关只给拓扑用例用。
          */
         void setGpuStageActive(bool active);
 
         /// 视图此刻是否把阶段底让给了 GPU 层（只给用例用）
         [[nodiscard]] bool gpuStageActiveForTesting() const noexcept;
+
+#ifdef Q_OS_WIN
+        /// 本视图持有的 GPU 阶段窗句柄；GPU 层没接管时为 nullptr（只给用例用）
+        [[nodiscard]] HWND gpuStageWindowForTesting() const noexcept;
+#endif
+
+        /// 让本轮全屏层跳过 GPU 层、直接走 Qt 阶段路径（只给用例用）
+        void setGpuStageFailureForTesting(bool fail);
 
         /**
          * @brief 换上重新抓到的整屏冻屏
@@ -513,6 +532,30 @@ namespace GyanisScribe::Gui
         /// 原生边框窗不可用/上屏失败时记一条 warning；一轮全屏层只记一次
         void warnStageBorderFallback();
 
+#ifdef Q_OS_WIN
+        /**
+         * @brief 按本轮冻屏建 GPU 阶段窗并交第一帧；失败就留在 Qt 阶段路径
+         * @details 只在 setFrozenStage 里试一次：参数非法、设备创建失败或首帧上传失败都直接回退，
+         *          不让用户在两条路径之间反复跳。GPU 窗由本视图持有，析构/退出全屏层时一起收掉。
+         */
+        void prepareGpuStage();
+
+        /**
+         * @brief 把当前冻屏、压暗选框与标注纹理交给 GPU 窗
+         * @param globalSelection 这一帧要画的选框，全局逻辑坐标
+         * @param rebuildAnnotations true 时重建标注纹理；拖动途中的即时帧传 false，纹理留在 16ms 节拍上
+         * @details 只递窗口局部坐标：GPU 窗就贴在捕获屏原点上，全局坐标减屏幕原点即为窗口内坐标。
+         *          首帧或上传失败都会让本轮回退到 Qt 路径；已经回退时什么都不做。
+         */
+        void refreshGpuStageFrame(const QRect &globalSelection, bool rebuildAnnotations);
+
+        /// 重建标注纹理：整视图大小的透明 ARGB32 图，只画引擎内容
+        void rebuildGpuAnnotations();
+
+        /// 收掉 GPU 阶段窗并回退到 Qt 阶段路径；一轮全屏层只记一条 warning
+        void failGpuStage();
+#endif
+
         /**
          * @brief 本地裁剪放大镜这一刻的几何
          * @details 像素插图、读数条与取样范围出自同一次布局：画与判据各算一遍就会「看着在框里、实际缺一块」。
@@ -604,6 +647,13 @@ namespace GyanisScribe::Gui
         StageBorderOverlay *m_stageBorderOverlay = nullptr; ///< 全屏层即时跟手的边框覆盖层，视图的子控件
         std::unique_ptr<StageBorderWindow> m_stageBorderWindow; ///< 全屏层的原生分层边框窗；属主没了它就没了
         bool m_stageBorderFallbackWarned = false; ///< 本轮是否已因原生边框窗失败记过 warning
+        bool m_gpuStageFailureForTesting = false; ///< 用例强制本轮全屏层走 Qt 路径，不试 GPU
+#ifdef Q_OS_WIN
+        std::unique_ptr<StageGpuPresenter> m_gpuStagePresenter; ///< 全屏阶段底的 GPU 窗；不接管时为空
+        QImage m_gpuAnnotations;                                ///< 标注纹理：整视图透明底，只画引擎内容
+        bool   m_gpuAnnotationsDirty = true;                    ///< 引擎/几何变了，下一帧重建标注纹理
+        bool   m_gpuStageWarned      = false;                   ///< 本轮是否已因 GPU 层失败记过 warning
+#endif
     };
 
 } // namespace GyanisScribe::Gui
