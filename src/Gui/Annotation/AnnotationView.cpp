@@ -349,27 +349,16 @@ namespace GyanisScribe::Gui
         m_dragUpdateTimer.stop();
         m_firstFramePainted      = false;
         // 原生边框窗以顶层窗口为属主：属主先落好屏幕几何，这里才能算出绝对位置
-        m_stageBorderWindow = std::make_unique<StageBorderWindow>(window() != nullptr ? static_cast<quintptr>(window()->winId()) : 0);
+        m_stageBorderWindow         = std::make_unique<StageBorderWindow>(window() != nullptr ? static_cast<quintptr>(window()->winId()) : 0);
+        m_stageBorderFallbackWarned = false;
         m_stageBorderWindow->configure(QRect{m_stageScreenOrigin, m_frozenLogicalSize}, m_frozenDevicePixelRatio);
         m_stageBorderWindow->setSelection(m_stageSelection, m_canvasGripsVisible);
-        if (m_stageBorderWindow->isAvailable())
+        if (window() != nullptr && window()->isVisible())
         {
-            // 原生窗直接上屏，不再等视图重绘；回退子控件留着同步状态但不显示
+            // 属主还没露面时先不 show：首帧只摆状态，等 showEvent 里再让边框上屏
             m_stageBorderWindow->show();
-            if (m_stageBorderOverlay != nullptr)
-            {
-                m_stageBorderOverlay->hide();
-            }
-        } else
-        {
-            if (m_stageBorderOverlay != nullptr)
-            {
-                m_stageBorderOverlay->setGeometry(rect());
-                m_stageBorderOverlay->show();
-                m_stageBorderOverlay->raise();
-            }
-            qWarning("原生分层边框窗口不可用，回退到透明子控件");
         }
+        // 不可用/上屏失败/显示失败都在这里统一回退到子控件并记一条 warning
         syncStageBorderOverlay();
         update();
         if (window() != nullptr)
@@ -425,6 +414,12 @@ namespace GyanisScribe::Gui
         m_frozenLogicalSize      = frozen.logicalSize;
         m_frozenDevicePixelRatio = frozen.devicePixelRatio;
         m_frozenScreenName       = frozen.screenName;
+        // 逻辑尺寸/倍比换了，原生窗要按新参数重算再同步；只换背景不动几何会留着旧边框位置
+        if (m_stageBorderWindow != nullptr)
+        {
+            m_stageBorderWindow->configure(QRect{m_stageScreenOrigin, m_frozenLogicalSize}, m_frozenDevicePixelRatio);
+        }
+        syncStageBorderOverlay();
         // 选框与画布原点都不动：刷新只换屏幕上的背景，编辑现场原样留着
         update();
     }
@@ -898,14 +893,10 @@ namespace GyanisScribe::Gui
     void AnnotationView::requestStageSelectionDrag(const QPoint &globalPoint)
     {
         const QRect target = stageSelectionDragTarget(globalPoint);
-        // 覆盖层与压暗边不排队：每个移动事件都先挪到最新目标，视图的图形仍按节拍落帧
-        // 原生窗在事件里就走，不排队：等 16ms 节拍会让边框落后手指一整拍
+        // 覆盖层与压暗边不排队：每个移动事件都先挪到最新目标，视图的图形仍按节拍落帧。
+        // 原生窗由 syncStageBorderOverlay 在同一事件里同步，不排队，这里不再单独调一次。
         if (m_frozenStageActive && (m_stageResizingSelection || m_stageMovingSelection))
         {
-            if (m_stageBorderWindow != nullptr)
-            {
-                m_stageBorderWindow->setSelection(target, m_canvasGripsVisible);
-            }
             syncStageBorderOverlay(target);
             if (m_dragUpdateTimer.isActive() && target != m_stageDimSelection)
             {
@@ -994,14 +985,10 @@ namespace GyanisScribe::Gui
         // 缩放期间画布原点不动：新露出来的那块先压暗，图形钉在屏幕原处
         m_stageSelection    = target;
         m_stageDimSelection = target;
-        // 原生窗同步跟手：视图的图形与压暗仍按节拍落帧
-        if (m_stageBorderWindow != nullptr)
-        {
-            m_stageBorderWindow->setSelection(m_stageSelection, m_canvasGripsVisible);
-        }
         // ponytail: 整视图重绘换取“任何旧边框/抓点/浮层旧位置都不残留”；
         // 4K 大选区快速拖动若实测掉帧，再按“新旧边框环 + 浮层旧区域”收敛脏区。
         update();
+        // 原生窗与回退覆盖层都在这里同步跟手；原生窗失败时也在这里回退
         syncStageBorderOverlay();
         emit stageSelectionMoved(target);
         return true;
@@ -1022,31 +1009,51 @@ namespace GyanisScribe::Gui
         syncStageBorderOverlay(m_stageSelection);
     }
 
+    void AnnotationView::warnStageBorderFallback()
+    {
+        if (m_stageBorderFallbackWarned)
+        {
+            return;
+        }
+        m_stageBorderFallbackWarned = true;
+        // 一轮只记一条：失败后本阶段不再重试，别让每帧拖动把日志刷满
+        Base::Logger::warning("原生分层边框窗口不可用或上屏失败，回退到透明子控件覆盖层");
+    }
+
     void AnnotationView::syncStageBorderOverlay(const QRect &globalSelection)
     {
         if (!m_frozenStageActive)
         {
             return;
         }
+        // 原生窗是唯一真上屏的路径：明确可用且选框已上屏，回退子控件才退场
+        bool nativeShown = false;
+        if (m_stageBorderWindow != nullptr)
+        {
+            if (m_stageBorderWindow->setSelection(globalSelection, m_canvasGripsVisible))
+            {
+                nativeShown = m_stageBorderWindow->isVisible();
+            } else
+            {
+                // 不可用或上屏失败：收掉原生窗，本轮改由子控件绘制
+                warnStageBorderFallback();
+                m_stageBorderWindow->hide();
+            }
+        }
         // 子控件即使藏着也跟着同步：原生窗不可用时它就是回退路径，自擦用例也直接 render 它
         if (m_stageBorderOverlay != nullptr)
         {
             m_stageBorderOverlay->setGeometry(rect());
             m_stageBorderOverlay->setSelection(globalSelection.translated(-m_stageScreenOrigin), m_canvasGripsVisible);
+            if (nativeShown)
+            {
+                m_stageBorderOverlay->hide();
+            } else
+            {
+                m_stageBorderOverlay->show();
+                m_stageBorderOverlay->raise();
+            }
         }
-        if (m_stageBorderWindow != nullptr)
-        {
-            m_stageBorderWindow->setSelection(globalSelection, m_canvasGripsVisible);
-        }
-    }
-
-    void AnnotationView::syncStageBorderWindow()
-    {
-        if (m_stageBorderWindow == nullptr || !m_frozenStageActive)
-        {
-            return;
-        }
-        m_stageBorderWindow->setSelection(m_stageSelection, m_canvasGripsVisible);
     }
 
     void AnnotationView::setSpacePanActive(const bool active)
@@ -1251,8 +1258,7 @@ namespace GyanisScribe::Gui
         {
             m_stageBorderOverlay->setGeometry(rect());
         }
-        // 原生窗不随视口重建：捕获屏矩形没变，只按当前选框再对齐一次
-        syncStageBorderWindow();
+        // 原生窗不随视口重建：syncStageBorderOverlay 会按当前选框再对齐一次，失败就回退到子控件
         syncStageBorderOverlay();
         QWidget::resizeEvent(event);
     }
@@ -1278,20 +1284,13 @@ namespace GyanisScribe::Gui
         {
             return;
         }
-        // 原生窗可能在顶层窗口露面之前就 show 过：属主显示后要再 show 一次并重新对齐
-        if (m_stageBorderWindow != nullptr && m_stageBorderWindow->isAvailable())
+        // 原生窗可能在顶层窗口露面之前就 show 过：属主显示后要再 show 一次并重新对齐。
+        // show 失败会把自己标成不可用，紧接着的 sync 会回退到子控件
+        if (m_stageBorderWindow != nullptr && !m_stageBorderWindow->show())
         {
-            m_stageBorderWindow->show();
-            syncStageBorderWindow();
-            return;
+            warnStageBorderFallback();
         }
-        if (m_stageBorderOverlay != nullptr)
-        {
-            m_stageBorderOverlay->setGeometry(rect());
-            m_stageBorderOverlay->show();
-            m_stageBorderOverlay->raise();
-            syncStageBorderOverlay();
-        }
+        syncStageBorderOverlay();
     }
 
     void AnnotationView::enterEvent(QEnterEvent *event)
@@ -1982,17 +1981,12 @@ namespace GyanisScribe::Gui
                 }
             } else if (event->type() == QEvent::WindowActivate && m_frozenStageActive)
             {
-                if (m_stageBorderWindow != nullptr && m_stageBorderWindow->isAvailable())
+                // 回到这一屏先把原生窗摆出去；不可用或显示失败都由 sync 回退到子控件
+                if (m_stageBorderWindow != nullptr && !m_stageBorderWindow->show())
                 {
-                    m_stageBorderWindow->show();
-                    syncStageBorderWindow();
-                } else if (m_stageBorderOverlay != nullptr)
-                {
-                    m_stageBorderOverlay->setGeometry(rect());
-                    m_stageBorderOverlay->show();
-                    m_stageBorderOverlay->raise();
-                    syncStageBorderOverlay();
+                    warnStageBorderFallback();
                 }
+                syncStageBorderOverlay();
             }
             return QWidget::eventFilter(watched, event);
         }

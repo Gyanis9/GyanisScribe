@@ -304,6 +304,7 @@ namespace GyanisScribe::Gui
          * @brief 换上重新抓到的整屏冻屏
          * @param frozen 新冻屏：逻辑尺寸、倍比与屏名要与本轮一致
          * @details 只换背景这一份，选框、画布原点与图形都不动；首帧交接已经完成，不重报。
+         *          原生边框窗按新的逻辑尺寸/倍比重新 configure 并重新同步，刷新后不会停在旧几何上。
          */
         void refreshFrozenScreen(const Base::FrozenScreen &frozen);
 
@@ -491,11 +492,15 @@ namespace GyanisScribe::Gui
         /// 把覆盖层对齐到视图当前已落帧的选框
         void syncStageBorderOverlay();
 
-        /// 把覆盖层对齐到给定选框，用于节拍之间即时跟手
+        /**
+         * @brief 把覆盖层对齐到给定选框，用于节拍之间即时跟手
+         * @details 这里是原生边框窗的唯一入口：setSelection 成功就让子控件退场，失败就收掉
+         *          原生窗、回退到子控件；回退只记一条 warning，本轮全屏层不再重试。
+         */
         void syncStageBorderOverlay(const QRect &globalSelection);
 
-        /// 把原生边框窗对齐到视图当前已落帧的选框
-        void syncStageBorderWindow();
+        /// 原生边框窗不可用/上屏失败时记一条 warning；一轮全屏层只记一次
+        void warnStageBorderFallback();
 
         /**
          * @brief 本地裁剪放大镜这一刻的几何
@@ -586,6 +591,7 @@ namespace GyanisScribe::Gui
         bool                m_firstFramePainted = false; ///< 首帧是否已经报出去
         StageBorderOverlay *m_stageBorderOverlay = nullptr; ///< 全屏层即时跟手的边框覆盖层，视图的子控件
         std::unique_ptr<StageBorderWindow> m_stageBorderWindow; ///< 全屏层的原生分层边框窗；属主没了它就没了
+        bool m_stageBorderFallbackWarned = false; ///< 本轮是否已因原生边框窗失败记过 warning
     };
 
 } // namespace GyanisScribe::Gui

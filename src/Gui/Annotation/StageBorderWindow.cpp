@@ -32,6 +32,9 @@ namespace GyanisScribe::Gui
         bool     gripsVisible = false;
         bool     visible      = false;
 
+        /// 运行时失败后整轮不再重试：上层改走子控件覆盖层
+        bool failed = false;
+
         /// 最近一次成功上屏的内容由这三样唯一决定：物理尺寸、dpr、抓点可见性
         bool  hasContent           = false;
         QSize renderedPhysicalSize;
@@ -41,6 +44,19 @@ namespace GyanisScribe::Gui
 #ifdef Q_OS_WIN
         std::unique_ptr<Platform::Windows::LayeredBorderWindow> native;
 #endif
+
+        /// 收掉原生窗并标成本轮不可用：失败后不重试，免得每帧拖动都往系统里撞一次
+        void fail() noexcept
+        {
+            failed  = true;
+            visible = false;
+#ifdef Q_OS_WIN
+            if (native != nullptr)
+            {
+                native->hide();
+            }
+#endif
+        }
     };
 
     StageBorderWindow::StageBorderWindow(const quintptr ownerWindow) : m_impl{std::make_unique<Impl>()}
@@ -56,7 +72,7 @@ namespace GyanisScribe::Gui
     bool StageBorderWindow::isAvailable() const noexcept
     {
 #ifdef Q_OS_WIN
-        return m_impl != nullptr && m_impl->native != nullptr && m_impl->native->isValid();
+        return m_impl != nullptr && !m_impl->failed && m_impl->native != nullptr && m_impl->native->isValid();
 #else
         return false;
 #endif
@@ -87,18 +103,18 @@ namespace GyanisScribe::Gui
         m_impl->dpr               = dpr;
     }
 
-    void StageBorderWindow::setSelection(const QRect &globalSelection, const bool gripsVisible)
+    bool StageBorderWindow::setSelection(const QRect &globalSelection, const bool gripsVisible)
     {
         m_impl->selection    = globalSelection;
         m_impl->gripsVisible = gripsVisible;
         if (!isAvailable())
         {
-            return;
+            return false;
         }
         if (globalSelection.isEmpty())
         {
             hide();
-            return;
+            return true;
         }
 
         const QRect physicalRect = stageBorderPhysicalRect(globalSelection, m_impl->screenRectLogical, m_impl->dpr, kStageFrameOutset);
@@ -108,8 +124,12 @@ namespace GyanisScribe::Gui
                             || m_impl->gripsVisible != m_impl->renderedGripsVisible;
         if (!repaint)
         {
-            m_impl->native->moveTo(physicalRect);
-            return;
+            if (!m_impl->native->moveTo(physicalRect))
+            {
+                m_impl->fail();
+                return false;
+            }
+            return true;
         }
 
         const QSize  logicalSize = globalSelection.size() + QSize{kStageFrameOutset * 2, kStageFrameOutset * 2};
@@ -119,23 +139,32 @@ namespace GyanisScribe::Gui
                 m_impl->gripsVisible);
         if (!m_impl->native->setContent(pixels, physicalRect))
         {
-            return;
+            m_impl->fail();
+            return false;
         }
         m_impl->hasContent           = true;
         m_impl->renderedPhysicalSize = physicalRect.size();
         m_impl->renderedDpr          = m_impl->dpr;
         m_impl->renderedGripsVisible = m_impl->gripsVisible;
+        return true;
     }
 
-    void StageBorderWindow::show()
+    bool StageBorderWindow::show()
     {
         if (!isAvailable())
         {
-            return;
+            return false;
+        }
+#ifdef Q_OS_WIN
+        if (!m_impl->native->show())
+        {
+            m_impl->fail();
+            return false;
         }
         m_impl->visible = true;
-#ifdef Q_OS_WIN
-        m_impl->native->show();
+        return true;
+#else
+        return false;
 #endif
     }
 

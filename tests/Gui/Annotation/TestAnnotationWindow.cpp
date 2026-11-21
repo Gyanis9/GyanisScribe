@@ -4335,10 +4335,11 @@ TEST_F(AnnotationWindowFixture, StageBorderOverlayErasesTheOldBorderOnScreen)
     ASSERT_NE(view, nullptr);
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
     ASSERT_TRUE(view->stageBorderOverlayVisibleForTesting()) << "全屏层没有显示边框覆盖层";
-    if (view->stageBorderWindowHandleForTesting() == 0)
-    {
-        QSKIP("原生分层边框窗口不可用，走回退路径");
-    }
+#ifdef Q_OS_WIN
+    ASSERT_NE(view->stageBorderWindowHandleForTesting(), 0) << "原生分层边框窗口没有接上";
+#else
+    QSKIP("原生分层边框窗口只在 Windows 上可用");
+#endif
 
     const QPointF pressGlobal = view->mapToGlobal(QPoint{150, 150});
     QMouseEvent   press{QEvent::MouseButtonPress, QPointF{150, 150}, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
@@ -4383,10 +4384,11 @@ TEST_F(AnnotationWindowFixture, FastDragWithVisibleGripsLeavesNoOldBorderOnScree
     auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
-    if (view->stageBorderWindowHandleForTesting() == 0)
-    {
-        QSKIP("原生分层边框窗口不可用，走回退路径");
-    }
+#ifdef Q_OS_WIN
+    ASSERT_NE(view->stageBorderWindowHandleForTesting(), 0) << "原生分层边框窗口没有接上";
+#else
+    QSKIP("原生分层边框窗口只在 Windows 上可用");
+#endif
 
     QScreen *screen = view->screen();
     ASSERT_NE(screen, nullptr);
@@ -4444,10 +4446,12 @@ TEST_F(AnnotationWindowFixture, NativeBorderWindowTracksTheSelectionAndHidesWith
     ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
 
     const quintptr handle = view->stageBorderWindowHandleForTesting();
-    if (handle == 0)
-    {
-        QSKIP("原生分层边框窗口不可用，走回退路径");
-    }
+#ifdef Q_OS_WIN
+    ASSERT_NE(handle, 0) << "原生分层边框窗口没有接上";
+#else
+    Q_UNUSED(handle)
+    QSKIP("原生分层边框窗口只在 Windows 上可用");
+#endif
     EXPECT_TRUE(view->stageBorderWindowVisibleForTesting());
 
     QMouseEvent press{QEvent::MouseButtonPress, QPointF{150, 150},

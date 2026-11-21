@@ -198,16 +198,23 @@ namespace GyanisScribe::Platform::Windows
                             SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) != 0;
     }
 
-    void LayeredBorderWindow::show()
+    bool LayeredBorderWindow::show()
     {
         if (!isValid())
         {
-            return;
+            return false;
         }
         ShowWindow(m_impl->hwnd, SW_SHOWNOACTIVATE);
-        SetWindowPos(m_impl->hwnd, HWND_TOP, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        if (SetWindowPos(m_impl->hwnd, HWND_TOP, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) == 0)
+        {
+            // 置顶都没成：收回去，别让上层拿 isVisible() 当「已经上屏」
+            ShowWindow(m_impl->hwnd, SW_HIDE);
+            m_impl->visible = false;
+            return false;
+        }
         m_impl->visible = true;
+        return true;
     }
 
     void LayeredBorderWindow::hide()

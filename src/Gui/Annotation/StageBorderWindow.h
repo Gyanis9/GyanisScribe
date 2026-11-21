@@ -31,7 +31,8 @@ namespace GyanisScribe::Gui
      * @brief 让选框边框与抓点直接上屏，不跟随任何 Qt 控件的重绘
      * @details 平台层只收「预乘图 + 相对属主窗口左上角的物理矩形」；换算、渲染与「只挪位置」的判断都在这里。
      *          属主窗口贴在捕获屏左上角时，screen-local 与 owner-local 坐标重合。
-     *          非 Windows 上退化成只记选框的哑对象（isAvailable() 为 false）。
+     *          非 Windows 上退化成只记选框的哑对象；Windows 上创建或运行时上屏失败后同样不可用，
+     *          调用方据 isAvailable()/setSelection()/show() 的返回值回退到子控件覆盖层。
      */
     class StageBorderWindow final
     {
@@ -47,10 +48,10 @@ namespace GyanisScribe::Gui
         StageBorderWindow(const StageBorderWindow &)            = delete;
         StageBorderWindow &operator=(const StageBorderWindow &) = delete;
 
-        /// 原生窗口是否可用；非 Windows 恒为 false
+        /// 原生窗口此刻是否可用；非 Windows、创建失败或运行时上屏失败后恒为 false（失败后本轮不再重试）
         [[nodiscard]] bool isAvailable() const noexcept;
 
-        /// show()/hide() 之后的状态
+        /// show()/hide() 之后的状态；只有真的显示成功才为 true
         [[nodiscard]] bool isVisible() const noexcept;
 
         /// 原生句柄，仅供用例核对
@@ -70,11 +71,18 @@ namespace GyanisScribe::Gui
          * @brief 更新选框：尺寸与抓点可见性都没变时只挪窗口，变了才重画像素
          * @param globalSelection 全局逻辑坐标的选框；空则隐藏边框窗
          * @param gripsVisible 是否在选框的八个点画抓点
+         * @return 原生窗已按新选框上屏返回 true；空选框隐藏后仍返回 true
+         * @details 原生窗不可用或 moveTo/setContent 失败返回 false；失败会把原生窗标成
+         *          本轮不可用并收起来，调用方据此回退到子控件覆盖层。失败后不再重试。
          */
-        void setSelection(const QRect &globalSelection, bool gripsVisible);
+        bool setSelection(const QRect &globalSelection, bool gripsVisible);
 
-        /// 显示边框窗（不激活、不抢焦点）
-        void show();
+        /**
+         * @brief 显示边框窗（不激活、不抢焦点）
+         * @return 真的显示成功返回 true；原生窗不可用或平台显示失败返回 false
+         * @details 显示失败会把原生窗标成本轮不可用并收起来，调用方据此回退。
+         */
+        bool show();
 
         /// 隐藏边框窗，保留窗口与内容
         void hide();

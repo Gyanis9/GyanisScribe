@@ -61,8 +61,13 @@ namespace GyanisScribe::Platform::Windows
          */
         bool moveTo(const QRect &ownerLocalPhysicalRect);
 
-        /// 不激活地显示：不改 z 序之外的状态，也不从属主手里抢焦点
-        void show();
+        /**
+         * @brief 不激活地显示，并把窗口提到前面
+         * @return 真的显示出来才返回 true；窗口失效或 SetWindowPos 失败返回 false
+         * @details 失败时把刚显示的窗口再收回去，调用方据返回值回退，不能留下
+         *          「isVisible() 为真、屏幕上却没有」的状态。
+         */
+        bool show();
 
         /// 隐藏但保留窗口与内容
         void hide();
