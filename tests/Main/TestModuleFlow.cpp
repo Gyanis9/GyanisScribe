@@ -17,6 +17,7 @@
 #include "Plugins/OcrEngines/OcrEngineFactory.h"
 #include "Core/Pin/IPinWindow.h"
 #include "Gui/Pin/PinManager.h"
+#include "Gui/Pin/PinWindow.h"
 #include "Platform/IPlatformIntegration.h"
 #include "Core/Settings/SettingsStore.h"
 
@@ -262,7 +263,11 @@ namespace GyanisScribe
             auto                         &pin = pins.addPin(exported, QPoint(700, 300));
             EXPECT_EQ(pins.count(), 1);
             EXPECT_EQ(pin.globalRect().topLeft(), QPoint(700, 300)) << "贴图没落在请求的全局位置";
-            EXPECT_EQ(pin.globalRect().size(), QSize(kLogicalWidth, kLogicalHeight)) << "贴图开成了物理尺寸：" << pin.globalRect().width() << "x" << pin.globalRect().height();
+            // 判「图本身」占的那块，不判窗口：产品默认给窗口留一圈投影带子（Core::kShadowMargin），
+            // 窗口框比内容每边大一圈，照窗口判会把「阴影留边」误读成「按物理尺寸开窗」（先例见 TestPinManager 那两条）
+            const auto &pinWindow = static_cast<const Gui::PinWindow &>(pin);
+            EXPECT_EQ(pinWindow.imageGlobalRect().size(), QSize(kLogicalWidth, kLogicalHeight))
+                    << "贴图开成了物理尺寸：" << pinWindow.imageGlobalRect().width() << "x" << pinWindow.imageGlobalRect().height();
 
             pins.closeAll();
             EXPECT_EQ(pins.count(), 0) << "closeAll 之后还留着贴图";
