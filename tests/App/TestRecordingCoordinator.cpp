@@ -471,3 +471,20 @@ TEST_F(RecordingCoordinatorFixture, AudioDevicesPassThroughWhenBothSwitchesAreOn
     EXPECT_EQ(config->microphoneDevice, QStringLiteral("麦克风甲"));
     EXPECT_EQ(config->systemSoundDevice, QStringLiteral("扬声器乙"));
 }
+
+/**
+ * @brief 钉住两个开关各管各的那一路
+ * @details 只关麦克风、系统声音留空（没写过就是开）：麦克风那一路空，系统声音原样留着。
+ *          两条既有用例把两个开关推到同一个值，任一路的清空错接到另一路上也会全绿；这一条把它分开。
+ */
+TEST_F(RecordingCoordinatorFixture, MicrophoneSwitchAloneLeavesSystemSoundUntouched)
+{
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordAudioMicrophone, QStringLiteral("麦克风甲")));
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordAudioSystemSound, QStringLiteral("扬声器乙")));
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordAudioMicrophoneEnabled, false));
+
+    const auto config = m_coordinator->configForTesting();
+    ASSERT_TRUE(config.has_value()) << config.error().message;
+    EXPECT_TRUE(config->microphoneDevice.isEmpty());
+    EXPECT_EQ(config->systemSoundDevice, QStringLiteral("扬声器乙"));
+}
