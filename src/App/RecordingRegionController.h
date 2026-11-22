@@ -162,9 +162,9 @@ namespace GyanisScribe
             Gui::IconProvider              &m_icons;       ///< 图标来源，不拥有
 
             bool                                  m_handoffPending = false; ///< 已点开始、正在等那 100ms 交接窗口起录
-            QPointer<QScreen>                     m_screen;  ///< begin() 时钉住的目标屏，之后不再重找
-            QPointer<Gui::RecordingRegionOverlay> m_overlay; ///< 选区遮罩，收层即自毁，不拥有
-            QPointer<Gui::RecordingToolbar>       m_toolbar; ///< 浮动工具栏，收层即自毁，不拥有
+            QPointer<QScreen>                     m_screen;                 ///< begin() 时钉住的目标屏，之后不再重找
+            QPointer<Gui::RecordingRegionOverlay> m_overlay;                ///< 选区遮罩，收层即自毁，不拥有
+            QPointer<Gui::RecordingToolbar>       m_toolbar;                ///< 浮动工具栏，收层即自毁，不拥有
         };
     } // namespace App
 } // namespace GyanisScribe
