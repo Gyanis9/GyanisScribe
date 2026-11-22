@@ -262,7 +262,10 @@ namespace GyanisScribe::Gui
         // 关掉最后一张贴图不等于退出程序：托盘还在，用户只是不要这张图了
         setAttribute(Qt::WA_QuitOnClose, false);
         setMouseTracking(true); // 悬停要亮边框，不追踪就等不到进入事件
-        setAttribute(Qt::WA_TranslucentBackground, false);
+        // 阴影留边必须透出桌面：窗口一旦不透明，留边露出的就是浅色窗口底色，贴到桌面上就是一圈白边。
+        // 内容与阴影都由 paintEvent 自己画，所以再把系统底色关掉，避免它在透明处补一块。
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
         // 收拖放：盘上的图片文件、链接与文本拖上来贴成新图（见 dragEnterEvent 与 dropEvent）
         setAcceptDrops(true);
 
@@ -485,18 +488,9 @@ namespace GyanisScribe::Gui
             // 重复设同一档不重映射窗口：那会看得见地闪一下，而什么都没变
             return;
         }
-        const auto wasVisible = isVisible();
-        // WA_TranslucentBackground 要在窗口未创建的状态下改才生效，与改标志位同一套做法
-        if (wasVisible)
-        {
-            hide();
-        }
-        setAttribute(Qt::WA_TranslucentBackground, mode == Core::TransparentBackdrop::SeeThrough);
+        // 窗口始终是逐像素合成的：阴影留边必须透出桌面。这一档现在只决定内容里
+        // 没有图、也没有白板/棋盘的地方画不画主题底色；不再改窗口属性，免得重映射闪一下。
         m_transparentBackdrop = mode;
-        if (wasVisible)
-        {
-            show();
-        }
         update();
     }
 
@@ -1689,6 +1683,7 @@ namespace GyanisScribe::Gui
         QPainter painter(this);
         // 平滑缩放跟着这一张的档位走：关着时放大画的是硬边像素格，读截图里的小字要的就是这一档
         painter.setRenderHint(QPainter::SmoothPixmapTransform, m_smoothScaleEnabled);
+        const bool decorated = underMouse() || m_draggedHandle.has_value() || m_selected;
 
         const auto content = contentRect();
         painter.translate(content.center());
@@ -1718,11 +1713,15 @@ namespace GyanisScribe::Gui
         if (m_backgroundColor.isValid())
         {
             painter.fillRect(content, m_backgroundColor);
-        }
-        // 透明区两档棋盘：画在底板之后、图之前，于是只有图上是透明的地方才看得见它
-        if (const auto checker = Core::checkerColorsFor(m_transparentBackdrop); checker)
+        } else if (const auto checker = Core::checkerColorsFor(m_transparentBackdrop); checker)
         {
+            // 透明区两档棋盘：画在底板之后、图之前，于是只有图上是透明的地方才看得见它
             painter.fillRect(content, QBrush{Core::checkerboardTile(checker->first, checker->second, Core::kCheckerCellPixels)});
+        } else if (m_transparentBackdrop != Core::TransparentBackdrop::SeeThrough)
+        {
+            // 窗口本身透明了，默认档要靠这一块主题底色维持原来的观感：
+            // 图的透明像素露主题底色，而不是直接透出桌面。
+            painter.fillRect(content, palette().color(QPalette::Window));
         }
         // 显示图按目标像素尺寸先缩好一份挂住：动画只改窗口几何、不动内容尺寸，整段收展都复用它。
         // 键里的尺寸就是交给 scaled 的那一份尺寸，不用另一套逻辑尺寸：两处换算一旦分家，
@@ -1745,19 +1744,27 @@ namespace GyanisScribe::Gui
         }
         // 缓存已按目标像素尺寸与倍比铺好，这里不再让画家重采样
         painter.drawImage(content.topLeft(), m_scaledContent);
-        painter.resetTransform();
 
-        // 悬停、拖手柄或选进多选集才画边框，平时一张干净的图压在屏幕上不该有装饰；
-        // 选中的那一圈加粗一档：多选之后一眼看得出这一组是哪几张
-        const bool decorated = underMouse() || m_draggedHandle.has_value() || m_selected;
-        if (decorated)
+        // 内容四周常驻一圈 1px 主色细边：贴图压在桌面上时，这一条就是截图边界。
+        // 选中的那一圈加粗一档；仍画在内容坐标系里，旋转/翻转时跟着图一起走。
+        if (!m_thumbnail)
         {
             auto border = QPen(GyanisScribe::Gui::kAccentColor);
-            border.setWidth(m_selected ? kSelectedBorderWidth : kBorderWidth);
+            border.setWidth(1);
             painter.setPen(border);
             painter.setBrush(Qt::NoBrush);
-            painter.drawRect(rect().adjusted(0, 0, -1, -1));
+            // 常驻 1px；选中时向内容里再叠一圈，得到清晰的 2px 选中边
+            const int rings = m_selected ? kSelectedBorderWidth : kBorderWidth;
+            for (int inset = 0; inset < rings; ++inset)
+            {
+                painter.drawRect(content.adjusted(inset, inset, -1.0 - inset, -1.0 - inset));
+            }
+        }
+        painter.resetTransform();
 
+        // 悬停、拖手柄或选进多选集才画手柄；边框已由上面那条常驻细边负责
+        if (decorated)
+        {
             for (const auto &handle: handleRects())
             {
                 painter.setBrush(QColor(255, 255, 255));
@@ -2475,8 +2482,8 @@ namespace GyanisScribe::Gui
             QObject::connect(item, &QAction::triggered, this, [this, color] { setBackgroundColor(color); });
         };
         {
-            // 这张窗口不是透明背景的（见构造里那行 WA_TranslucentBackground）：不垫背景色时
-            // 透明像素处露出来的是主题的窗口底色，所以这一项的写法是「跟随主题」而不是「无背景」
+            // 窗口为阴影留边改成了逐像素合成；但内容里默认仍垫主题窗口底色，
+            // 透明像素处露出来的是主题色，所以这一项的写法是「跟随主题」而不是「无背景」
             auto *none = backgroundMenu->addAction(GyanisScribe::Base::uiText("跟随主题"));
             none->setCheckable(true);
             none->setChecked(!m_backgroundColor.isValid());

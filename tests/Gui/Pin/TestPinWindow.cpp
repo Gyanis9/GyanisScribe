@@ -15,6 +15,7 @@
 #include "Core/Settings/SettingsKeys.h"
 #include "Core/Settings/SettingsStore.h"
 #include "Gui/Controls/AppShortcuts.h"
+#include "Gui/Theme/DesignTokens.h"
 #include "Gui/Theme/Motion.h"
 
 #include <gtest/gtest.h>
@@ -1595,7 +1596,7 @@ namespace GyanisScribe
             return canvas;
         };
 
-        // 这张窗口不是透明背景的：不垫背景色时，透明像素处露出来的是主题的窗口底色
+        // 窗口为阴影留边逐像素合成，但默认档会在内容里垫主题窗口底色：不垫背景色时，透明像素处露出来的是它
         EXPECT_EQ(painted().pixelColor(30, 10), window.palette().color(QPalette::Window)) << "不垫背景时透明处该露主题底色，后面的对照没有基准";
         EXPECT_EQ(painted().pixelColor(10, 10), QColor(200, 60, 60)) << "不透明处该是图自己的色";
 
@@ -1720,25 +1721,27 @@ namespace GyanisScribe
     }
 
     /**
-     * @brief 钉住选中态那一圈：选进多选集的贴图在边缘画一圈强调色（没选中、没悬停时边缘是图自己的色）
+     * @brief 钉住选中态那一圈：边缘常驻 1px 主色细边，选中后加粗一档
      */
     TEST_F(PinWindowFixture, SelectedPinPaintsAnAccentBorder)
     {
         auto &window = makeWindow();
 
-        const auto edgeColor = [&window]
+        const auto pixelAt = [&window](int x)
         {
             QImage canvas{window.size(), QImage::Format_ARGB32};
             canvas.fill(Qt::transparent);
             window.render(&canvas);
-            return canvas.pixelColor(0, window.height() / 2);
+            // 左中抓点会盖住 y=height/2，避开它取上四分之一处
+            return canvas.pixelColor(x, window.height() / 4);
         };
 
-        EXPECT_EQ(edgeColor(), QColor(200, 60, 60)) << "没选中也没悬停时边缘该是图自己的色，后面的对照没有基准";
+        EXPECT_EQ(pixelAt(0), Gui::kAccentColor) << "没选中时内容边缘也该有常驻细边";
+        EXPECT_EQ(pixelAt(2), QColor(200, 60, 60)) << "常驻细边不该盖到内容里面";
         window.setSelected(true);
-        EXPECT_NE(edgeColor(), QColor(200, 60, 60)) << "选中之后边缘还是原色：选中圈没画出来";
+        EXPECT_EQ(pixelAt(1), Gui::kAccentColor) << "选中之后边缘没有加粗";
         window.setSelected(false);
-        EXPECT_EQ(edgeColor(), QColor(200, 60, 60)) << "取消选中之后圈还留着";
+        EXPECT_EQ(pixelAt(1), QColor(200, 60, 60)) << "取消选中之后加粗那一圈还留着";
     }
 
     /**
@@ -1788,34 +1791,35 @@ namespace GyanisScribe
     }
 
     /**
-     * @brief 钉住悬停边缘随进入/离开切换，连着十轮不抖（界面审查 UI-40）
-     * @details 悬停边框由 underMouse() 直接算出来，没有定时器与动画：判据每一轮取贴图
-     *          左缘那一个像素——进入必须是强调色、离开必须回到图自己的色。掉一轮就是
-     *          「进出时闪一下」的形态；两态之间没有第三个中间态。
+     * @brief 钉住悬停加手柄、离开收手柄，常驻细边始终不动
+     * @details 细边不再随悬停出现/消失；悬停只多出手柄。判据取角上那一个像素：
+     *          默认是细边色，进入后是手柄白，离开后回到细边色。
      */
-    TEST_F(PinWindowFixture, HoverBorderSwitchesOnEveryEnterAndLeave)
+    TEST_F(PinWindowFixture, HoverAddsHandlesWithoutDroppingThePermanentEdge)
     {
         auto &window = makeWindow();
 
-        const auto edgeColor = [&window]
+        const auto pixelAt = [&window](int x, int y)
         {
             QImage canvas{window.size(), QImage::Format_ARGB32};
             canvas.fill(Qt::transparent);
             window.render(&canvas);
-            return canvas.pixelColor(0, window.height() / 2);
+            return canvas.pixelColor(x, y);
         };
-        const QColor imageEdge{200, 60, 60};
-        ASSERT_EQ(edgeColor(), imageEdge) << "没悬停时边缘该是图自己的色，后面的对照没有基准";
+
+        EXPECT_EQ(pixelAt(0, window.height() / 2), Gui::kAccentColor) << "常驻细边不在";
+        EXPECT_EQ(pixelAt(0, 0), Gui::kAccentColor) << "没悬停时角上不该有手柄，后面的对照没有基准";
 
         for (int round = 0; round < 10; ++round)
         {
             QEnterEvent enter{QPointF{1.0, 1.0}, QPointF{1.0, 1.0}, QPointF{1.0, 1.0}};
             QApplication::sendEvent(&window, &enter);
-            EXPECT_NE(edgeColor(), imageEdge) << "第 " << round << " 轮进入后边缘没换色";
+            EXPECT_EQ(pixelAt(0, 0), QColor(255, 255, 255)) << "第 " << round << " 轮进入后角上没出手柄";
 
             QEvent leave{QEvent::Leave};
             QApplication::sendEvent(&window, &leave);
-            EXPECT_EQ(edgeColor(), imageEdge) << "第 " << round << " 轮离开后边框还留着";
+            EXPECT_EQ(pixelAt(0, 0), Gui::kAccentColor) << "第 " << round << " 轮离开后手柄还留着";
+            EXPECT_EQ(pixelAt(0, window.height() / 2), Gui::kAccentColor) << "第 " << round << " 轮悬停把常驻细边弄丢了";
         }
     }
 
@@ -2125,6 +2129,26 @@ namespace GyanisScribe
     }
 
     /**
+     * @brief 钉住新默认外观：阴影留边必须透出桌面，内容四周是一圈 1px 主色细边
+     * @details 之前窗口不透明，阴影留边露的是窗口底色，贴到浅色桌面上就是一圈白边。
+     *          判据同时看窗口属性与渲染像素：留边外缘 alpha 为 0，内容左缘是主色。
+     */
+    TEST_F(PinWindowFixture, DefaultPinPaintsAThinAccentEdgeOverATransparentShadow)
+    {
+        auto &window = makeWindowWithDefaultShadow(makeQuadImage());
+        EXPECT_TRUE(window.testAttribute(Qt::WA_TranslucentBackground)) << "窗口不透明时阴影留边会变成白边";
+
+        ASSERT_EQ(window.size(), QSize(40 + 2 * Core::kShadowMargin, 40 + 2 * Core::kShadowMargin));
+        QImage canvas{window.size(), QImage::Format_ARGB32};
+        canvas.fill(Qt::transparent);
+        window.render(&canvas);
+
+        const int margin = Core::kShadowMargin;
+        EXPECT_EQ(canvas.pixelColor(margin, margin + 20), Gui::kAccentColor) << "内容四周没有常驻的 1px 主色细边";
+        EXPECT_EQ(canvas.pixelColor(0, margin + 20).alpha(), 0) << "阴影带外侧仍是兜底窗口底色";
+    }
+
+    /**
      * @brief 钉住窗口阴影：窗口比内容每边大一圈、内容居中不动、投影贴着内容一圈圈淡出去
      * @details 判据取渲染出来的像素（render 而不是 grab，见翻转那条的说明）。40×40 的四色块：
      *          留边 8 之后窗口 56×56，色块探点整体偏移 8；(6,28) 是贴内容最深的一圈、
@@ -2146,10 +2170,10 @@ namespace GyanisScribe
         EXPECT_EQ(canvas.pixelColor(Core::kShadowMargin + 10, Core::kShadowMargin + 10), QColor(255, 0, 0)) << "留边把内容挤偏了";
         EXPECT_EQ(canvas.pixelColor(Core::kShadowMargin + 30, Core::kShadowMargin + 10), QColor(0, 255, 0));
 
-        // 带子里有投影：贴内容那一圈比更外的一圈深（亮度小）
-        const auto near = canvas.pixelColor(Core::kShadowMargin - 2, Core::kShadowMargin + 20).lightness();
-        const auto far  = canvas.pixelColor(2, Core::kShadowMargin + 20).lightness();
-        EXPECT_LT(near, far) << "带子里没有「贴内容深、往外淡」的投影";
+        // 带子里有投影：贴内容那一圈比更外的一圈 alpha 高（窗口透明后，阴影看的是不透明度）
+        const auto near = canvas.pixelColor(Core::kShadowMargin - 2, Core::kShadowMargin + 20).alpha();
+        const auto far  = canvas.pixelColor(2, Core::kShadowMargin + 20).alpha();
+        EXPECT_GT(near, far) << "带子里没有「贴内容深、往外淡」的投影";
 
         window.setShadowEnabled(false);
         EXPECT_EQ(window.size(), QSize(40, 40)) << "关掉之后窗口没回到内容大小";
@@ -2487,21 +2511,31 @@ namespace GyanisScribe
     }
 
     /**
-     * @brief 钉住「桌面透出」这一档驱动的是逐像素合成那个窗口属性，退回默认时改回来
-     * @details 这里验得了的是「属性跟着档走」。透明像素把桌面透出来、那几处不再拦鼠标，是平台按 alpha
-     *          做命中测试的结果——无头环境后面没有第二块桌面，那半句验不了（界面的硬限制，写在这里免得下轮当成已覆盖）。
+     * @brief 钉住「桌面透出」这一档画的是透明内容像素，默认档仍垫主题底色
+     * @details 窗口为阴影统一改成了逐像素合成；这一档现在只决定内容里没图、没白板/棋盘的地方
+     *          透出桌面还是垫主题底色。无头环境验不了桌面像素，只验渲染结果的 alpha。
      */
-    TEST_F(PinWindowFixture, SeeThroughModeDrivesTheTranslucentAttribute)
+    TEST_F(PinWindowFixture, SeeThroughModeDrivesTransparentPixelComposition)
     {
-        auto &window = makeWindow();
-        EXPECT_EQ(window.transparentBackdrop(), Core::TransparentBackdrop::ThemeBase) << "起点该是「跟随窗口底色」，也就是这一格出现之前的行为";
-        EXPECT_FALSE(window.testAttribute(Qt::WA_TranslucentBackground)) << "默认档不该把窗口开成逐像素合成";
+        auto &window = makeWindow(makeHalfTransparentImage());
+        EXPECT_EQ(window.transparentBackdrop(), Core::TransparentBackdrop::ThemeBase) << "起点该是「跟随窗口底色」";
+        EXPECT_TRUE(window.testAttribute(Qt::WA_TranslucentBackground)) << "阴影要求窗口始终逐像素合成";
+
+        const auto pixelAt = [&window](int x, int y)
+        {
+            QImage canvas{window.size(), QImage::Format_ARGB32};
+            canvas.fill(Qt::transparent);
+            window.render(&canvas);
+            return canvas.pixelColor(x, y);
+        };
+
+        EXPECT_EQ(pixelAt(30, 10), window.palette().color(QPalette::Window)) << "默认档透明像素该垫主题底色";
 
         window.setTransparentBackdrop(Core::TransparentBackdrop::SeeThrough);
-        EXPECT_TRUE(window.testAttribute(Qt::WA_TranslucentBackground)) << "切到桌面透出，窗口属性没跟着走";
+        EXPECT_EQ(pixelAt(30, 10).alpha(), 0) << "切到桌面透出，透明像素还是不透明";
 
         window.setTransparentBackdrop(Core::TransparentBackdrop::ThemeBase);
-        EXPECT_FALSE(window.testAttribute(Qt::WA_TranslucentBackground)) << "退回默认档之后窗口还留着逐像素合成";
+        EXPECT_EQ(pixelAt(30, 10), window.palette().color(QPalette::Window)) << "退回默认档之后没有垫回主题底色";
     }
 
     /**
