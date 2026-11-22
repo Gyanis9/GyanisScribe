@@ -1402,7 +1402,8 @@ namespace GyanisScribe
 
         const auto target = pins.pinRefreshTarget(0);
         ASSERT_TRUE(target.has_value()) << target.error().message;
-        EXPECT_EQ(*target, first.globalRect()) << "静图、没旋转时，重抓的矩形就该是这张图占的那块";
+        EXPECT_EQ(*target, static_cast<const Gui::PinWindow &>(first).imageGlobalRect())
+            << "静图、没旋转时，重抓的矩形就该是这张图占的那块（不含默认阴影留边）";
     }
 
     /**
@@ -1509,14 +1510,16 @@ namespace GyanisScribe
 
         auto &pins = makeManager();
         auto &pin  = pins.addPin(makeImage(), QPoint(40, 40));
-        ASSERT_EQ(pin.globalRect().size(), startSize) << "前提不对：起点该是按原图折出来的那块";
+        ASSERT_EQ(static_cast<const Gui::PinWindow &>(pin).imageGlobalRect().size(), startSize)
+            << "前提不对：起点该是按原图折出来的那块（不含默认阴影留边）";
 
         QImage physical{QSize{80, 40}, QImage::Format_ARGB32};
         physical.fill(QColor{20, 80, 160});
         physical.setDevicePixelRatio(2.0);
         ASSERT_TRUE(pins.replacePinContent(0, physical).has_value()) << "换内容被拒";
 
-        EXPECT_EQ(pin.globalRect().size(), refreshedSize) << "显示尺寸没按 dpr 折算：这张图被摆成了物理像素那么大";
+        EXPECT_EQ(static_cast<const Gui::PinWindow &>(pin).imageGlobalRect().size(), refreshedSize)
+            << "显示尺寸没按 dpr 折算：这张图被摆成了物理像素那么大";
     }
 
     /**

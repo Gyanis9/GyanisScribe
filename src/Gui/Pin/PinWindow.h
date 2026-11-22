@@ -984,7 +984,7 @@ namespace GyanisScribe::Gui
         bool                                          m_thumbnail           = false;                                ///< 缩略图模式：窗口缩成小方块，缩放等设定原样留着
         bool                                          m_hiddenForGrab       = false;                       ///< 抓屏那一刻被暂时拿走的那张：摆回时只认这一格，不认「收起」那本账
         double                                        m_thumbnailEdge       = Core::kDefaultThumbnailEdge; ///< 缩略图方块的边长，逻辑像素：拖那枚方块的边就是改它
-        bool                                          m_shadowEnabled       = false;                       ///< 窗口阴影：窗口比内容每边大 Core::kShadowMargin，投影画在带子里
+        bool                                          m_shadowEnabled       = true;                        ///< 窗口阴影：窗口比内容每边大 Core::kShadowMargin，投影画在带子里；默认开，贴图四周才与桌面分得开
         bool                                          m_smoothScaleEnabled  = true;                        ///< 平滑缩放：关着时放大画的是硬边像素格（读小字用）
         bool                                          m_pinned              = true;                        ///< 是否置顶
         int                                           m_group               = Core::kFirstPinGroup;        ///< 所属贴图分组，菜单与布局记录都取它

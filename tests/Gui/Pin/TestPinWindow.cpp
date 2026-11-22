@@ -155,11 +155,21 @@ namespace GyanisScribe
                 return makeWindow(makeImage());
             }
 
-            /// 用指定图片开一张贴图：需要判「取到的是哪一半」这类位置判据时用它
-            [[nodiscard]] Gui::PinWindow &makeWindow(const QImage &image)
+            /// 用指定图片开一张完全按产品默认值构造的贴图（含默认窗口阴影）
+            [[nodiscard]] Gui::PinWindow &makeWindowWithDefaultShadow(const QImage &image)
             {
                 m_window = std::make_unique<Gui::PinWindow>(image, *m_settings, *m_integration);
                 return *m_window;
+            }
+
+            /// 用指定图片开一张贴图：需要判「取到的是哪一半」这类位置判据时用它
+            /// @note 产品默认带窗口阴影；这套用例大多判内容/拖动坐标，先关掉阴影保持紧贴内容的几何，
+            ///       默认值本身由 NewPinsDefaultToShadow 单独钉住
+            [[nodiscard]] Gui::PinWindow &makeWindow(const QImage &image)
+            {
+                auto &window = makeWindowWithDefaultShadow(image);
+                window.setShadowEnabled(false);
+                return window;
             }
 
             [[nodiscard]] Core::ISettingsStore &settings() const
@@ -2096,6 +2106,25 @@ namespace GyanisScribe
     }
 
     /**
+     * @brief 新贴图默认带窗口阴影：首次几何就按 kShadowMargin 留边，关掉/再开都能回到正确尺寸
+     */
+    TEST_F(PinWindowFixture, NewPinsDefaultToShadow)
+    {
+        auto &window = makeWindowWithDefaultShadow(makeImage());
+
+        EXPECT_TRUE(window.shadowEnabled()) << "新贴图默认没开窗口阴影，会和桌面融在一起";
+        EXPECT_EQ(window.size(), QSize(kImageEdge + 2 * Core::kShadowMargin, kImageEdge + 2 * Core::kShadowMargin))
+            << "默认阴影没有给窗口留出每边的投影带";
+
+        window.setShadowEnabled(false);
+        EXPECT_EQ(window.size(), QSize(kImageEdge, kImageEdge)) << "关掉阴影后没有回到内容大小";
+
+        window.setShadowEnabled(true);
+        EXPECT_TRUE(window.shadowEnabled());
+        EXPECT_EQ(window.size(), QSize(kImageEdge + 2 * Core::kShadowMargin, kImageEdge + 2 * Core::kShadowMargin));
+    }
+
+    /**
      * @brief 钉住窗口阴影：窗口比内容每边大一圈、内容居中不动、投影贴着内容一圈圈淡出去
      * @details 判据取渲染出来的像素（render 而不是 grab，见翻转那条的说明）。40×40 的四色块：
      *          留边 8 之后窗口 56×56，色块探点整体偏移 8；(6,28) 是贴内容最深的一圈、
@@ -2135,7 +2164,7 @@ namespace GyanisScribe
         QMenu *menu   = window.buildContextMenu();
         auto  *shadow = findMenuAction(*menu, QString::fromUtf8("窗口阴影"));
         ASSERT_NE(shadow, nullptr) << "右键菜单里没有「窗口阴影」这一项";
-        EXPECT_FALSE(shadow->isChecked()) << "默认该是关：已有的贴图不该凭空多出一圈";
+        EXPECT_FALSE(shadow->isChecked()) << "用例窗口先关了阴影，菜单初始应未勾选";
         shadow->trigger();
         EXPECT_TRUE(window.shadowEnabled()) << "点了菜单没开";
         EXPECT_TRUE(shadow->isChecked());
