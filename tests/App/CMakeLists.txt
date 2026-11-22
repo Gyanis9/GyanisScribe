@@ -32,7 +32,8 @@ include(GoogleTest)
 gtest_discover_tests(TestShell)
 
 add_executable(TestRecordingCoordinator
-        TestRecordingCoordinator.cpp)
+        TestRecordingCoordinator.cpp
+        TestRecordingRegionController.cpp)
 
 target_link_libraries(TestRecordingCoordinator PRIVATE
         App

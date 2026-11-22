@@ -1,0 +1,286 @@
+/**
+ * @file RecordingRegionController.cpp
+ * @brief 录屏选区控制器的实现：读档、造层、写回、起录
+ * @author Gyanis
+ * @date 2026-11-22
+ * @version 0.0.1
+ * @copyright Copyright (c) 2026 Gyanis. All rights reserved.
+ */
+
+#include "App/RecordingRegionController.h"
+
+#include "App/RecordingCoordinator.h"
+#include "Base/Logger.h"
+#include "Base/Text.h"
+#include "Core/Capture/RegionHistory.h"
+#include "Core/Capture/ScreenUtils.h"
+#include "Core/Settings/ISettingsStore.h"
+#include "Core/Settings/SettingsKeys.h"
+#include "Gui/Annotation/AnnotationToolbarGeometry.h"
+#include "Gui/Record/RecordingRegionOverlay.h"
+#include "Gui/Record/RecordingToolbar.h"
+#include "Gui/Resources/IconProvider.h"
+#include "Platform/IPlatformIntegration.h"
+
+#include <QCursor>
+#include <QGuiApplication>
+#include <QScreen>
+#include <QTimer>
+
+#include <algorithm>
+#include <format>
+#include <string>
+
+namespace GyanisScribe::App
+{
+    namespace
+    {
+        /**
+         * @brief 把工具栏摆到屏可用区的底边居中
+         * @param toolbar 要摆的工具栏
+         * @param available 屏可用区
+         * @details 选区为空时没有可参照的位置，placeToolbar 会直接判错，所以这一档得自己算。
+         */
+        void placeAtBottomCenter(Gui::RecordingToolbar &toolbar, const QRect &available)
+        {
+            const QSize hint = toolbar.sizeHint();
+            if (!available.isValid() || hint.isEmpty())
+                return;
+            const int x = available.left() + (available.width() - hint.width()) / 2;
+            const int y = available.bottom() + 1 - hint.height();
+            toolbar.setGeometry(QRect{QPoint{x, y}, hint});
+        }
+    } // namespace
+
+    RecordingRegionController::RecordingRegionController(RecordingCoordinator &coordinator, Core::IScreenCaptureSource &source, Platform::IPlatformIntegration &integration,
+                                                         Core::ISettingsStore &settings, Gui::IconProvider &icons, QObject *parent) :
+        QObject(parent), m_coordinator(coordinator), m_source(source), m_integration(integration), m_settings(settings), m_icons(icons)
+    {
+    }
+
+    bool RecordingRegionController::begin()
+    {
+        // 层还挂着时再来一次：按取消处理，免得叠出第二层
+        if (!m_overlay.isNull())
+        {
+            handleCancel();
+            return true;
+        }
+
+        // 窗口范围与读不出来的档都交回旧路径：这里不替用户猜档
+        const auto scope = Core::parseRecordScope(m_settings.stringValue(Core::kRecordScope, QString{}));
+        if (!scope || *scope == Core::RecordMode::Window)
+            return false;
+
+        QScreen *const screen = targetScreen();
+        if (screen == nullptr)
+        {
+            emit messageForUser(Base::uiText("当前没有可用屏幕，无法开始录屏。请连接显示器后重试"), Gui::ToastKind::Danger);
+            return true;
+        }
+
+        Gui::RecordingToolbarOptions options;
+        options.mode = *scope;
+
+        if (const auto parsed = Core::parseFrameRateSetting(m_settings.intValue(Core::kRecordDefaultFrameRate, Core::kDefaultFrameRate)); parsed)
+            options.frameRate = *parsed;
+        else
+            Base::Logger::warning(std::format("录屏默认帧率读不出，本次按 {} 帧开始：{}", options.frameRate, parsed.error().message));
+
+        if (const auto parsed = Core::parseCountdownSetting(m_settings.intValue(Core::kRecordCountdownSeconds, Core::kDefaultCountdownSeconds)); parsed)
+            options.countdownSeconds = *parsed;
+        else
+            Base::Logger::warning(std::format("录屏倒计时读不出，本次按 {} 秒开始：{}", options.countdownSeconds, parsed.error().message));
+
+        const QString storedFormat = m_settings.stringValue(Core::kRecordFormat, QString::fromUtf8(std::string{Core::recordFormatText(Core::OutputFormat::Mp4)}));
+        if (const auto parsed = Core::parseRecordFormat(storedFormat); parsed)
+            options.format = *parsed;
+        else
+            Base::Logger::warning(std::format("录屏输出格式读不出，本次按 MP4 开始：{}", parsed.error().message));
+
+        options.cursorHighlight    = m_settings.boolValue(Core::kRecordCursorHighlight, false);
+        options.microphoneEnabled  = m_settings.boolValue(Core::kRecordAudioMicrophoneEnabled, Core::kDefaultRecordAudioMicrophoneEnabled);
+        options.systemSoundEnabled = m_settings.boolValue(Core::kRecordAudioSystemSoundEnabled, Core::kDefaultRecordAudioSystemSoundEnabled);
+
+        const bool microphoneConfigured  = !m_settings.stringValue(Core::kRecordAudioMicrophone, QString{}).isEmpty();
+        const bool systemSoundConfigured = !m_settings.stringValue(Core::kRecordAudioSystemSound, QString{}).isEmpty();
+
+        m_overlay = new Gui::RecordingRegionOverlay{m_source, m_integration, screen->name(), screen->geometry(), screen->devicePixelRatio()};
+        m_overlay->setMode(options.mode);
+        if (options.mode == Core::RecordMode::Region)
+        {
+            if (const auto history = Core::loadRegionHistory(m_settings); history)
+            {
+                const auto regions = Core::regionsOnScreen(*history, screen->name());
+                if (!regions.empty())
+                    m_overlay->setInitialRegion(regions.front());
+            } else
+            {
+                Base::Logger::warning(std::format("选区历史读不出，这次从空选区开始：{}", history.error().message));
+            }
+        }
+
+        m_overlay->show();
+        m_overlay->activateWindow();
+
+        m_toolbar = new Gui::RecordingToolbar{m_icons, options, microphoneConfigured, systemSoundConfigured};
+        m_toolbar->setRegionAvailable(!m_overlay->selectedRegion().isNull());
+        positionToolbar();
+        m_toolbar->show();
+        m_toolbar->raise();
+
+        QObject::connect(m_overlay, &Gui::RecordingRegionOverlay::regionChanged, this,
+                         [this](const QRect &region)
+                         {
+                             positionToolbar();
+                             if (!m_toolbar.isNull())
+                                 m_toolbar->setRegionAvailable(!region.isNull());
+                         });
+        QObject::connect(m_toolbar, &Gui::RecordingToolbar::optionsChanged, this,
+                         [this]
+                         {
+                             if (!m_toolbar.isNull() && !m_overlay.isNull())
+                                 m_toolbar->setRegionAvailable(!m_overlay->selectedRegion().isNull());
+                         });
+        QObject::connect(m_overlay, &Gui::RecordingRegionOverlay::dismissed, this, &RecordingRegionController::handleCancel);
+        QObject::connect(m_toolbar, &Gui::RecordingToolbar::cancelRequested, this, &RecordingRegionController::handleCancel);
+        QObject::connect(m_toolbar, &Gui::RecordingToolbar::startRequested, this, &RecordingRegionController::handleStart);
+
+        return true;
+    }
+
+    bool RecordingRegionController::isOverlayVisibleForTesting() const noexcept
+    {
+        return !m_overlay.isNull() && m_overlay->isVisible();
+    }
+
+    QScreen *RecordingRegionController::targetScreen() const
+    {
+        if (QScreen *const atCursor = Core::screenAtGlobalPoint(QCursor::pos()); atCursor != nullptr)
+            return atCursor;
+        return QGuiApplication::primaryScreen();
+    }
+
+    void RecordingRegionController::handleStart()
+    {
+        if (m_overlay.isNull() || m_toolbar.isNull())
+            return;
+
+        const Gui::RecordingToolbarOptions options   = m_toolbar->options();
+        const QRect                        selection = m_overlay->selectedRegion();
+
+        if (options.mode == Core::RecordMode::Region && selection.isNull())
+        {
+            emit messageForUser(Base::uiText("请先在屏幕上框出一块要录的区域，或切到整屏"), Gui::ToastKind::Information);
+            return;
+        }
+
+        QScreen *const screen = targetScreen();
+        if (screen == nullptr)
+        {
+            emit messageForUser(Base::uiText("当前没有可用屏幕，无法开始录屏。请连接显示器后重试"), Gui::ToastKind::Danger);
+            teardown();
+            return;
+        }
+
+        // 上一轮还没收尾：这一条归本类发，协调器回 Busy 时不弹提示
+        if (!m_coordinator.isIdle())
+        {
+            emit messageForUser(Base::uiText("上一轮录屏还没收尾，请等它生成完再开始"), Gui::ToastKind::Danger);
+            teardown();
+            return;
+        }
+
+        // 写回：只落用户在这次工具栏上真正做过的那几个选择，写坏了不拦起录
+        const int frameRateCeiling = options.format == Core::OutputFormat::Gif ? Core::kMaximumGifFrameRate : Core::kMaximumFrameRate;
+        save(Core::kRecordDefaultFrameRate, std::clamp(m_toolbar->preferredFrameRate(), 1, frameRateCeiling));
+        save(Core::kRecordFormat, QString::fromUtf8(std::string{Core::recordFormatText(options.format)}));
+        save(Core::kRecordScope, QString::fromUtf8(std::string{Core::recordScopeText(options.mode)}));
+        save(Core::kRecordCountdownSeconds, options.countdownSeconds);
+        save(Core::kRecordCursorHighlight, options.cursorHighlight);
+        save(Core::kRecordAudioMicrophoneEnabled, options.microphoneEnabled);
+        save(Core::kRecordAudioSystemSoundEnabled, options.systemSoundEnabled);
+
+        if (options.mode == Core::RecordMode::Region)
+        {
+            // 选区已经是屏内局部逻辑坐标，正是录制配置要的那一套，不再换算
+            Core::rememberRegion(m_settings, Core::RegionHistoryEntry{selection, screen->name()});
+        }
+
+        RecordingStartRequest request;
+        request.mode       = options.mode;
+        request.screenName = screen->name();
+        if (options.mode == Core::RecordMode::Region)
+            request.region = selection;
+
+        teardown();
+
+        // 藏窗之后合成器还要一两帧才把旧内容撤掉，服务在倒计时期间就开始抓帧
+        QTimer::singleShot(kOverlaySettleDelayMs, this,
+                           [this, request]
+                           {
+                               const auto started = m_coordinator.startRecording(request);
+                               if (!started)
+                                   Base::Logger::warning(std::format("选区控制器没能把这一轮交出去：{}", started.error().message));
+                               // 起录失败的提示归协调器：它在 startRound 里已经发过一条，这里再发就是两条
+                           });
+    }
+
+    void RecordingRegionController::handleCancel()
+    {
+        teardown();
+    }
+
+    void RecordingRegionController::positionToolbar()
+    {
+        if (m_toolbar.isNull())
+            return;
+
+        const QScreen *const screen = targetScreen();
+        if (screen == nullptr)
+            return;
+
+        const QRect available  = screen->availableGeometry();
+        const bool  regionMode = !m_overlay.isNull() && m_overlay->mode() == Core::RecordMode::Region;
+        const QRect selection  = m_overlay.isNull() ? QRect{} : m_overlay->selectedRegion();
+
+        // 空选区没有可参照的位置，placeToolbar 会直接判错，这一档走兜底
+        if (!regionMode || selection.isNull())
+        {
+            placeAtBottomCenter(*m_toolbar, available);
+            return;
+        }
+
+        const auto placed = Gui::placeToolbar(available, m_toolbar->sizeHint(), selection);
+        if (!placed)
+        {
+            Base::Logger::warning(std::format("工具栏摆不到选区旁边，改用屏底边居中：{}", placed.error().message));
+            placeAtBottomCenter(*m_toolbar, available);
+            return;
+        }
+
+        m_toolbar->setGeometry(placed->frame);
+    }
+
+    void RecordingRegionController::teardown()
+    {
+        if (!m_overlay.isNull())
+        {
+            m_overlay->hide();
+            m_overlay->deleteLater();
+            m_overlay = nullptr;
+        }
+        if (!m_toolbar.isNull())
+        {
+            m_toolbar->hide();
+            m_toolbar->deleteLater();
+            m_toolbar = nullptr;
+        }
+    }
+
+    void RecordingRegionController::save(const std::string_view key, const QVariant &value)
+    {
+        if (const auto written = m_settings.setValue(key, value); !written)
+            Base::Logger::warning(std::format("录屏设置 {} 没能写入：{}", key, written.error().message));
+    }
+} // namespace GyanisScribe::App

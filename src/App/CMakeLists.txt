@@ -38,6 +38,8 @@ add_library(App STATIC
         MemoryImportJob.cpp
         RecordingCoordinator.h
         RecordingCoordinator.cpp
+        RecordingRegionController.h
+        RecordingRegionController.cpp
         PinCoordinator.h
         PinCoordinator.cpp
         DeliveryCoordinator.h
