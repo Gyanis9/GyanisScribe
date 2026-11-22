@@ -1,6 +1,7 @@
 add_executable(TestGuiRecord
         TestRecordingHud.cpp
-        TestRecordingRegionOverlay.cpp)
+        TestRecordingRegionOverlay.cpp
+        TestRecordingToolbar.cpp)
 
 target_link_libraries(TestGuiRecord PRIVATE
         Gui
