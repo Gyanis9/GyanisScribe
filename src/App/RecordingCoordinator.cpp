@@ -141,6 +141,15 @@ namespace GyanisScribe::App
         // 取声的两路：留空就是不取那一路。存的是 dshow 的稳定标识，换系统显示语言也不漂
         config.microphoneDevice  = m_settings.stringValue(GyanisScribe::Core::kRecordAudioMicrophone, QString());
         config.systemSoundDevice = m_settings.stringValue(GyanisScribe::Core::kRecordAudioSystemSound, QString());
+        // 开关关掉只是这一轮不带这一路：设备键原样留着，下次打开还在
+        if (!m_settings.boolValue(GyanisScribe::Core::kRecordAudioMicrophoneEnabled, GyanisScribe::Core::kDefaultRecordAudioMicrophoneEnabled))
+        {
+            config.microphoneDevice.clear();
+        }
+        if (!m_settings.boolValue(GyanisScribe::Core::kRecordAudioSystemSoundEnabled, GyanisScribe::Core::kDefaultRecordAudioSystemSoundEnabled))
+        {
+            config.systemSoundDevice.clear();
+        }
 
         // 输出容器按用户选的那一档来：GIF 走两遍调色板，帧率上限比 MP4 低，
         // 那一档的天花板由 validateRecorderConfig 在真正开录之前判
@@ -186,6 +195,11 @@ namespace GyanisScribe::App
             config.windowHandle = window->handle;
         }
         return config;
+    }
+
+    GyanisScribe::Base::Expected<GyanisScribe::Core::RecorderConfig> RecordingCoordinator::configForTesting() const
+    {
+        return makeConfig();
     }
 
     void RecordingCoordinator::toggle()

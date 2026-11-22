@@ -107,6 +107,13 @@ namespace GyanisScribe::App
          */
         [[nodiscard]] bool isHudVisible() const noexcept;
 
+        /**
+         * @brief 本轮参数装配的结果，只给用例看
+         * @return 与 toggle() 起录前拼出来的那一份是同一条路径
+         * @note 产品代码不许调：它绕过起录，只为让用例能在不起录的前提下判「这一轮带不带这一路声音」。
+         */
+        [[nodiscard]] GyanisScribe::Base::Expected<GyanisScribe::Core::RecorderConfig> configForTesting() const;
+
     signals:
         /// 要说给用户的一句话（由控制器决定用气泡还是落日志）
         void messageForUser(const QString &message, GyanisScribe::Gui::ToastKind kind);

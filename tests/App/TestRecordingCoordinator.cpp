@@ -436,3 +436,38 @@ TEST_F(RecordingCoordinatorFixture, StopBeforeTheFirstFrameReportsOneDangerToast
     ASSERT_EQ(m_dangerMessages.size(), 1U) << "危险提示 " << m_dangerMessages.size() << " 条，应恰好 1 条";
     EXPECT_NE(m_dangerMessages.front().toStdString().find("录屏中止"), std::string::npos) << m_dangerMessages.front().toStdString();
 }
+
+/**
+ * @brief 钉住两路音频的开关只管这一轮，不动设备选择
+ * @details 开关关掉时装配出来的配置里那一路是空串（这一轮不带），设置里存的设备键原样留着，
+ *          下次打开开关还是原来那台设备。判据只读装配结果，不起录。
+ */
+TEST_F(RecordingCoordinatorFixture, AudioSwitchOffClearsTheDeviceOnlyForThisRound)
+{
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordAudioMicrophone, QStringLiteral("麦克风甲")));
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordAudioSystemSound, QStringLiteral("扬声器乙")));
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordAudioMicrophoneEnabled, false));
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordAudioSystemSoundEnabled, false));
+
+    const auto config = m_coordinator->configForTesting();
+    ASSERT_TRUE(config.has_value()) << config.error().message;
+    EXPECT_TRUE(config->microphoneDevice.isEmpty());
+    EXPECT_TRUE(config->systemSoundDevice.isEmpty());
+    EXPECT_EQ(m_settings->stringValue(GyanisScribe::Core::kRecordAudioMicrophone, QString()), QStringLiteral("麦克风甲"));
+    EXPECT_EQ(m_settings->stringValue(GyanisScribe::Core::kRecordAudioSystemSound, QString()), QStringLiteral("扬声器乙"));
+}
+
+/**
+ * @brief 钉住两路开关默认开时设备原样进配置
+ * @details 设置里没写过开关键，默认就是开，装配结果必须带上两个设备。
+ */
+TEST_F(RecordingCoordinatorFixture, AudioDevicesPassThroughWhenBothSwitchesAreOn)
+{
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordAudioMicrophone, QStringLiteral("麦克风甲")));
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordAudioSystemSound, QStringLiteral("扬声器乙")));
+
+    const auto config = m_coordinator->configForTesting();
+    ASSERT_TRUE(config.has_value()) << config.error().message;
+    EXPECT_EQ(config->microphoneDevice, QStringLiteral("麦克风甲"));
+    EXPECT_EQ(config->systemSoundDevice, QStringLiteral("扬声器乙"));
+}

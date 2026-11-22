@@ -278,6 +278,15 @@ namespace GyanisScribe::Core
     /// 录屏取声的系统声音那一路，取值形状与上一项相同
     inline constexpr std::string_view kRecordAudioSystemSound = "Record/AudioSystemSoundDevice";
 
+    /// 录屏是否取麦克风这一路声音（默认开）；关掉只是本轮不带这一路，动不了下面的设备选择；
+    /// 读端在 RecordingCoordinator::makeConfig，写端在设置的录屏页与录屏工具栏
+    inline constexpr std::string_view kRecordAudioMicrophoneEnabled = "Record/AudioMicrophoneEnabled";
+    inline constexpr bool            kDefaultRecordAudioMicrophoneEnabled = true;
+
+    /// 录屏是否取系统声音这一路（默认开）；语义同上一项
+    inline constexpr std::string_view kRecordAudioSystemSoundEnabled = "Record/AudioSystemSoundEnabled";
+    inline constexpr bool            kDefaultRecordAudioSystemSoundEnabled = true;
+
     /// 录屏的画面码率，kbps（0 表示按质量优先，交给编码器的 CRF）；
     /// 读端在 AppController 造参数那一处，写端在设置的录屏页
     inline constexpr std::string_view kRecordVideoBitrate = "Record/VideoBitrateKbps";
