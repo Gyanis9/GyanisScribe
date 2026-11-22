@@ -5320,6 +5320,34 @@
             <translation>System sound device</translation>
         </message>
         <message>
+            <source>录屏时把麦克风的声音一起录进去。</source>
+            <translation>Records your microphone along with the screen.</translation>
+        </message>
+        <message>
+            <source>录制时采集麦克风</source>
+            <translation>Capture microphone while recording</translation>
+        </message>
+        <message>
+            <source>启用麦克风</source>
+            <translation>Enable microphone</translation>
+        </message>
+        <message>
+            <source>关掉只是本轮录屏不带这一路声音，设备选择不会丢</source>
+            <translation>Turning it off just drops this audio track for this take; your device choice is kept</translation>
+        </message>
+        <message>
+            <source>录屏时把系统发出的声音一起录进去。</source>
+            <translation>Records the sound your system plays along with the screen.</translation>
+        </message>
+        <message>
+            <source>录制时采集系统声音</source>
+            <translation>Capture system sound while recording</translation>
+        </message>
+        <message>
+            <source>启用系统声音</source>
+            <translation>Enable system sound</translation>
+        </message>
+        <message>
             <source>可识别的文字取决于识别模型。模型随安装包提供，通常不需要修改；目录留空时按程序目录与应用数据目录查找。</source>
             <translation>Recognizable text depends on the recognition models. The models ship with the installer and normally need no change; when the folder is left empty, the program folder and the application data folder are searched.</translation>
         </message>
@@ -6026,6 +6054,70 @@
         <message>
             <source>音频采集进程无法启动。设备可能正被其他程序占用；请关闭占用程序后重试，或在设置中关闭音频采集。</source>
             <translation>The audio capture process could not start. The device may be in use by another program; close it and retry, or disable audio capture in Settings.</translation>
+        </message>
+        <message>
+            <source>录屏工具栏</source>
+            <translation>Recording toolbar</translation>
+        </message>
+        <message>
+            <source>录屏选区</source>
+            <translation>Region recording</translation>
+        </message>
+        <message>
+            <source>录屏整屏</source>
+            <translation>Full-screen recording</translation>
+        </message>
+        <message>
+            <source>开始录制</source>
+            <translation>Start recording</translation>
+        </message>
+        <message>
+            <source>按当前的挑法开始这一轮录屏。</source>
+            <translation>Start this recording with the current settings.</translation>
+        </message>
+        <message>
+            <source>关掉工具栏，这一轮不录了。</source>
+            <translation>Close the toolbar without recording this time.</translation>
+        </message>
+        <message>
+            <source>帧率</source>
+            <translation>Frame rate</translation>
+        </message>
+        <message>
+            <source>录屏的目标帧率。</source>
+            <translation>Target frame rate for recording.</translation>
+        </message>
+        <message>
+            <source>开始录制前倒数几秒；0 表示不倒数。</source>
+            <translation>Counts down a few seconds before recording starts; 0 starts right away</translation>
+        </message>
+        <message>
+            <source>GIF 使用两遍调色板，帧率上限为 %1 帧/秒，低于 MP4；MP4 适合较长片段。</source>
+            <translation>GIF runs a two-pass palette and caps the frame rate at %1 frames per second, lower than MP4; MP4 suits longer clips.</translation>
+        </message>
+        <message>
+            <source>GIF 最高 %1 帧/秒；更高帧率肉眼难以分辨，还会显著增加调色板处理量。</source>
+            <translation>GIF tops out at %1 fps: beyond that the eye cannot tell while the palette pass scales up with the frame rate.</translation>
+        </message>
+        <message>
+            <source>GIF 动图带不了声音；要留声请把格式换成 MP4</source>
+            <translation>GIF animation can't carry sound; switch the format to MP4 to keep audio</translation>
+        </message>
+        <message>
+            <source>还没有选择设备，请到 设置 → 录屏 里先选一个</source>
+            <translation>No device selected yet: pick one under Settings → Recording</translation>
+        </message>
+        <message>
+            <source>录屏时高亮光标位置，方便看清点在哪里。</source>
+            <translation>Highlights the cursor while recording so clicks are easy to follow</translation>
+        </message>
+        <message>
+            <source>请先在屏幕上框出一块要录的区域，或切到整屏</source>
+            <translation>Frame an area on the screen to record first, or switch to full screen</translation>
+        </message>
+        <message>
+            <source>上一轮录屏还没收尾，请等它生成完再开始</source>
+            <translation>The previous recording hasn't been finalized yet. Wait for it to finish generating before starting a new one.</translation>
         </message>
 </context>
 </TS>
