@@ -27,7 +27,6 @@
 #include <QScreen>
 #include <QTimer>
 
-#include <algorithm>
 #include <format>
 #include <string>
 
@@ -58,6 +57,12 @@ namespace GyanisScribe::App
     {
     }
 
+    RecordingRegionController::~RecordingRegionController()
+    {
+        // 这两个窗口没有父对象：控制器先走（应用退出、上层重建控制器）时不带走，它们就永远留着
+        destroyWindows(false);
+    }
+
     bool RecordingRegionController::begin()
     {
         // 层还挂着时再来一次：按取消处理，免得叠出第二层
@@ -78,6 +83,9 @@ namespace GyanisScribe::App
             emit messageForUser(Base::uiText("当前没有可用屏幕，无法开始录屏。请连接显示器后重试"), Gui::ToastKind::Danger);
             return true;
         }
+
+        // 屏在这一刻定住：层开着时光标挪到另一块屏，选区与屏名也不能对不上
+        m_screen = screen;
 
         Gui::RecordingToolbarOptions options;
         options.mode = *scope;
@@ -175,7 +183,8 @@ namespace GyanisScribe::App
             return;
         }
 
-        QScreen *const screen = targetScreen();
+        // 只读 begin() 钉住的那一块，不再重找：否则选区是 A 的坐标、屏名却是 B 的
+        QScreen *const screen = m_screen;
         if (screen == nullptr)
         {
             emit messageForUser(Base::uiText("当前没有可用屏幕，无法开始录屏。请连接显示器后重试"), Gui::ToastKind::Danger);
@@ -191,9 +200,10 @@ namespace GyanisScribe::App
             return;
         }
 
-        // 写回：只落用户在这次工具栏上真正做过的那几个选择，写坏了不拦起录
-        const int frameRateCeiling = options.format == Core::OutputFormat::Gif ? Core::kMaximumGifFrameRate : Core::kMaximumFrameRate;
-        save(Core::kRecordDefaultFrameRate, std::clamp(m_toolbar->preferredFrameRate(), 1, frameRateCeiling));
+        // 写回：只落用户在这次工具栏上真正做过的那几个选择，写坏了不拦起录。
+        // 帧率存的是用户的真实挑法（GIF 只是这一档录不了那么高），夹取归协调器在起录那一侧做，
+        // 否则在 GIF 下点一次开始就把长期偏好从 30 永久压成 24
+        save(Core::kRecordDefaultFrameRate, m_toolbar->preferredFrameRate());
         save(Core::kRecordFormat, QString::fromUtf8(std::string{Core::recordFormatText(options.format)}));
         save(Core::kRecordScope, QString::fromUtf8(std::string{Core::recordScopeText(options.mode)}));
         save(Core::kRecordCountdownSeconds, options.countdownSeconds);
@@ -221,7 +231,7 @@ namespace GyanisScribe::App
                            {
                                const auto started = m_coordinator.startRecording(request);
                                if (!started)
-                                   Base::Logger::warning(std::format("选区控制器没能把这一轮交出去：{}", started.error().message));
+                                   Base::Logger::warning(std::format("选区控制器没能把这一轮交出去：{}（{}）", started.error().message, static_cast<int>(started.error().code)));
                                // 起录失败的提示归协调器：它在 startRound 里已经发过一条，这里再发就是两条
                            });
     }
@@ -236,7 +246,8 @@ namespace GyanisScribe::App
         if (m_toolbar.isNull())
             return;
 
-        const QScreen *const screen = targetScreen();
+        // 与 handleStart 同一份：整层期间摆位都按 begin() 时那块屏算
+        const QScreen *const screen = m_screen;
         if (screen == nullptr)
             return;
 
@@ -264,18 +275,31 @@ namespace GyanisScribe::App
 
     void RecordingRegionController::teardown()
     {
-        if (!m_overlay.isNull())
+        destroyWindows(true);
+    }
+
+    void RecordingRegionController::destroyWindows(const bool deferred)
+    {
+        // 置空在前：删的过程中若有人（信号、事件）又摸进来，看到的已经是「没有了」
+        if (Gui::RecordingRegionOverlay *const overlay = m_overlay.data(); overlay != nullptr)
         {
-            m_overlay->hide();
-            m_overlay->deleteLater();
             m_overlay = nullptr;
+            overlay->hide();
+            if (deferred)
+                overlay->deleteLater();
+            else
+                delete overlay;
         }
-        if (!m_toolbar.isNull())
+        if (Gui::RecordingToolbar *const toolbar = m_toolbar.data(); toolbar != nullptr)
         {
-            m_toolbar->hide();
-            m_toolbar->deleteLater();
             m_toolbar = nullptr;
+            toolbar->hide();
+            if (deferred)
+                toolbar->deleteLater();
+            else
+                delete toolbar;
         }
+        m_screen = nullptr;
     }
 
     void RecordingRegionController::save(const std::string_view key, const QVariant &value)

@@ -372,11 +372,9 @@ namespace
         {
             screensConfigFileName = QStringLiteral("recording-region-screens-%1.json").arg(QString::number(QRandomGenerator::global()->generate64(), 16));
             QFile screensConfigFile{screensConfigFileName};
-            if (screensConfigFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
-            {
-                screensConfigFile.write(kScreensConfigJson);
-                screensConfigFile.close();
-            }
+            ASSERT_TRUE(screensConfigFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) << "离屏配置写不进当前目录";
+            ASSERT_GT(screensConfigFile.write(kScreensConfigJson), 0);
+            screensConfigFile.close();
             qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen:configfile=") + screensConfigFileName.toUtf8());
             QCoreApplication::setApplicationName(QStringLiteral("TestRecordingRegionController-%1").arg(QCoreApplication::applicationPid()));
             int argumentCount = 1;
@@ -584,6 +582,33 @@ namespace
         ASSERT_TRUE(config.has_value()) << config.error().message;
         EXPECT_EQ(config->screenName, screen->name());
         EXPECT_EQ(config->region, expected) << "选区该是屏内局部坐标，不该再叠屏原点";
+
+        m_coordinator->cancel();
+        spinFor(kStopSettleMs);
+    }
+
+    /**
+     * @brief GIF 这一档不把夹断的值写回设置
+     * @details 工具栏在 GIF 下把显示值压到 24，那只是「这一档录不了 30」；用户真挑的 30 要原样存住，
+     *          否则在 GIF 下点一次开始，MP4 的默认帧率就被永久压成 24。这一轮本身仍要能起得来。
+     */
+    TEST_F(RecordingRegionControllerFixture, GifRoundKeepsTheChosenFrameRateInSettings)
+    {
+        ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordDefaultFrameRate, 30).has_value());
+        ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordFormat, QStringLiteral("Gif")).has_value());
+
+        ASSERT_TRUE(m_controller->begin());
+        RecordingRegionOverlay *const overlay = visibleOverlay();
+        ASSERT_NE(overlay, nullptr) << "begin 为真时遮罩就该露出来";
+        ASSERT_GE(overlay->width(), kDragTo.x() + 1);
+        ASSERT_GE(overlay->height(), kDragTo.y() + 1);
+
+        dragOn(*overlay, kDragFrom, kDragTo);
+        clickStartButton();
+
+        ASSERT_TRUE(spinUntil([this] { return m_coordinator->isRecording(); })) << "GIF 这一轮该照常起来：帧率由协调器压回上限，设置里仍是用户的 30";
+        EXPECT_EQ(m_settings->intValue(GyanisScribe::Core::kRecordDefaultFrameRate, 0), 30);
+        EXPECT_EQ(m_settings->stringValue(GyanisScribe::Core::kRecordFormat, QString{}), QStringLiteral("Gif"));
 
         m_coordinator->cancel();
         spinFor(kStopSettleMs);

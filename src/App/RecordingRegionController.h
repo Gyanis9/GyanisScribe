@@ -53,10 +53,14 @@ namespace GyanisScribe
          * @details 用户按下录屏快捷键后的那一档「先框再录」：读设置里的范围档，整屏与选区这一档由本类接管，
          *          造出选区遮罩与浮动工具栏；点了开始才把工具栏上的选择写回设置、把选区记进历史，
          *          再请协调器按这块屏起录。取消（Esc 或工具栏的取消）只收层，一个设置都不写。
-         *          用户可读的提示走 messageForUser；遮罩与工具栏的生命期都归本类，收层即 deleteLater。
+         *          用户可读的提示走 messageForUser；遮罩与工具栏的生命期都归本类：点开始或取消时收层即 deleteLater，
+         *          控制器自己先走也照样把这两个窗口带走（它们没有父对象，留着就成了孤儿窗）。
+         *
+         *          目标屏在 begin() 里定一次就钉住，之后摆工具栏、拼请求都读这一份：层开着的时候
+         *          光标挪到另一块屏，也不该让选区被记到错的屏名底下。
          *
          *          起录失败的那条提示归协调器（它已经在 startRound 里发过），本类不重复发，
-         *          只发自己发现的几种：没有可用屏幕、选区为空。
+         *          只发自己发现的几种：没有可用屏幕、选区为空、上一轮还没收尾。
          */
         class RecordingRegionController : public QObject
         {
@@ -81,6 +85,12 @@ namespace GyanisScribe
              * @details 范围档是窗口、或读不出来时返回 false；层已经挂着时按「取消」处理并返回 true。
              */
             bool begin();
+
+            /**
+             * @brief 析构：层还挂着就把两个窗口直接带走，不留孤儿窗
+             * @details 这里不能用 deleteLater：控制器先于事件循环退出时投递的删除没人处理。
+             */
+            ~RecordingRegionController() override;
 
             /**
              * @brief 遮罩此刻是否露着
@@ -125,6 +135,12 @@ namespace GyanisScribe
             void teardown();
 
             /**
+             * @brief 拆两个窗口并清掉钉住的屏，可重复调用
+             * @param deferred true 走 deleteLater（收层时事件循环还在）；false 当场 delete（析构时）
+             */
+            void destroyWindows(bool deferred);
+
+            /**
              * @brief 写回一个键，失败只记日志不中断
              * @param key 设置键
              * @param value 要写的值
@@ -137,6 +153,7 @@ namespace GyanisScribe
             Core::ISettingsStore           &m_settings;    ///< 设置库，不拥有
             Gui::IconProvider              &m_icons;       ///< 图标来源，不拥有
 
+            QPointer<QScreen>                     m_screen;  ///< begin() 时钉住的目标屏，之后不再重找
             QPointer<Gui::RecordingRegionOverlay> m_overlay; ///< 选区遮罩，收层即自毁，不拥有
             QPointer<Gui::RecordingToolbar>       m_toolbar; ///< 浮动工具栏，收层即自毁，不拥有
         };

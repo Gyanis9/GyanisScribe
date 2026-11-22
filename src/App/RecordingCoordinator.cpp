@@ -19,6 +19,7 @@
 #include <QScreen>
 #include <QTimer>
 
+#include <algorithm>
 #include <format>
 
 namespace GyanisScribe::App
@@ -202,6 +203,11 @@ namespace GyanisScribe::App
             config.mode       = request->mode;
             config.screenName = request->screenName;
             config.region     = request->region;
+
+            // 选区层这条路上，设置里存的帧率是用户的真实挑法（GIF 下可能是 30），这一轮压回格式的上限；
+            // 只压「这一轮」：设置那条路（toggle）保持严格，手改坏的档位仍被 validateRecorderConfig 挡下
+            const int ceiling = config.format == GyanisScribe::Core::OutputFormat::Gif ? GyanisScribe::Core::kMaximumGifFrameRate : GyanisScribe::Core::kMaximumFrameRate;
+            config.frameRate  = std::min(config.frameRate, ceiling);
         }
         return config;
     }
