@@ -162,7 +162,7 @@ namespace GyanisScribe::Gui
         // 用户的每一格改动都走同一个槽：读回值、重跑置灰、发 optionsChanged
         QObject::connect(m_regionButton, &QToolButton::clicked, this, &RecordingToolbar::onControlChanged);
         QObject::connect(m_fullScreenButton, &QToolButton::clicked, this, &RecordingToolbar::onControlChanged);
-        QObject::connect(m_frameRate, &QSpinBox::valueChanged, this, &RecordingToolbar::onControlChanged);
+        QObject::connect(m_frameRate, &QSpinBox::valueChanged, this, &RecordingToolbar::onFrameRateEdited);
         QObject::connect(m_countdown, &QSpinBox::valueChanged, this, &RecordingToolbar::onControlChanged);
         QObject::connect(m_format, &QComboBox::currentIndexChanged, this, &RecordingToolbar::onControlChanged);
         QObject::connect(m_microphone, &QCheckBox::toggled, this, &RecordingToolbar::onControlChanged);
@@ -247,7 +247,24 @@ namespace GyanisScribe::Gui
 
         {
             const QSignalBlocker blocker{m_frameRate};
-            m_frameRate->setMaximum(carriesAudio ? Core::kMaximumFrameRate : Core::kMaximumGifFrameRate);
+            const int            maximum = carriesAudio ? Core::kMaximumFrameRate : Core::kMaximumGifFrameRate;
+
+            // 上限压到当前值以下只是「这一档显示不了」，不是用户改了主意：
+            // 夹之前把真实挑法记下来，切回 MP4 再还回去（对齐 MainWindow.cpp:1630 的同一句承诺）
+            if (carriesAudio)
+            {
+                if (m_frameRateIntent != 0)
+                {
+                    m_frameRate->setMaximum(Core::kMaximumFrameRate); // 先放开，否则 30 填不进 GIF 留下的 24
+                    m_frameRate->setValue(m_frameRateIntent);
+                    m_frameRateIntent = 0;
+                }
+            } else if (m_frameRateIntent == 0 && m_frameRate->value() > maximum)
+            {
+                m_frameRateIntent = m_frameRate->value();
+            }
+
+            m_frameRate->setMaximum(maximum);
             m_frameRate->setToolTip(carriesAudio ? uiText("录屏的目标帧率。")
                                                  : uiText("GIF 最高 %1 帧/秒；更高帧率肉眼难以分辨，还会显著增加调色板处理量。").arg(Core::kMaximumGifFrameRate));
         }
@@ -260,7 +277,11 @@ namespace GyanisScribe::Gui
 
         m_startButton->setEnabled(currentMode() != Core::RecordMode::Region || m_regionAvailable);
 
-        m_options = optionsFromControls();
+        // 缓存存的是用户真挑的那一档（夹取前记下的 30），控件上显示的仍是这一档能用的 24：
+        // 谁拿 options() 去建这一轮的录制参数，看到的是能用的值；谁把 options() 回写设置，
+        // 也不该被 GIF 的临时上限改掉长期偏好
+        m_options           = optionsFromControls();
+        m_options.frameRate = m_frameRateIntent != 0 ? m_frameRateIntent : m_options.frameRate;
     }
 
     Core::OutputFormat RecordingToolbar::currentFormat() const
@@ -283,6 +304,13 @@ namespace GyanisScribe::Gui
             return Core::RecordMode::Region;
         }
         return m_options.mode;
+    }
+
+    void RecordingToolbar::onFrameRateEdited()
+    {
+        // 用户亲手拨了这一格，就是最新意图：夹取时记下的旧值就此作废，切回 MP4 也不许复活它
+        m_frameRateIntent = 0;
+        onControlChanged();
     }
 
     void RecordingToolbar::onControlChanged()

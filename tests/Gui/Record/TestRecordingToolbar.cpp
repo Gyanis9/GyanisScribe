@@ -197,6 +197,48 @@ TEST_F(RecordingToolbarFixture, GifGatesBothAudioChecksAndClampsTheFrameRate)
 }
 
 /**
+ * @brief 钉住 GIF 夹帧率只是「显示上的夹」，不许把用户挑的帧率永久改掉
+ * @details 30 帧/秒是用户在 MP4 下的真实挑法；GIF 撑不住 30，工具栏当场显示 24 是对的，
+ *          但那个 24 只是这一轮的显示上限，不是用户改了主意。切回 MP4 必须还回 30——
+ *          否则控制器把 options() 存回设置，一次 GIF 录制就会把 30 帧/秒永久改成 24。
+ *          第三段反过来钉住另一头：用户在 GIF 里亲手拨到 20，那就是最新意图，
+ *          切回 MP4 时不许把夹取前的 30 「复活」过来。
+ */
+TEST_F(RecordingToolbarFixture, GifFrameRateClampIsReversible)
+{
+    auto  toolbar   = makeToolbar(defaultOptions());
+    auto *frameRate = controlOf<QSpinBox>(*toolbar, QStringLiteral("帧率"));
+    ASSERT_NE(frameRate, nullptr) << "工具栏上该有帧率输入框";
+
+    frameRate->setValue(30);
+    ASSERT_EQ(toolbar->options().frameRate, 30) << "MP4 下 30 帧/秒都存不住，后面的断言无从谈起";
+
+    auto gifOptions   = toolbar->options();
+    gifOptions.format = OutputFormat::Gif;
+    toolbar->setOptions(gifOptions);
+    EXPECT_EQ(frameRate->value(), GyanisScribe::Core::kMaximumGifFrameRate) << "GIF 下帧率没夹到上限";
+    EXPECT_LE(toolbar->options().frameRate, GyanisScribe::Core::kMaximumGifFrameRate) << "GIF 下 options() 还报着 30，录出来会丢帧";
+
+    auto mp4Options   = toolbar->options();
+    mp4Options.format = OutputFormat::Mp4;
+    toolbar->setOptions(mp4Options);
+    EXPECT_EQ(frameRate->value(), 30) << "切回 MP4 后帧率没回到 30：用户挑的值被 GIF 的 24 永久改掉了";
+    EXPECT_EQ(toolbar->options().frameRate, 30) << "options() 没把用户挑的 30 还回来";
+
+    auto gifAgain   = toolbar->options();
+    gifAgain.format = OutputFormat::Gif;
+    toolbar->setOptions(gifAgain);
+    frameRate->setValue(20);
+    EXPECT_EQ(toolbar->options().frameRate, 20) << "GIF 下用户拨到 20，options() 没跟着走";
+
+    auto mp4Again   = toolbar->options();
+    mp4Again.format = OutputFormat::Mp4;
+    toolbar->setOptions(mp4Again);
+    EXPECT_EQ(frameRate->value(), 20) << "用户在 GIF 里亲手挑的 20，被夹取前的 30 顶掉了";
+    EXPECT_EQ(toolbar->options().frameRate, 20) << "options() 没跟着用户最新的挑法";
+}
+
+/**
  * @brief 钉住没配设备的那一格置灰、但不改勾选状态
  * @details 置灰只是「现在录不了这条声」，不是「用户不想要这条声」：
  *          把勾抹掉，用户去设置里补完设备回来，还得自己想起来再勾一次。

@@ -127,10 +127,14 @@ namespace GyanisScribe::Gui
         /// 任意一格改动后走这里：重跑置灰、刷新缓存、发 optionsChanged
         void onControlChanged();
 
+        /// 用户亲手拨了帧率：这是最新意图，夹取时记下的旧值就此作废，不许以后再复活
+        void onFrameRateEdited();
+
         const Gui::IconProvider &m_icons;                  ///< 图标供给器
         const bool               m_microphoneConfigured;   ///< 设置里有没有选过麦克风设备
         const bool               m_systemSoundConfigured;  ///< 设置里有没有选过系统声设备
         bool                     m_regionAvailable = true; ///< 当前有没有可用选区
+        int                      m_frameRateIntent = 0;    ///< 被 GIF 夹掉之前用户挑的帧率；0 表示当前没夹
         RecordingToolbarOptions  m_options;                ///< 最近一次读回来的值
 
         QToolButton *m_regionButton     = nullptr; ///< 录选区
