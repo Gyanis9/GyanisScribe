@@ -10,10 +10,12 @@
 #pragma once
 
 #include "Base/Types.h"
+#include "Core/Record/RecorderConfig.h"
 #include "Gui/Controls/Toast.h"
 
 #include <QObject>
 #include <QPointer>
+#include <QRect>
 #include <QSize>
 #include <QString>
 
@@ -25,7 +27,6 @@ namespace GyanisScribe::Core
 {
     class IScreenCaptureSource;
     class ISettingsStore;
-    struct RecorderConfig;
 } // namespace GyanisScribe::Core
 
 namespace GyanisScribe::Gui
@@ -47,6 +48,18 @@ namespace GyanisScribe::Plugins
 
 namespace GyanisScribe::App
 {
+
+    /**
+     * @brief 一次起录要的全部外部输入；其余参数仍从设置读
+     * @details 覆盖层与工具栏知道用户点的是哪一块，设置里那一档录制范围只是上一次的选择；
+     *          这两处打架时以调用方给的为准，屏名也一并带上，免得录到别的显示器上。
+     */
+    struct RecordingStartRequest
+    {
+        GyanisScribe::Core::RecordMode mode = GyanisScribe::Core::RecordMode::FullScreen; ///< 录制范围那一档
+        QString                        screenName;                                        ///< 录哪块屏，由调用方点名；留空会被参数校验挡下
+        QRect                          region;                                            ///< 选区模式下的矩形；其余档不看它
+    };
 
     /**
      * @brief 录屏一轮的整套动作：配置取自设置 → 起服务 → 控制条与倒计时 → 收尾交成品
@@ -98,6 +111,29 @@ namespace GyanisScribe::App
          */
         void toggle();
 
+        /**
+         * @brief 现在能不能起一轮新的
+         * @return true 表示空闲、上一轮失败，或上一轮的成品已经编码完
+         * @details 覆盖层按这一格决定起录按钮能不能按；上一轮还在编码时按下去只会把错误码弹给用户。
+         */
+        [[nodiscard]] bool isIdle() const noexcept;
+
+        /**
+         * @brief 这一轮是不是正在进行（含倒计时）
+         * @return true 表示倒计时、录制中或暂停中
+         */
+        [[nodiscard]] bool isRecording() const noexcept;
+
+        /**
+         * @brief 按调用方点名的那一档范围起录，不起时把原因交回去
+         * @param request 录制范围、屏名与选区
+         * @return 起录成功为空；忙或参数装配不出来时带回原因
+         * @details 与 toggle() 共用同一段起录动作（控制条、倒计时、失败提示都在里面），
+         *          区别只有两点：范围来自 request 而不是设置，且「还没收尾」只回错误码、不自己弹提示——
+         *          弹不弹、弹什么由调用方决定，toggle() 的既有文案因此一个字不动。
+         */
+        [[nodiscard]] GyanisScribe::Base::Expected<void> startRecording(const RecordingStartRequest &request);
+
         /// 取消这一轮：临时帧与中间音频都删掉，不出成品（成功那一路由服务的 aborted 信号回到 handleAborted，收尾只有一处）
         void cancel();
 
@@ -126,11 +162,24 @@ namespace GyanisScribe::App
         /// 把服务的信号接到本类的收尾口上：两个构造共用这一份连接
         void connectService();
 
-        /// 按设置与当前那一块屏拼一份录制配置；读不出或做不出来的那几档一律交回原因，不替用户挑一档
-        [[nodiscard]] GyanisScribe::Base::Expected<GyanisScribe::Core::RecorderConfig> makeConfig() const;
-        void                                                                           showHud();
-        void                                                                           hideHud();
-        void                                                                           updateHud();
+        /**
+         * @brief 按设置拼一份录制配置；读不出或做不出来的那几档一律交回原因，不替用户挑一档
+         * @param request 起录请求；为空时录制范围按设置里那一档来（toggle() 走这一支）
+         * @return 参数装配结果
+         * @details 除录制范围那一档之外，其余参数两条路径完全一样。
+         */
+        [[nodiscard]] GyanisScribe::Base::Expected<GyanisScribe::Core::RecorderConfig> makeConfig(const RecordingStartRequest *request = nullptr) const;
+
+        /**
+         * @brief 起一轮：摆控制条、读倒计时、叫服务开工
+         * @param config 这一轮的完整参数
+         * @return 起来了为空；服务起不来时带回原因（提示已在里面发过）
+         */
+        [[nodiscard]] GyanisScribe::Base::Expected<void> startRound(const GyanisScribe::Core::RecorderConfig &config);
+
+        void showHud();
+        void hideHud();
+        void updateHud();
 
     protected:
         /**

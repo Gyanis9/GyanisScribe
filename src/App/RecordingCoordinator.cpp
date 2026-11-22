@@ -79,7 +79,7 @@ namespace GyanisScribe::App
         return screen->name();
     }
 
-    GyanisScribe::Base::Expected<GyanisScribe::Core::RecorderConfig> RecordingCoordinator::makeConfig() const
+    GyanisScribe::Base::Expected<GyanisScribe::Core::RecorderConfig> RecordingCoordinator::makeConfig(const RecordingStartRequest *request) const
     {
         const auto screenName = recordingScreenName();
         // 一块屏都没有时按「屏不可用」拒收，用原来那句能操作的文案。离屏平台会给出一个没有名字的
@@ -161,38 +161,47 @@ namespace GyanisScribe::App
         }
         config.format = *parsedFormat;
 
-        // 录制范围按用户选的那一档来；读不出或做不出来时把原因交回去，不悄悄换成整屏——
-        // 那会让用户以为录的是他选的那片，实际录下整个桌面
-        const auto storedScope = m_settings.stringValue(GyanisScribe::Core::kRecordScope, QString::fromUtf8(std::string{GyanisScribe::Core::recordScopeText(config.mode)}));
-        const auto parsedScope = GyanisScribe::Core::parseRecordScope(storedScope);
-        if (!parsedScope)
+        // 录制范围：调用方点名了就以它为准（覆盖层知道用户点的是哪一块），没点名才回落到设置里那一档。
+        // 读不出或做不出来时把原因交回去，不悄悄换成整屏——那会让用户以为录的是他选的那片，实际录下整个桌面
+        if (request == nullptr)
         {
-            return std::unexpected(parsedScope.error());
-        }
-        config.mode = *parsedScope;
+            const auto storedScope = m_settings.stringValue(GyanisScribe::Core::kRecordScope, QString::fromUtf8(std::string{GyanisScribe::Core::recordScopeText(config.mode)}));
+            const auto parsedScope = GyanisScribe::Core::parseRecordScope(storedScope);
+            if (!parsedScope)
+            {
+                return std::unexpected(parsedScope.error());
+            }
+            config.mode = *parsedScope;
 
-        if (config.mode == GyanisScribe::Core::RecordMode::Region)
+            if (config.mode == GyanisScribe::Core::RecordMode::Region)
+            {
+                // 「上次选区」取历史首条：与截图那边「重复上次选区」同一条（选区历史见 Core/Capture/RegionHistory.h）
+                const auto history = GyanisScribe::Core::loadRegionHistory(m_settings);
+                if (!history)
+                {
+                    return std::unexpected(history.error());
+                }
+                if (history->empty())
+                {
+                    return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::InvalidArgument,
+                                                                     GyanisScribe::Base::uiTextUtf8("当前没有可录制的选区：请先按下截图快捷键框选一次，再开始录屏；也可将录制范围改为整屏")});
+                }
+                config.region = history->front().region;
+            } else if (config.mode == GyanisScribe::Core::RecordMode::Window)
+            {
+                const auto window = m_integration.foregroundWindow();
+                if (!window)
+                {
+                    return std::unexpected(window.error());
+                }
+                config.windowHandle = window->handle;
+            }
+        } else
         {
-            // 「上次选区」取历史首条：与截图那边「重复上次选区」同一条（选区历史见 Core/Capture/RegionHistory.h）
-            const auto history = GyanisScribe::Core::loadRegionHistory(m_settings);
-            if (!history)
-            {
-                return std::unexpected(history.error());
-            }
-            if (history->empty())
-            {
-                return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::InvalidArgument,
-                                                                 GyanisScribe::Base::uiTextUtf8("当前没有可录制的选区：请先按下截图快捷键框选一次，再开始录屏；也可将录制范围改为整屏")});
-            }
-            config.region = history->front().region;
-        } else if (config.mode == GyanisScribe::Core::RecordMode::Window)
-        {
-            const auto window = m_integration.foregroundWindow();
-            if (!window)
-            {
-                return std::unexpected(window.error());
-            }
-            config.windowHandle = window->handle;
+            // 点名的那一档优先：屏名也一并换上，否则会录到光标所在那块屏上
+            config.mode       = request->mode;
+            config.screenName = request->screenName;
+            config.region     = request->region;
         }
         return config;
     }
@@ -200,6 +209,63 @@ namespace GyanisScribe::App
     GyanisScribe::Base::Expected<GyanisScribe::Core::RecorderConfig> RecordingCoordinator::configForTesting() const
     {
         return makeConfig();
+    }
+
+    bool RecordingCoordinator::isIdle() const noexcept
+    {
+        const auto state = m_service->state();
+        // Done 只是「这一轮录完了」，成品还在编时不算空闲：这时再起一轮，两份成品会同时在编
+        return state == GyanisScribe::Core::RecordingState::Idle || state == GyanisScribe::Core::RecordingState::Failed ||
+               (state == GyanisScribe::Core::RecordingState::Done && !m_service->isEncoding());
+    }
+
+    bool RecordingCoordinator::isRecording() const noexcept
+    {
+        const auto state = m_service->state();
+        // 倒计时也算在录：按钮这时该画「停止」，按下去才有东西可停
+        return state == GyanisScribe::Core::RecordingState::Countdown || state == GyanisScribe::Core::RecordingState::Recording ||
+               state == GyanisScribe::Core::RecordingState::Paused;
+    }
+
+    GyanisScribe::Base::Expected<void> RecordingCoordinator::startRecording(const RecordingStartRequest &request)
+    {
+        if (!isIdle())
+        {
+            // 只说回错误码，不自己弹提示：弹不弹、弹什么由调用方定
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::Busy, GyanisScribe::Base::uiTextUtf8("上一轮录屏还没收尾，请等它生成完再开始")});
+        }
+        const auto config = makeConfig(&request);
+        if (!config)
+        {
+            return std::unexpected(config.error());
+        }
+        return startRound(*config);
+    }
+
+    GyanisScribe::Base::Expected<void> RecordingCoordinator::startRound(const GyanisScribe::Core::RecorderConfig &config)
+    {
+        showHud();
+        // 倒计时取用户记下的那一档；读不出时记一条并回到默认 3 秒（validate 那道不在这里，值本身是 0..10 的整数）
+        auto countdown = GyanisScribe::Core::kDefaultCountdownSeconds;
+        if (const auto parsed =
+                    GyanisScribe::Core::parseCountdownSetting(m_settings.intValue(GyanisScribe::Core::kRecordCountdownSeconds, GyanisScribe::Core::kDefaultCountdownSeconds));
+            parsed)
+        {
+            countdown = *parsed;
+        } else
+        {
+            GyanisScribe::Base::Logger::warning(std::format("录屏倒计时读不出：{}，本次按 {} 秒开始", parsed.error().message, countdown));
+        }
+        if (auto started = m_service->start(config, countdown); !started)
+        {
+            hideHud();
+            GyanisScribe::Base::Logger::error(std::format("录屏没能开始：{}", started.error().message));
+            emit messageForUser(QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("无法开始录屏：{}"), started.error().message).c_str()),
+                                GyanisScribe::Gui::ToastKind::Danger);
+            return std::unexpected(started.error());
+        }
+        updateHud();
+        return {};
     }
 
     void RecordingCoordinator::toggle()
@@ -220,27 +286,8 @@ namespace GyanisScribe::App
                 GyanisScribe::Base::Logger::error(std::format("录屏没能开始：{}", config.error().message));
                 return;
             }
-            showHud();
-            // 倒计时取用户记下的那一档；读不出时记一条并回到默认 3 秒（validate 那道不在这里，值本身是 0..10 的整数）
-            auto countdown = GyanisScribe::Core::kDefaultCountdownSeconds;
-            if (const auto parsed =
-                        GyanisScribe::Core::parseCountdownSetting(m_settings.intValue(GyanisScribe::Core::kRecordCountdownSeconds, GyanisScribe::Core::kDefaultCountdownSeconds));
-                parsed)
-            {
-                countdown = *parsed;
-            } else
-            {
-                GyanisScribe::Base::Logger::warning(std::format("录屏倒计时读不出：{}，本次按 {} 秒开始", parsed.error().message, countdown));
-            }
-            if (auto started = m_service->start(*config, countdown); !started)
-            {
-                hideHud();
-                GyanisScribe::Base::Logger::error(std::format("录屏没能开始：{}", started.error().message));
-                emit messageForUser(QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("无法开始录屏：{}"), started.error().message).c_str()),
-                                    GyanisScribe::Gui::ToastKind::Danger);
-                return;
-            }
-            updateHud();
+            // 返回值不用看：起不来时那份原因已经在这一段里说给用户了
+            static_cast<void>(startRound(*config));
             return;
         }
 

@@ -21,6 +21,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QImage>
+#include <QRect>
 #include <QSize>
 #include <QString>
 
@@ -36,6 +37,7 @@
 #include <vector>
 
 using GyanisScribe::App::RecordingCoordinator;
+using GyanisScribe::App::RecordingStartRequest;
 using GyanisScribe::Base::CapturedImage;
 using GyanisScribe::Base::Error;
 using GyanisScribe::Base::ErrorCode;
@@ -43,6 +45,7 @@ using GyanisScribe::Base::Expected;
 using GyanisScribe::Core::IRecordingEncoder;
 using GyanisScribe::Core::IScreenCaptureSource;
 using GyanisScribe::Core::RecorderConfig;
+using GyanisScribe::Core::RecordMode;
 using GyanisScribe::Core::SettingsStore;
 using GyanisScribe::Gui::IconProvider;
 using GyanisScribe::Gui::ToastKind;
@@ -271,6 +274,23 @@ namespace
     }
 
     /**
+     * @brief 拼一份「外部点名要录哪一块」的起录请求
+     * @param mode 录制范围那一档
+     * @param region 选区模式下的矩形；其余档不看它
+     * @return 屏名固定为替身屏的请求
+     * @details 屏名与 TestRecordingCoordinator::recordingScreenName() 同一个值：起录请求替掉的是设置里那一档范围，
+     *          屏名照旧来自协调器。
+     */
+    RecordingStartRequest requestFor(const RecordMode mode, const QRect &region)
+    {
+        RecordingStartRequest request;
+        request.mode       = mode;
+        request.screenName = QStringLiteral("FakeScreen");
+        request.region     = region;
+        return request;
+    }
+
+    /**
      * @brief 把录屏屏名钉成固定值的协调器
      * @details 离屏平台给不出屏名，而录屏参数必须带屏名；覆写这一格让 makeConfig 的其余部分照常跑，
      *          用例因此不必占一张交互桌面。
@@ -348,6 +368,14 @@ namespace
             m_icons       = std::make_unique<IconProvider>();
             auto service  = std::make_unique<RecordingService>(m_source, m_encoder, m_platform);
             m_coordinator = std::make_unique<TestRecordingCoordinator>(m_source, m_platform, *m_settings, *m_icons, std::move(service));
+
+            // 成品那一下顺手记下尺寸：起录请求指定了哪块区域，只有这一格能直接看到
+            QObject::connect(m_coordinator.get(), &RecordingCoordinator::finished,
+                             [this](const QString &, const QSize &frameSize)
+                             {
+                                 m_finished  = true;
+                                 m_frameSize = frameSize;
+                             });
         }
 
         void TearDown() override
@@ -369,6 +397,7 @@ namespace
         bool                                      m_hudVisibleAtAnnouncement = false;             ///< 说明发出那一刻控制条是否可见
         bool                                      m_finished                 = false;             ///< 成品信号到过没有
         bool                                      m_finishedAtAnnouncement   = false;             ///< 说明发出那一刻成品是否已经回来
+        QSize                                     m_frameSize;                                    ///< 成品报出来的录屏区尺寸
         std::filesystem::path                     m_root;                                         ///< 这一格用例自己的临时目录
         StubCaptureSource                         m_source;                                       ///< 抓帧来源
         std::shared_ptr<InstantEncoder>           m_encoder = std::make_shared<InstantEncoder>(); ///< 立即返回成品的编码器
@@ -487,4 +516,75 @@ TEST_F(RecordingCoordinatorFixture, MicrophoneSwitchAloneLeavesSystemSoundUntouc
     ASSERT_TRUE(config.has_value()) << config.error().message;
     EXPECT_TRUE(config->microphoneDevice.isEmpty());
     EXPECT_EQ(config->systemSoundDevice, QStringLiteral("扬声器乙"));
+}
+
+/**
+ * @brief 钉住对外那三个观察口跟这一轮的状态同步
+ * @details 起录前空闲且没在录；指定了范围起录之后两个口子立刻翻面；停止再收尾之后回到空闲。
+ *          覆盖层要按这两个口子决定按钮画「开始」还是「停止」，差一拍就会让第二次点击走错方向。
+ */
+TEST_F(RecordingCoordinatorFixture, IdleAndRecordingReflectTheRoundLifecycle)
+{
+    EXPECT_TRUE(m_coordinator->isIdle());
+    EXPECT_FALSE(m_coordinator->isRecording());
+
+    ASSERT_TRUE(m_coordinator->startRecording(requestFor(RecordMode::FullScreen, QRect{})));
+    EXPECT_FALSE(m_coordinator->isIdle());
+    EXPECT_TRUE(m_coordinator->isRecording());
+
+    spinFor(120);            // 至少落一帧：一帧都没有时停止那一下走的是「存不下帧」的失败路，不会出成品
+    m_coordinator->toggle(); // 停止并收尾
+    ASSERT_TRUE(spinUntil([this] { return m_coordinator->isRecording() == false && m_finished; }));
+    EXPECT_TRUE(spinUntil([this] { return m_coordinator->isIdle(); }));
+}
+
+/**
+ * @brief 钉住外部给的选区块就是录下来的那一块
+ * @details 替身源给的是整帧 8×8，成品报出来的尺寸必须是被裁过的那 4×4；
+ *          请求里的 region 若被设置里那一档顶掉，这里会看到 8×8。
+ */
+TEST_F(RecordingCoordinatorFixture, StartRecordingWithARegionRecordsExactlyThatRegion)
+{
+    ASSERT_TRUE(m_coordinator->startRecording(requestFor(RecordMode::Region, QRect{2, 2, 4, 4})));
+    ASSERT_TRUE(spinUntil([this] { return m_coordinator->isRecording(); }));
+    spinFor(120); // 至少落一帧
+    m_coordinator->toggle();
+    ASSERT_TRUE(spinUntil([this] { return m_finished; }));
+    EXPECT_EQ(m_frameSize, QSize(4, 4));
+}
+
+/**
+ * @brief 钉住整屏那一档不看请求里的矩形
+ * @details 覆盖层在已有选区时也可能以整屏起录，此时 region 只是顺带带着，
+ *          成品必须是整帧 8×8；跟着矩形裁了就说明档位没生效。
+ */
+TEST_F(RecordingCoordinatorFixture, StartRecordingFullScreenIgnoresTheRegion)
+{
+    ASSERT_TRUE(m_coordinator->startRecording(requestFor(RecordMode::FullScreen, QRect{2, 2, 4, 4})));
+    ASSERT_TRUE(spinUntil([this] { return m_coordinator->isRecording(); }));
+    spinFor(120);
+    m_coordinator->toggle();
+    ASSERT_TRUE(spinUntil([this] { return m_finished; }));
+    EXPECT_EQ(m_frameSize, QSize(8, 8)); // 替身源整帧就是 8×8
+}
+
+/**
+ * @brief 钉住忙时那次起录只回错误码，不弹提示
+ * @details startRecording 不做 toast：弹不弹由调用方定。这里数的是提示条数——
+ *          起录时本来一条都没有，第二次若自己补了一条，条数就会变。
+ */
+TEST_F(RecordingCoordinatorFixture, StartRecordingWhileBusyReturnsBusyWithoutAToast)
+{
+    QObject::connect(m_coordinator.get(), &RecordingCoordinator::messageForUser, [this](const QString &message, const ToastKind) { m_messages.push_back(message); });
+
+    ASSERT_TRUE(m_coordinator->startRecording(requestFor(RecordMode::FullScreen, QRect{})));
+    const auto toastCount = m_messages.size();
+
+    const auto second = m_coordinator->startRecording(requestFor(RecordMode::FullScreen, QRect{}));
+    ASSERT_FALSE(second.has_value());
+    EXPECT_EQ(second.error().code, ErrorCode::Busy);
+    EXPECT_EQ(m_messages.size(), toastCount);
+
+    m_coordinator->cancel();
+    spinFor(kStopSettleMs);
 }
