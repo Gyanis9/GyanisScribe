@@ -588,3 +588,24 @@ TEST_F(RecordingCoordinatorFixture, StartRecordingWhileBusyReturnsBusyWithoutATo
     m_coordinator->cancel();
     spinFor(kStopSettleMs);
 }
+
+/**
+ * @brief 钉住「这一轮录完了、成品还在编」这段窗口不算空闲
+ * @details isIdle() 里唯一带分支的那一格就是它：Done 只是这一轮录完了，回接还没收掉时再起一轮，
+ *          两份成品会同时在编，旧的那次回接还会收掉新控制条。停止那一下状态立刻到 Done，
+ *          而成品信号要等事件循环派发才回来——这中间就是被测的窗口。
+ */
+TEST_F(RecordingCoordinatorFixture, NotIdleWhileTheFinishedRoundIsStillEncoding)
+{
+    ASSERT_TRUE(m_coordinator->startRecording(requestFor(RecordMode::FullScreen, QRect{})));
+    spinFor(120);            // 至少落一帧：一帧都没有时停止那一下走的是「存不下帧」的失败路
+    m_coordinator->toggle(); // 停止：状态先到 Done，编码排进线程池
+
+    // 一次事件循环都还没跑过：成品信号到不了，回接账上那一份仍在，正好是被测的窗口
+    ASSERT_FALSE(m_finished);
+    EXPECT_FALSE(m_coordinator->isRecording());
+    EXPECT_FALSE(m_coordinator->isIdle());
+
+    ASSERT_TRUE(spinUntil([this] { return m_finished; }));
+    EXPECT_TRUE(spinUntil([this] { return m_coordinator->isIdle(); }));
+}

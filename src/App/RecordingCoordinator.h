@@ -53,6 +53,9 @@ namespace GyanisScribe::App
      * @brief 一次起录要的全部外部输入；其余参数仍从设置读
      * @details 覆盖层与工具栏知道用户点的是哪一块，设置里那一档录制范围只是上一次的选择；
      *          这两处打架时以调用方给的为准，屏名也一并带上，免得录到别的显示器上。
+     *          ponytail: RecordMode::Window 走不了这条路——请求里没有窗口句柄，配上它会被参数校验以
+     *          InvalidArgument 挡下（不会悄悄录错，但也不会录成功）；真要在指定窗口上起录，
+     *          先给本结构体加一个 windowHandle 字段，再让 makeConfig 的那一支接上。
      */
     struct RecordingStartRequest
     {
