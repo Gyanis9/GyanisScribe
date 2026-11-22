@@ -1862,6 +1862,108 @@ namespace
     }
 
     /**
+     * @brief 钉住两枚音频开关默认开、关掉之后重开设置页仍是关
+     * @details 默认开：录屏默认两路都取；开关存的是盘上那份，只看写入的话，
+     *          每次重开设置页都显示默认档也能全绿，所以重开一扇窗口再读一次。
+     */
+    TEST_F(MainWindowFixture, AudioSwitchesDefaultOnAndRememberBeingTurnedOff)
+    {
+        makeWindow();
+        m_window->open(MainWindowPage::Record);
+        auto *microphone  = qobject_cast<QCheckBox *>(controlInCurrentPage("启用麦克风"));
+        auto *systemSound = qobject_cast<QCheckBox *>(controlInCurrentPage("启用系统声音"));
+        ASSERT_NE(microphone, nullptr) << "录屏页没有麦克风开关";
+        ASSERT_NE(systemSound, nullptr) << "录屏页没有系统声音开关";
+        EXPECT_TRUE(microphone->isChecked()) << "默认档该是开：关掉只是本轮不带这一路声音";
+        EXPECT_TRUE(systemSound->isChecked()) << "默认档该是开：关掉只是本轮不带这一路声音";
+
+        microphone->setChecked(false);
+        closeWindowAndFlush();
+
+        const auto written = makeStore();
+        EXPECT_FALSE(written->boolValue(GyanisScribe::Core::kRecordAudioMicrophoneEnabled, true)) << "关掉没写进录制那一路读的键";
+        EXPECT_TRUE(written->boolValue(GyanisScribe::Core::kRecordAudioSystemSoundEnabled, GyanisScribe::Core::kDefaultRecordAudioSystemSoundEnabled))
+                << "没动过的那一路不该被顺手写掉";
+
+        m_store = makeStore();
+        m_theme = std::make_unique<ThemeManager>(*m_store);
+        m_theme->applyFromSettings();
+        makeWindow();
+        m_window->open(MainWindowPage::Record);
+        const auto *restoredMicrophone  = qobject_cast<QCheckBox *>(controlInCurrentPage("启用麦克风"));
+        const auto *restoredSystemSound = qobject_cast<QCheckBox *>(controlInCurrentPage("启用系统声音"));
+        ASSERT_NE(restoredMicrophone, nullptr) << "重开的录屏页没有麦克风开关";
+        ASSERT_NE(restoredSystemSound, nullptr);
+        EXPECT_FALSE(restoredMicrophone->isChecked()) << "盘上存着关，重开设置页却显示开";
+        EXPECT_TRUE(restoredSystemSound->isChecked());
+    }
+
+    /**
+     * @brief 钉住 GIF 带不了声音时两枚开关与两格设备一起灰，改回 MP4 又全亮
+     * @details GIF 优先于开关：格式带不了声音时只剩一个能点的开关，用户会以为勾上就有声，
+     *          录完才发现那种容器没有音轨。灰掉只改可用性，不动开关存的值——切回 MP4 要还回原来那档。
+     */
+    TEST_F(MainWindowFixture, GifGatesBothAudioSwitchesAndTheirRows)
+    {
+        ASSERT_TRUE(static_cast<bool>(m_store->setValue(GyanisScribe::Core::kRecordFormat, QStringLiteral("Gif"))));
+
+        makeWindow();
+        m_window->open(MainWindowPage::Record);
+        auto *microphone       = qobject_cast<QComboBox *>(controlInCurrentPage("麦克风设备"));
+        auto *systemSound      = qobject_cast<QComboBox *>(controlInCurrentPage("系统声音设备"));
+        auto *microphoneCheck  = qobject_cast<QCheckBox *>(controlInCurrentPage("启用麦克风"));
+        auto *systemSoundCheck = qobject_cast<QCheckBox *>(controlInCurrentPage("启用系统声音"));
+        auto *format           = qobject_cast<QComboBox *>(controlInCurrentPage("输出格式"));
+        ASSERT_NE(microphone, nullptr);
+        ASSERT_NE(systemSound, nullptr);
+        ASSERT_NE(microphoneCheck, nullptr) << "录屏页没有麦克风开关";
+        ASSERT_NE(systemSoundCheck, nullptr) << "录屏页没有系统声音开关";
+        ASSERT_NE(format, nullptr);
+
+        EXPECT_FALSE(microphoneCheck->isEnabled()) << "GIF 带不了声音，开关与设备两格必须一起灰";
+        EXPECT_FALSE(systemSoundCheck->isEnabled());
+        EXPECT_FALSE(microphone->isEnabled());
+        EXPECT_FALSE(systemSound->isEnabled());
+        EXPECT_TRUE(microphoneCheck->isChecked()) << "灰掉只是不可点，不该顺手把开关的值改掉";
+        EXPECT_TRUE(systemSoundCheck->isChecked());
+
+        format->setCurrentIndex(format->findData(QStringLiteral("Mp4")));
+        EXPECT_TRUE(microphoneCheck->isEnabled()) << "改回 MP4 之后开关该恢复可点";
+        EXPECT_TRUE(systemSoundCheck->isEnabled());
+        EXPECT_TRUE(microphone->isEnabled()) << "改回 MP4 之后这两格该恢复可选";
+        EXPECT_TRUE(systemSound->isEnabled());
+    }
+
+    /**
+     * @brief 钉住关掉一路开关只灰自己那一行，另一路照常可选
+     * @details 两路各管各的：关掉麦克风却留着设备可选，选完也不会取声；
+     *          反过来把另一路一起灰掉，就是替用户关了一路他没碰过的声音。
+     */
+    TEST_F(MainWindowFixture, TurningASwitchOffGatesOnlyItsOwnRow)
+    {
+        makeWindow();
+        m_window->open(MainWindowPage::Record);
+        auto *microphone       = qobject_cast<QComboBox *>(controlInCurrentPage("麦克风设备"));
+        auto *systemSound      = qobject_cast<QComboBox *>(controlInCurrentPage("系统声音设备"));
+        auto *microphoneCheck  = qobject_cast<QCheckBox *>(controlInCurrentPage("启用麦克风"));
+        auto *systemSoundCheck = qobject_cast<QCheckBox *>(controlInCurrentPage("启用系统声音"));
+        ASSERT_NE(microphone, nullptr);
+        ASSERT_NE(systemSound, nullptr);
+        ASSERT_NE(microphoneCheck, nullptr) << "录屏页没有麦克风开关";
+        ASSERT_NE(systemSoundCheck, nullptr) << "录屏页没有系统声音开关";
+        EXPECT_TRUE(microphone->isEnabled());
+        EXPECT_TRUE(systemSound->isEnabled());
+
+        microphoneCheck->setChecked(false);
+        EXPECT_FALSE(microphone->isEnabled()) << "关掉麦克风开关却还留着设备可选，选完也不会取声";
+        EXPECT_TRUE(systemSound->isEnabled()) << "关一路不该把另一路的设备也灰掉";
+        EXPECT_TRUE(systemSoundCheck->isEnabled()) << "格式还能带声音时开关本身不该灰";
+
+        microphoneCheck->setChecked(true);
+        EXPECT_TRUE(microphone->isEnabled()) << "重新勾上之后这一行该恢复可选";
+    }
+
+    /**
      * @brief 钉住「配置里的录制范围读不出」时界面按初值档显示，而读端仍然拒绝开录
      * @details 两边都不许静默变形：界面不能把坏值当成用户选过的一档顺手写回去，
      *          读端更不能悄悄按整屏开始——录下来的画面与用户想要的完全不是一回事。

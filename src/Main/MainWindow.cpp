@@ -1631,20 +1631,28 @@ namespace
     }
 
     /**
-     * @brief 按当前输出格式决定两格取声可用不可用
+     * @brief 按当前输出格式与两枚开关决定取声那两格和开关本身可用不可用
      * @param formatCombo 输出格式下拉
      * @param microphoneCombo 麦克风那一格
      * @param systemSoundCombo 系统声音那一格
-     * @details GIF 容器没有音轨，选了它就把两格关掉：判据与 RecordingService 跳过取声用的是同一句
-     *          outputFormatCarriesAudio。不动 tooltip——列不出设备时原因正挂在 tooltip 上，覆盖它就挤掉了那条信息。
+     * @param microphoneCheck 启用麦克风那一枚
+     * @param systemSoundCheck 启用系统声音那一枚
+     * @details GIF 容器没有音轨，选了它就把四格一起关掉：判据与 RecordingService 跳过取声用的是同一句
+     *          outputFormatCarriesAudio，开关在这里先于格式让位——能勾却录不进那一路，比灰掉更糟。
+     *          格式带得了声音时各管各的：关掉哪一路就灰它自己那格设备，不去动另一路。
+     *          不动 tooltip——列不出设备时原因正挂在 tooltip 上，覆盖它就挤掉了那条信息。
      */
-    void applyAudioAvailability(const QComboBox &formatCombo, QComboBox &microphoneCombo, QComboBox &systemSoundCombo)
+    void applyAudioAvailability(const QComboBox &formatCombo, QComboBox &microphoneCombo, QComboBox &systemSoundCombo, QCheckBox &microphoneCheck,
+                                QCheckBox &systemSoundCheck)
     {
         const auto parsed       = GyanisScribe::Core::parseRecordFormat(formatCombo.currentData().toString());
         const auto chosen       = parsed ? *parsed : GyanisScribe::Core::RecorderConfig{}.format;
         const auto carriesAudio = GyanisScribe::Core::outputFormatCarriesAudio(chosen);
-        microphoneCombo.setEnabled(carriesAudio);
-        systemSoundCombo.setEnabled(carriesAudio);
+
+        microphoneCheck.setEnabled(carriesAudio);
+        systemSoundCheck.setEnabled(carriesAudio);
+        microphoneCombo.setEnabled(carriesAudio && microphoneCheck.isChecked());
+        systemSoundCombo.setEnabled(carriesAudio && systemSoundCheck.isChecked());
     }
 
     /**
@@ -2973,19 +2981,33 @@ namespace GyanisScribe::Main
         form->addRow(GyanisScribe::Base::uiText("光标高亮"), makeCursorHighlightCheck(m_settings, m_icons));
         auto *microphoneCombo  = makeAudioDeviceCombo(m_settings, GyanisScribe::Core::kRecordAudioMicrophone, GyanisScribe::Base::uiText("麦克风设备"), *m_audioDevices);
         auto *systemSoundCombo = makeAudioDeviceCombo(m_settings, GyanisScribe::Core::kRecordAudioSystemSound, GyanisScribe::Base::uiText("系统声音设备"), *m_audioDevices);
-        form = addSettingsSection(form, GyanisScribe::Base::uiText("音频"));
+        // 框内文字写成动作句、标签列写短名：两处都抄「启用麦克风」时窄窗下这一行要挤掉半行（既有用例钉着这一条）
+        auto *microphoneCheck  = makeSettingCheck(m_settings, GyanisScribe::Core::kRecordAudioMicrophoneEnabled, GyanisScribe::Core::kDefaultRecordAudioMicrophoneEnabled,
+                                                  GyanisScribe::Base::uiText("录制时采集麦克风"), GyanisScribe::Base::uiText("启用麦克风"),
+                                                  GyanisScribe::Base::uiText("关掉只是本轮录屏不带这一路声音，设备选择不会丢"));
+        auto *systemSoundCheck = makeSettingCheck(m_settings, GyanisScribe::Core::kRecordAudioSystemSoundEnabled, GyanisScribe::Core::kDefaultRecordAudioSystemSoundEnabled,
+                                                  GyanisScribe::Base::uiText("录制时采集系统声音"), GyanisScribe::Base::uiText("启用系统声音"),
+                                                  GyanisScribe::Base::uiText("关掉只是本轮录屏不带这一路声音，设备选择不会丢"));
+        form                   = addSettingsSection(form, GyanisScribe::Base::uiText("音频"));
+        form->addRow(GyanisScribe::Base::uiText("启用麦克风"), microphoneCheck);
         form->addRow(iconRow(m_icons, m_theme, "Microphone", GyanisScribe::Base::uiText("麦克风")), microphoneCombo);
+        form->addRow(GyanisScribe::Base::uiText("启用系统声音"), systemSoundCheck);
         form->addRow(iconRow(m_icons, m_theme, "SystemAudio", GyanisScribe::Base::uiText("系统声音")), systemSoundCombo);
 
         // 选到 GIF 就把取声那两格关掉、把帧率那一格的天花板收到 24：判据与 RecordingService 跳过取声
         // 用的是同一句，帧率上限与 validateRecorderConfig 同源（kMaximumGifFrameRate 一处真源）
         QObject::connect(formatCombo, &QComboBox::currentIndexChanged, formatCombo,
-                         [this, formatCombo, frameRateSpin, microphoneCombo, systemSoundCombo](int)
+                         [this, formatCombo, frameRateSpin, microphoneCombo, systemSoundCombo, microphoneCheck, systemSoundCheck](int)
                          {
-                             applyAudioAvailability(*formatCombo, *microphoneCombo, *systemSoundCombo);
+                             applyAudioAvailability(*formatCombo, *microphoneCombo, *systemSoundCombo, *microphoneCheck, *systemSoundCheck);
                              applyFrameRateAvailability(*formatCombo, *frameRateSpin, m_settings);
                          });
-        applyAudioAvailability(*formatCombo, *microphoneCombo, *systemSoundCombo);
+        // 开关自己也要重算一次：否则勾掉一路之后那一格设备要等到下次改格式才灰，中间这段时间选它不起作用
+        QObject::connect(microphoneCheck, &QCheckBox::toggled, microphoneCheck, [formatCombo, microphoneCombo, systemSoundCombo, microphoneCheck, systemSoundCheck](bool)
+                         { applyAudioAvailability(*formatCombo, *microphoneCombo, *systemSoundCombo, *microphoneCheck, *systemSoundCheck); });
+        QObject::connect(systemSoundCheck, &QCheckBox::toggled, systemSoundCheck, [formatCombo, microphoneCombo, systemSoundCombo, microphoneCheck, systemSoundCheck](bool)
+                         { applyAudioAvailability(*formatCombo, *microphoneCombo, *systemSoundCombo, *microphoneCheck, *systemSoundCheck); });
+        applyAudioAvailability(*formatCombo, *microphoneCombo, *systemSoundCombo, *microphoneCheck, *systemSoundCheck);
         applyFrameRateAvailability(*formatCombo, *frameRateSpin, m_settings);
         return page;
     }
