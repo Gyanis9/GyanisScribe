@@ -75,6 +75,14 @@ namespace GyanisScribe::Gui
         [[nodiscard]] RecordingToolbarOptions options() const;
 
         /**
+         * @brief 用户真挑的帧率，跟 GIF 当下的上限无关
+         * @return 夹取前用户挑的那一档；没被夹时就是缓存里的值
+         * @details 回写设置的人要的是这一条：GIF 的 24 只是这一档能录多少，不是用户改了主意，
+         *          存成长期偏好就会把 30 永久压成 24。建会话的人该读 `options()`（那边给的是能录的值）。
+         */
+        [[nodiscard]] int preferredFrameRate() const noexcept;
+
+        /**
          * @brief 从外面整体换一套值
          * @param options 新的那一套
          * @details 换完要重跑置灰：从 MP4 换成 GIF 时，「两个声音点不动」必须当场生效，

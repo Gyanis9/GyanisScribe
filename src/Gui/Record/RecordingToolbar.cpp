@@ -177,6 +177,12 @@ namespace GyanisScribe::Gui
         return optionsFromControls();
     }
 
+    int RecordingToolbar::preferredFrameRate() const noexcept
+    {
+        // 夹取前记下的意图优先；没被夹过就照缓存说
+        return m_frameRateIntent > 0 ? m_frameRateIntent : m_options.frameRate;
+    }
+
     void RecordingToolbar::setOptions(const RecordingToolbarOptions &options)
     {
         m_options = options;

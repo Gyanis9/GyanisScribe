@@ -239,6 +239,31 @@ TEST_F(RecordingToolbarFixture, GifFrameRateClampIsReversible)
 }
 
 /**
+ * @brief 钉住「能录多少帧」与「用户挑了多少帧」是两条读路，谁问谁拿对
+ * @details 建会话要的是能录的值（`options()`）：GIF 撑不住 30，`RecorderConfig` 会硬拒 >24。
+ *          回写设置要的是用户真挑的值（`preferredFrameRate()`）：把 GIF 的临时上限存成长期偏好，
+ *          用户下次录 MP4 就只剩 24 了。两条读路都得当场给出各自的答案。
+ */
+TEST_F(RecordingToolbarFixture, PreferredFrameRateSurvivesTheClamp)
+{
+    auto  toolbar   = makeToolbar(defaultOptions());
+    auto *frameRate = controlOf<QSpinBox>(*toolbar, QStringLiteral("帧率"));
+    ASSERT_NE(frameRate, nullptr) << "工具栏上该有帧率输入框";
+
+    frameRate->setValue(30);
+    ASSERT_EQ(toolbar->preferredFrameRate(), 30) << "MP4 下用户挑的 30 就该是 30";
+
+    auto gifOptions   = toolbar->options();
+    gifOptions.format = OutputFormat::Gif;
+    toolbar->setOptions(gifOptions);
+    EXPECT_EQ(toolbar->options().frameRate, GyanisScribe::Core::kMaximumGifFrameRate) << "options() 该报这一档真能录的值";
+    EXPECT_EQ(toolbar->preferredFrameRate(), 30) << "preferredFrameRate() 该留住用户挑的 30，不许被 GIF 的 24 顶掉";
+
+    frameRate->setValue(20);
+    EXPECT_EQ(toolbar->preferredFrameRate(), 20) << "用户在 GIF 里亲手拨到 20，那就是新的意图";
+}
+
+/**
  * @brief 钉住没配设备的那一格置灰、但不改勾选状态
  * @details 置灰只是「现在录不了这条声」，不是「用户不想要这条声」：
  *          把勾抹掉，用户去设置里补完设备回来，还得自己想起来再勾一次。
