@@ -65,6 +65,11 @@ namespace GyanisScribe::App
 
     bool RecordingRegionController::begin()
     {
+        // 交接窗口里两个窗口已经送走、协调器还没起录：这一按当已接管，不收层也不叠层。
+        // 这里不能改判 isLayerActive()：层真挂着时要按取消走下面那一段（spec 4.1）
+        if (m_handoffPending)
+            return true;
+
         // 层还挂着时再来一次：按取消处理，免得叠出第二层
         if (!m_overlay.isNull())
         {
@@ -162,6 +167,11 @@ namespace GyanisScribe::App
         return !m_overlay.isNull() && m_overlay->isVisible();
     }
 
+    bool RecordingRegionController::isLayerActive() const noexcept
+    {
+        return !m_overlay.isNull() || !m_toolbar.isNull() || m_handoffPending;
+    }
+
     QScreen *RecordingRegionController::targetScreen() const
     {
         if (QScreen *const atCursor = Core::screenAtGlobalPoint(QCursor::pos()); atCursor != nullptr)
@@ -223,12 +233,16 @@ namespace GyanisScribe::App
         if (options.mode == Core::RecordMode::Region)
             request.region = selection;
 
+        // 从这一刻起两个窗口已经要被送走、协调器又还没起录：标记交接在途，
+        // 期间再按热键不会再叠一层，桌面互斥门禁也照旧判「占着」
+        m_handoffPending = true;
         teardown();
 
         // 藏窗之后合成器还要一两帧才把旧内容撤掉，服务在倒计时期间就开始抓帧
         QTimer::singleShot(kOverlaySettleDelayMs, this,
                            [this, request]
                            {
+                               m_handoffPending   = false;
                                const auto started = m_coordinator.startRecording(request);
                                if (!started)
                                    Base::Logger::warning(std::format("选区控制器没能把这一轮交出去：{}（{}）", started.error().message, static_cast<int>(started.error().code)));

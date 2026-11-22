@@ -800,9 +800,9 @@ namespace GyanisScribe::Main
                     return;
                 }
                 // 与元素拾取同一套互斥门禁：清场会改桌面并把遮罩铺满屏，
-                // 截图、录屏与回溯任一件没结束都先挡住
+                // 截图、录屏与回溯任一件没结束都先挡住；选区层还在（含已点开始、等起录的那 100ms）也算占着桌面
                 if (m_capture->isCaptureFlowActive() || m_capture->isDelayPending() || m_capture->annotationWindow().isVisible() || m_recordingActive ||
-                    m_rewind->isPickerVisible())
+                    m_recordingRegion->isLayerActive() || m_rewind->isPickerVisible())
                 {
                     notifyUser(desktopBusyMessage(), GyanisScribe::Gui::ToastKind::Information);
                     return;
@@ -823,9 +823,10 @@ namespace GyanisScribe::Main
                 }
                 // 元素拾取会铺满屏一层遮罩并走截图流程：截图、录屏与回溯任一件没结束都先挡住。
                 // 整屏、上次选区与空白画布这几路不开流程标志，标注窗已经立起来时同样算没收场；
-                // 延时截图还在倒计时时流程标志也还没立，但再过几秒遮罩就会铺满屏
+                // 延时截图还在倒计时时流程标志也还没立，但再过几秒遮罩就会铺满屏；
+                // 选区层还在（含已点开始、等起录的那 100ms）也算占着桌面
                 if (m_capture->isCaptureFlowActive() || m_capture->isDelayPending() || m_capture->annotationWindow().isVisible() || m_recordingActive ||
-                    m_rewind->isPickerVisible())
+                    m_recordingRegion->isLayerActive() || m_rewind->isPickerVisible())
                 {
                     notifyUser(desktopBusyMessage(), GyanisScribe::Gui::ToastKind::Information);
                     return;
@@ -849,9 +850,10 @@ namespace GyanisScribe::Main
                     m_stepRecorder->toggleRecording();
                     return;
                 }
-                // 截图、录屏与回溯都在占用桌面：控制条压上去会把它们记进步骤或把遮罩拍进截图
+                // 截图、录屏与回溯都在占用桌面：控制条压上去会把它们记进步骤或把遮罩拍进截图；
+                // 选区层还在（含已点开始、等起录的那 100ms）也算占着桌面
                 if (m_capture->isCaptureFlowActive() || m_capture->isDelayPending() || m_capture->annotationWindow().isVisible() || m_recordingActive ||
-                    m_rewind->isPickerVisible())
+                    m_recordingRegion->isLayerActive() || m_rewind->isPickerVisible())
                 {
                     notifyUser(desktopBusyMessage(), GyanisScribe::Gui::ToastKind::Information);
                     return;

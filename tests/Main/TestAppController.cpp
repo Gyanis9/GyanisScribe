@@ -26,6 +26,8 @@
 #include "Gui/Pick/ColorPickerOverlay.h"
 #include "Gui/Pin/PinWindow.h"
 #include "Gui/Record/RecordingHud.h"
+#include "Gui/Record/RecordingRegionOverlay.h"
+#include "Gui/Record/RecordingToolbar.h"
 #include "Gui/Rewind/RewindPickerWindow.h"
 #include "Main/AppController.h"
 
@@ -1364,6 +1366,7 @@ namespace GyanisScribe
         const auto before = visibleToastBubbles();
         m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
         EXPECT_FALSE(region->isOverlayVisibleForTesting()) << "录制范围是当前窗口，却铺出了选区层";
+        // 协调器起步前先摆出控制条，随后校验不过（离屏没有屏名）又把它收起——收起的是「藏」，销毁要等事件循环，所以这一刻它还数得到
         EXPECT_EQ(countTopLevelWindows<GyanisScribe::Gui::RecordingHud>(), 1) << "窗口档没回到旧路：协调器连控制条都没摆";
         EXPECT_TRUE(waitUntil([&] { return newToastText(before).contains(QStringLiteral("无法开始录屏")); })) << "窗口档没走旧路，起不来的原因也就没人说";
     }
@@ -1395,6 +1398,106 @@ namespace GyanisScribe
         m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
         EXPECT_FALSE(recording.isRecording()) << "录屏在跑时按录屏没停：这一按被选区层截走了";
         EXPECT_FALSE(region->isOverlayVisibleForTesting()) << "停止这一按又铺出了选区层";
+    }
+
+    /**
+     * @brief 钉住点了开始之后那 100ms 交接窗口里再按录屏不会叠出第二层
+     * @details 交接窗口里遮罩已经送走、协调器又还没起录：光看「层还挂着」或 isIdle() 两头都判不出「还占着」，
+     *          再按一次就会叠出一层没人管的遮罩，等 100ms 到点第一轮又照常起录。
+     *          这里在同一个事件循环里连按两下（中途不 pump），判的是交接跑完之后桌上没留下任何一层，
+     *          且这一按没被「请先框选」那一路挡回；交接一过再按必须恢复成铺层，否则标志就一直卡在「已接管」。
+     */
+    TEST_F(AppControllerFixture, RecordEntryDuringTheHandoffDoesNotStackASecondLayer)
+    {
+        m_recordingDirectory = m_root / "videos";
+        m_recordingCountdown = 0;
+        m_frameScreenName    = m_realScreenName;
+        makeController();
+        ASSERT_TRUE(m_settings->setValue(Core::kRecordScope, QStringLiteral("Region")).has_value());
+
+        auto *region = m_controller->recordingRegionControllerForTesting();
+        ASSERT_NE(region, nullptr) << "控制器里没有选区控制器，交接窗口这条判据没地方落";
+        auto &recording = m_controller->recordingCoordinatorForTesting();
+
+        const auto visibleOverlay = []() -> GyanisScribe::Gui::RecordingRegionOverlay *
+        {
+            for (auto *widget: QApplication::topLevelWidgets())
+            {
+                if (auto *candidate = qobject_cast<GyanisScribe::Gui::RecordingRegionOverlay *>(widget); candidate != nullptr && candidate->isVisible())
+                {
+                    return candidate;
+                }
+            }
+            return nullptr;
+        };
+        const auto visibleToolbar = []() -> GyanisScribe::Gui::RecordingToolbar *
+        {
+            for (auto *widget: QApplication::topLevelWidgets())
+            {
+                if (auto *candidate = qobject_cast<GyanisScribe::Gui::RecordingToolbar *>(widget); candidate != nullptr && candidate->isVisible())
+                {
+                    return candidate;
+                }
+            }
+            return nullptr;
+        };
+
+        m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+        ASSERT_TRUE(region->isOverlayVisibleForTesting()) << "头一按没铺出选区层，交接窗口无从谈起";
+        auto *overlay = visibleOverlay();
+        ASSERT_NE(overlay, nullptr) << "层铺出来了，遮罩却找不着";
+
+        // 框一块再点开始：不框的话「开始录制」是灰的，交接窗口根本不会开
+        const QPoint from{10, 10};
+        const QPoint to{60, 40};
+        QMouseEvent  press{QEvent::MouseButtonPress, QPointF{from}, QPointF{from}, Qt::LeftButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &press);
+        QMouseEvent move{QEvent::MouseMove, QPointF{to}, QPointF{to}, Qt::NoButton, Qt::LeftButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &move);
+        QMouseEvent release{QEvent::MouseButtonRelease, QPointF{to}, QPointF{to}, Qt::LeftButton, Qt::NoButton, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(overlay, &release);
+
+        auto *toolbar = visibleToolbar();
+        ASSERT_NE(toolbar, nullptr) << "遮罩铺出来了，工具栏却没露出来";
+        QPushButton *start = nullptr;
+        for (auto *button: toolbar->findChildren<QPushButton *>())
+        {
+            if (button->accessibleName() == QStringLiteral("开始录制"))
+            {
+                start = button;
+            }
+        }
+        ASSERT_NE(start, nullptr) << "工具栏里没有「开始录制」这一颗";
+        ASSERT_TRUE(start->isEnabled()) << "框过选区之后「开始录制」应当可点";
+
+        const auto before = visibleToastBubbles();
+        start->click();
+        EXPECT_TRUE(region->isLayerActive()) << "点了开始就该算「还占着桌面」：这一格正是派给在途交接期的";
+
+        // 交接窗口还没跑完就在同一轮里再按一次：这一按不该再叠一层，也不该把「请先框选」那条弹出来
+        m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+        EXPECT_FALSE(newToastText(before).contains(QStringLiteral("请先"))) << "交接期间这一按被选区层的空选区挡回了";
+
+        // 等那 100ms 交接跑完：离屏平台没有屏名，这一轮起不来（原因归协调器说），但交接本身要真的交出去
+        const auto handedOff = [&] { return recording.isRecording() || newToastText(before).contains(QStringLiteral("无法开始录屏")); };
+        ASSERT_TRUE(waitUntil(handedOff)) << "交接窗口跑完之后既没起录也没交回原因：这一按根本没走到协调器";
+
+        // 交接送走的那一层走的是「藏」+ deleteLater：派发掉 DeferredDelete 它才真的从 topLevelWidgets 里消失，
+        // 派发之前数得到的是它，不是第二层——交接期间那一按若是叠了层，这里就会多出第二套
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        EXPECT_EQ(countTopLevelWindows<GyanisScribe::Gui::RecordingRegionOverlay>(), 0) << "交接期间再按一次，桌上留下了一层没人管的遮罩";
+        EXPECT_EQ(countTopLevelWindows<GyanisScribe::Gui::RecordingToolbar>(), 0) << "交接期间再按一次，桌上留下了一套没人管的工具栏";
+        EXPECT_FALSE(region->isLayerActive()) << "交接跑完之后层还判「占着桌面」：在途标志没复位";
+
+        // 收尾：交接一过这一按必须恢复成铺层（标志清掉了才有这一步），再按一次收起，别留给后面的用例
+        m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+        EXPECT_TRUE(region->isOverlayVisibleForTesting()) << "交接跑完之后再按录屏铺不出层：在途标志卡在「已接管」";
+        m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+        EXPECT_FALSE(region->isOverlayVisibleForTesting()) << "第二次按没把层收起";
+
+        // 收尾：收层同样只「藏」不删，派发掉 DeferredDelete，别把窗口留给后面的用例去数
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        EXPECT_EQ(countTopLevelWindows<GyanisScribe::Gui::RecordingRegionOverlay>(), 0) << "收尾没把遮罩收干净";
     }
 
     /**

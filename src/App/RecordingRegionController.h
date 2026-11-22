@@ -98,6 +98,14 @@ namespace GyanisScribe
              */
             [[nodiscard]] bool isOverlayVisibleForTesting() const noexcept;
 
+            /**
+             * @brief 这一层还占着桌面没有
+             * @return 遮罩或工具栏还挂着，或已点开始、正在等起录的那一段交接窗口，都为 true
+             * @details 交接窗口里两个窗口已经被送走、协调器也还没起录，光看可见性两头都判不出「还占着」；
+             *          入口的互斥门禁与「再按一次」的守卫都读这一条，免得那 100ms 里叠出第二层。
+             */
+            [[nodiscard]] bool isLayerActive() const noexcept;
+
         signals:
             /**
              * @brief 要出给用户的话
@@ -153,6 +161,7 @@ namespace GyanisScribe
             Core::ISettingsStore           &m_settings;    ///< 设置库，不拥有
             Gui::IconProvider              &m_icons;       ///< 图标来源，不拥有
 
+            bool                                  m_handoffPending = false; ///< 已点开始、正在等那 100ms 交接窗口起录
             QPointer<QScreen>                     m_screen;  ///< begin() 时钉住的目标屏，之后不再重找
             QPointer<Gui::RecordingRegionOverlay> m_overlay; ///< 选区遮罩，收层即自毁，不拥有
             QPointer<Gui::RecordingToolbar>       m_toolbar; ///< 浮动工具栏，收层即自毁，不拥有
