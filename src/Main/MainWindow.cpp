@@ -1642,8 +1642,7 @@ namespace
      *          格式带得了声音时各管各的：关掉哪一路就灰它自己那格设备，不去动另一路。
      *          不动 tooltip——列不出设备时原因正挂在 tooltip 上，覆盖它就挤掉了那条信息。
      */
-    void applyAudioAvailability(const QComboBox &formatCombo, QComboBox &microphoneCombo, QComboBox &systemSoundCombo, QCheckBox &microphoneCheck,
-                                QCheckBox &systemSoundCheck)
+    void applyAudioAvailability(const QComboBox &formatCombo, QComboBox &microphoneCombo, QComboBox &systemSoundCombo, QCheckBox &microphoneCheck, QCheckBox &systemSoundCheck)
     {
         const auto parsed       = GyanisScribe::Core::parseRecordFormat(formatCombo.currentData().toString());
         const auto chosen       = parsed ? *parsed : GyanisScribe::Core::RecorderConfig{}.format;
