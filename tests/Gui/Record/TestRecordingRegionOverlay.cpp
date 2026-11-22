@@ -49,8 +49,9 @@ namespace
     class OverlayScreenSource final : public IScreenCaptureSource
     {
     public:
-        mutable int nonBlockingCalls = 0; ///< 非阻塞抓帧被调了几次
-        mutable int blockingCalls    = 0; ///< 阻塞抓帧被调了几次
+        bool        nonBlockingSupported = true; ///< 这个来源会不会真非阻塞取帧
+        mutable int nonBlockingCalls     = 0;     ///< 非阻塞抓帧被调了几次
+        mutable int blockingCalls        = 0;     ///< 阻塞抓帧被调了几次
 
         [[nodiscard]] Expected<CapturedImage> grabScreen(const QString &screenName) const override
         {
@@ -62,6 +63,11 @@ namespace
         {
             static_cast<void>(windowHandle);
             return frame(QStringLiteral("screen0"));
+        }
+
+        [[nodiscard]] bool supportsNonBlockingGrab() const noexcept override
+        {
+            return nonBlockingSupported;
         }
 
         [[nodiscard]] Expected<CapturedImage> tryGrabScreenNonBlocking(const QString &screenName) const override
@@ -241,12 +247,10 @@ namespace
 
         overlay->setInitialRegion(QRect{-50, -50, 100, 100});
 
-        const QRect region = overlay->selectedRegion();
-        const QRect bounds{QPoint{0, 0}, overlay->size()};
-        EXPECT_GE(region.left(), bounds.left()) << "初始选区的左边跑到屏幕外了";
-        EXPECT_GE(region.top(), bounds.top()) << "初始选区的上边跑到屏幕外了";
-        EXPECT_LE(region.right(), bounds.right()) << "初始选区的右边越过屏幕了";
-        EXPECT_LE(region.bottom(), bounds.bottom()) << "初始选区的下边越过屏幕了";
+        // 直接钉住夹完的那一块：{-50,-50,100,100} 与屏幕相交就是 0,0 起 50×50。
+        // 只写「在界内」是不够的——空矩形也在界内，参数被整个忽略时照样能过。
+        EXPECT_EQ(overlay->selectedRegion(), QRect(0, 0, 50, 50))
+            << "初始选区没按与屏幕的交集夹回来，录屏拿到的区域和遮罩上看到的不是一块";
     }
 
     /**
@@ -332,6 +336,12 @@ namespace
         EXPECT_EQ(overlay->mode(), RecordMode::FullScreen);
         EXPECT_EQ(overlay->selectedRegion(), saved) << "切到整屏模式把已选的区域清掉了";
 
+        // 整屏模式屏幕上没有选区框，拖拽改的是看不见的东西：必须一点不动
+        pressAt(*overlay, QPoint{60, 60});
+        moveWhileHolding(*overlay, QPoint{260, 200});
+        releaseAt(*overlay, QPoint{260, 200});
+        EXPECT_EQ(overlay->selectedRegion(), saved) << "整屏模式下拖拽偷偷改了选区，切回区域模式会看到一块没框过的地方";
+
         overlay->setMode(RecordMode::Region);
         EXPECT_EQ(overlay->mode(), RecordMode::Region);
         EXPECT_EQ(overlay->selectedRegion(), saved) << "切回区域模式没恢复原来的选区";
@@ -353,6 +363,7 @@ namespace
 
         EXPECT_FALSE(overlay->isLivePreviewRunningForTesting()) << "排除失败还在按 33ms 抓帧，遮罩自己会被录进画面";
         EXPECT_EQ(source.nonBlockingCalls, 0) << "排除失败仍然去调了非阻塞抓帧";
+        EXPECT_EQ(source.blockingCalls, 1) << "放弃实时取景之后连一张静帧都没取，遮罩底下会是一片纯黑而不是屏幕";
 
         pressAt(*overlay, QPoint{30, 30});
         moveWhileHolding(*overlay, QPoint{130, 110});
@@ -362,5 +373,46 @@ namespace
         const QRect bounds{QPoint{0, 0}, overlay->size()};
         EXPECT_FALSE(region.isEmpty()) << "没有实时取景之后连框选也废了";
         EXPECT_TRUE(bounds.contains(region)) << "框出来的区域越过了遮罩自己的边界";
+    }
+
+    /**
+     * @brief 排除得掉自己、且取帧源真能非阻塞取帧时，实时取景要跑起来
+     * @details 这两条都成立才允许实时：缺了前一格，底图里套着遮罩自己；
+     *          缺了后一格，每一跳都退化成阻塞抓屏，框选时鼠标一顿一顿的。
+     *          这是唯一的正路，没有它，启停条件无论怎么写都测不出来。
+     */
+    TEST_F(RecordingRegionOverlayFixture, LivePreviewRunsWhenExclusionAndNonBlockingGrabBothWork)
+    {
+        OverlayScreenSource source;
+        source.nonBlockingSupported = true;
+        OverlayPlatform platform{true};
+        const auto      overlay = makeOverlay(source, platform);
+
+        overlay->show();
+        QCoreApplication::processEvents();
+
+        EXPECT_EQ(platform.excludeCalls, 1) << "遮罩没去要求把自己排除在捕获之外";
+        EXPECT_TRUE(overlay->isLivePreviewRunningForTesting()) << "两条前提都成立却没开实时取景，用户看到的是静止的旧画面";
+    }
+
+    /**
+     * @brief 取帧源不会非阻塞取帧时，宁可用一张静帧也不许开实时
+     * @details 默认的 tryGrabScreenNonBlocking 会退回阻塞的 grabScreen；
+     *          区域选择期间每 33ms 在界面线程上做一次几十毫秒的阻塞抓屏，拖框会卡成幻灯片。
+     *          所以此时连一次非阻塞抓帧都不该发起，静帧只取一张。
+     */
+    TEST_F(RecordingRegionOverlayFixture, BlockingOnlySourceSkipsLivePreviewAndTakesOneStaticFrame)
+    {
+        OverlayScreenSource source;
+        source.nonBlockingSupported = false;
+        OverlayPlatform platform{true};
+        const auto      overlay = makeOverlay(source, platform);
+
+        overlay->show();
+        QCoreApplication::processEvents();
+
+        EXPECT_FALSE(overlay->isLivePreviewRunningForTesting()) << "取帧源只能阻塞抓屏，却还是开了 33ms 实时取景";
+        EXPECT_EQ(source.nonBlockingCalls, 0) << "明知会退化成阻塞抓屏，还去调了非阻塞抓帧";
+        EXPECT_EQ(source.blockingCalls, 1) << "放弃实时取景时没取那张唯一的静帧，底图是一片纯黑";
     }
 } // namespace

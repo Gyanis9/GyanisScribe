@@ -88,9 +88,6 @@ namespace GyanisScribe::Gui
         /// 选中的区域，遮罩内的逻辑坐标；整屏模式下仍返回上一次选中的那一块
         [[nodiscard]] QRect selectedRegion() const noexcept;
 
-        /// 停掉实时取景。给用例一个确定的落点：取景只该在允许的时候跑
-        void stopLivePreviewForTesting();
-
         /// 实时取景此刻在不在跑
         [[nodiscard]] bool isLivePreviewRunningForTesting() const noexcept;
 

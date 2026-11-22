@@ -78,11 +78,6 @@ namespace GyanisScribe::Gui
         return m_region;
     }
 
-    void RecordingRegionOverlay::stopLivePreviewForTesting()
-    {
-        m_timer->stop();
-    }
-
     bool RecordingRegionOverlay::isLivePreviewRunningForTesting() const noexcept
     {
         return m_timer->isActive();
@@ -137,12 +132,13 @@ namespace GyanisScribe::Gui
         if (!m_previewProbed)
         {
             m_previewProbed = true;
-            // 自己得先被排除在捕获之外，否则底图里会套着一个自己，越看越糊
+            // 两条都得成立：自己得被排除在捕获之外，否则底图里套着一个自己，越看越糊；
+            // 取帧源得真能非阻塞取帧，否则默认实现会退回阻塞抓屏，取景期间每 33ms 卡一次界面
             const bool excluded = m_integration.capabilities().captureExclusion &&
                                   m_integration.excludeWindowFromCapture(static_cast<quintptr>(winId()));
-            if (excluded)
-                m_liveAllowed = true;
-            else
+            // 排除成功才谈得上实时；取帧源不会非阻塞取帧时也不做，否则定时器每一跳都退化成阻塞抓屏
+            m_liveAllowed = excluded && m_source.supportsNonBlockingGrab();
+            if (!m_liveAllowed)
                 takeStaticBackdrop();
         }
 
@@ -223,6 +219,13 @@ namespace GyanisScribe::Gui
             return;
         }
 
+        // 整屏模式下屏幕上没有选区框可看，拖拽改的是看不见的东西：一律不认
+        if (m_mode == Core::RecordMode::FullScreen)
+        {
+            QWidget::mousePressEvent(event);
+            return;
+        }
+
         const QPoint point = event->position().toPoint();
         const QRect  bounds = limit();
         m_dragFrom = point;
@@ -240,6 +243,13 @@ namespace GyanisScribe::Gui
 
     void RecordingRegionOverlay::mouseMoveEvent(QMouseEvent *event)
     {
+        // 同上：整屏模式不认拖拽，光标也不按把手变
+        if (m_mode == Core::RecordMode::FullScreen)
+        {
+            QWidget::mouseMoveEvent(event);
+            return;
+        }
+
         const QPoint point = event->position().toPoint();
         const QRect  bounds = limit();
 
