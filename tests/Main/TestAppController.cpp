@@ -3001,6 +3001,9 @@ namespace GyanisScribe
         m_recordingDirectory = m_root / "videos";
         m_recordingCountdown = 0;
         makeController();
+        // 录制范围缺键时默认走选区层，那一按就停在遮罩上、叫不到协调器；这一格钉的是旧路那条接线，
+        // 所以把范围钉成窗口档（选区层不管这一档），与 RecordEntryFallsBackForWindowScope 同一个前提
+        ASSERT_TRUE(m_settings->setValue(Core::kRecordScope, QStringLiteral("Window")).has_value());
 
         auto *window = mainWindowOnDesk();
         ASSERT_NE(window, nullptr) << "没有托盘的环境里主窗口该自己现身，这条用例就指着它的动作条";
