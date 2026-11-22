@@ -264,6 +264,30 @@ TEST_F(RecordingToolbarFixture, PreferredFrameRateSurvivesTheClamp)
 }
 
 /**
+ * @brief 钉住「整套换值」是事实声明：夹取时留下的旧快照不许回头盖掉调用方给的值
+ * @details 夹着的时候有人调 `setOptions()` 换一整套（例如 Task 5 的控制器把设置里的值铺回来），
+ *          那一套里的帧率就是最新事实；夹取前记下的 30 已经过期，再拿它去还原就是把调用方的值吞掉。
+ */
+TEST_F(RecordingToolbarFixture, SetOptionsOverridesAStaleClampSnapshot)
+{
+    auto  toolbar   = makeToolbar(defaultOptions());
+    auto *frameRate = controlOf<QSpinBox>(*toolbar, QStringLiteral("帧率"));
+    ASSERT_NE(frameRate, nullptr) << "工具栏上该有帧率输入框";
+
+    frameRate->setValue(30);
+    auto gifOptions   = toolbar->options();
+    gifOptions.format = OutputFormat::Gif;
+    toolbar->setOptions(gifOptions);
+    ASSERT_EQ(toolbar->preferredFrameRate(), 30) << "夹取前该记下 30，后面的断言才有意义";
+
+    auto replacement      = toolbar->options();
+    replacement.frameRate = 15;
+    toolbar->setOptions(replacement);
+    EXPECT_EQ(frameRate->value(), 15) << "控件没照调用方给的值走";
+    EXPECT_EQ(toolbar->preferredFrameRate(), 15) << "夹取时记下的 30 盖掉了调用方给的 15";
+}
+
+/**
  * @brief 钉住没配设备的那一格置灰、但不改勾选状态
  * @details 置灰只是「现在录不了这条声」，不是「用户不想要这条声」：
  *          把勾抹掉，用户去设置里补完设备回来，还得自己想起来再勾一次。

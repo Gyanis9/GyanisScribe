@@ -185,6 +185,13 @@ namespace GyanisScribe::Gui
 
     void RecordingToolbar::setOptions(const RecordingToolbarOptions &options)
     {
+        // 调用方整套换值、且帧率和当前显示的不一样，那一套就是最新事实：夹取时记下的旧快照到此过期。
+        // 反过来，把刚读到的值（GIF 下是夹断后的 24）原样送回来不算改主意——
+        // 否则「读出来、换格式、送回去」这一圈会把用户挑的 30 丢掉
+        if (options.frameRate != m_frameRate->value())
+        {
+            m_frameRateIntent = 0;
+        }
         m_options = options;
         applyOptionsToControls();
         // 换完整套要立刻重跑置灰：从 MP4 换到 GIF 时，两个声音开关必须当场点不动
@@ -283,9 +290,10 @@ namespace GyanisScribe::Gui
 
         m_startButton->setEnabled(currentMode() != Core::RecordMode::Region || m_regionAvailable);
 
-        // 缓存存的是用户真挑的那一档（夹取前记下的 30），控件上显示的仍是这一档能用的 24：
-        // 谁拿 options() 去建这一轮的录制参数，看到的是能用的值；谁把 options() 回写设置，
-        // 也不该被 GIF 的临时上限改掉长期偏好
+        // 缓存里留的是用户真挑的那一档（夹取前记下的 30），控件上显示的仍是这一档能用的 24：
+        // 类内靠它把意图带到下一次还原，所以缓存不能被夹断的值盖掉。
+        // 建会话的人读 options()（拿能用的值）；回写设置的人必须读 preferredFrameRate()——
+        // GIF 下 options().frameRate 就是 24，拿它写设置会把长期偏好压成 24
         m_options           = optionsFromControls();
         m_options.frameRate = m_frameRateIntent != 0 ? m_frameRateIntent : m_options.frameRate;
     }
