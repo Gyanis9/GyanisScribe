@@ -74,7 +74,10 @@ namespace GyanisScribe::Gui
     {
         setWindowTitle(uiText("录屏工具栏"));
         setAccessibleName(uiText("录屏工具栏"));
-        setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+        // 不接焦点：Esc 只由遮罩处理，工具栏一旦能被激活，用户碰一下它上面的格子，
+        // 键盘就落过去，层从此收不掉
+        setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus);
+        setAttribute(Qt::WA_ShowWithoutActivating);
         setObjectName(QStringLiteral("recordingToolbarRoot"));
         setAttribute(Qt::WA_TranslucentBackground);
         setAutoFillBackground(false);

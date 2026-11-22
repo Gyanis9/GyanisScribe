@@ -13,6 +13,7 @@
 #include "Core/Record/RecorderConfig.h"
 #include "Core/Settings/SettingsKeys.h"
 #include "Core/Settings/SettingsStore.h"
+#include "Gui/Annotation/AnnotationToolbarGeometry.h"
 #include "Gui/Controls/Toast.h"
 #include "Gui/Record/RecordingRegionOverlay.h"
 #include "Gui/Record/RecordingToolbar.h"
@@ -20,6 +21,7 @@
 #include "Platform/IPlatformIntegration.h"
 #include "Plugins/Recording/RecordingService.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QColor>
 #include <QCoreApplication>
@@ -35,8 +37,13 @@
 #include <QRect>
 #include <QScreen>
 #include <QSize>
+#include <QSpinBox>
 #include <QString>
+#include <QToolButton>
+#include <QVariant>
 #include <QWidget>
+
+#include <QTest>
 
 #include <gtest/gtest.h>
 
@@ -59,6 +66,7 @@ using GyanisScribe::Base::Expected;
 using GyanisScribe::Core::IRecordingEncoder;
 using GyanisScribe::Core::IScreenCaptureSource;
 using GyanisScribe::Core::RecorderConfig;
+using GyanisScribe::Core::RecordMode;
 using GyanisScribe::Core::SettingsStore;
 using GyanisScribe::Gui::IconProvider;
 using GyanisScribe::Gui::RecordingRegionOverlay;
@@ -74,10 +82,12 @@ namespace
 
     std::unique_ptr<QApplication> application;
 
-    /// 离屏平台默认那块屏没有名字，而设置校验要求屏名非空，所以自备一块有名字的屏
+    /// 离屏平台默认那块屏没有名字，而设置校验要求屏名非空，所以自备一块有名字的屏。
+    /// 原点故意不在 (0,0)：遮罩给的是屏内局部坐标，摆放工具栏用的却是全局坐标，
+    /// 屏原点为零时两种坐标恰好重合，这一类错位就再也测不出来了
     constexpr char kScreensConfigJson[] = R"({ "synchronousWindowSystemEvents": false, "windowFrameMargins": true,
         "screens": [
-            {"name": "screen-main", "x": 0, "y": 0, "width": 800, "height": 600, "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1.0}
+            {"name": "screen-main", "x": 120, "y": 80, "width": 800, "height": 600, "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1.0}
         ] })";
 
     /// 本可执行体的离屏屏配置文件名，TearDownTestSuite 负责删掉
@@ -251,9 +261,10 @@ namespace
     /**
      * @brief 在按钮上按一下
      * @param target 目标按钮
-     * @details 按下与松开两半都要发：QPushButton 只在松开时才发 clicked。
+     * @details 按下与松开两半都要发：QAbstractButton 只在松开时才发 clicked。
+     *          工具栏的模式格是 QToolButton，也走这一条。
      */
-    void clickOn(QPushButton *const target)
+    void clickOn(QAbstractButton *const target)
     {
         const QPointF where{5.0, 5.0};
         QMouseEvent   press{QEvent::MouseButtonPress, where, where, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
@@ -588,6 +599,34 @@ namespace
     }
 
     /**
+     * @brief 工具栏按全局坐标贴在那段选区的下边
+     * @details 遮罩铺满整块屏，它给的选区是屏内局部坐标；摆放用的是屏的可用区，那是全局坐标。
+     *          两块坐标混着算时，屏原点不为零的机器上工具栏会跑到屏幕外面去（这里钉的就是那一步换算）。
+     */
+    TEST_F(RecordingRegionControllerFixture, ToolbarHangsBelowTheSelectionInGlobalCoordinates)
+    {
+        QScreen *const screen = QGuiApplication::primaryScreen();
+        ASSERT_NE(screen, nullptr) << "离屏平台该有一块屏";
+        m_controller->pinned = screen;
+
+        ASSERT_TRUE(m_controller->begin());
+        RecordingRegionOverlay *const overlay = visibleOverlay();
+        ASSERT_NE(overlay, nullptr) << "begin 为真时遮罩就该露出来";
+        ASSERT_GE(overlay->width(), kDragTo.x() + 1);
+        ASSERT_GE(overlay->height(), kDragTo.y() + 1);
+
+        dragOn(*overlay, kDragFrom, kDragTo);
+        RecordingToolbar *const toolbar = visibleToolbar();
+        ASSERT_NE(toolbar, nullptr) << "遮罩露出来时工具栏也该露出来";
+
+        const QRect expected = QRect{kDragFrom, kDragTo}.normalized().translated(screen->geometry().topLeft());
+        const QRect frame    = toolbar->geometry();
+
+        EXPECT_EQ(frame.top(), expected.bottom() + 1 + GyanisScribe::Gui::kToolbarGap) << "工具栏该贴在全屏坐标下这段选区的下边";
+        EXPECT_TRUE(screen->availableGeometry().contains(frame)) << "工具栏该整块落在屏的可用区里";
+    }
+
+    /**
      * @brief GIF 这一档不把夹断的值写回设置
      * @details 工具栏在 GIF 下把显示值压到 24，那只是「这一档录不了 30」；用户真挑的 30 要原样存住，
      *          否则在 GIF 下点一次开始，MP4 的默认帧率就被永久压成 24。这一轮本身仍要能起得来。
@@ -612,5 +651,97 @@ namespace
 
         m_coordinator->cancel();
         spinFor(kStopSettleMs);
+    }
+
+    /**
+     * @brief 从没动过「录制范围」下拉的用户也进得来
+     * @details 下拉的接线排在 setCurrentIndex 之后，没碰过它的人设置里根本没有这个键。
+     *          缺键要按文档默认档（整屏）起，而不是当成读不出来退回旧路径——那样绝大多数
+     *          用户永远看不到这一层。显式写了非法值仍按读不出来处理。
+     */
+    TEST_F(RecordingRegionControllerFixture, MissingScopeSettingFallsBackToTheDocumentedDefault)
+    {
+        ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordScope, QVariant{}).has_value());
+        const QString absentMarker = QStringLiteral("__absent__");
+        ASSERT_EQ(m_settings->stringValue(GyanisScribe::Core::kRecordScope, absentMarker), absentMarker) << "前提没造出来：这个键该是不存在的";
+
+        QScreen *const screen = QGuiApplication::primaryScreen();
+        ASSERT_NE(screen, nullptr) << "离屏平台该有一块屏";
+        m_controller->pinned = screen;
+
+        EXPECT_TRUE(m_controller->begin()) << "没动过录制范围下拉的用户也该进新层：缺键按文档默认档起";
+        RecordingRegionOverlay *const overlay = visibleOverlay();
+        ASSERT_NE(overlay, nullptr) << "begin 为真时遮罩就该露出来";
+        EXPECT_EQ(overlay->mode(), RecordMode::FullScreen) << "缺键的默认档是整屏";
+
+        RecordingToolbar *const toolbar = visibleToolbar();
+        ASSERT_NE(toolbar, nullptr) << "遮罩露出来时工具栏也该露出来";
+        QPushButton *const start = controlOf<QPushButton>(*toolbar, QStringLiteral("开始录制"));
+        ASSERT_NE(start, nullptr) << "工具栏里没有「开始录制」这一颗";
+        EXPECT_TRUE(start->isEnabled()) << "整屏档不需要选区，开始键该能点";
+    }
+
+    /**
+     * @brief 工具栏换档时遮罩跟着换
+     * @details 遮罩只在 begin 里收到过一次档位，之后工具栏换档若不同步，用户要么框不动
+     *          （整屏档点「录屏选区」）要么所见非所得（反方向）。这里两个方向各点一次，
+     *          顺带钉住开始键的灰与亮。
+     */
+    TEST_F(RecordingRegionControllerFixture, ToolbarModeSwitchesTheOverlay)
+    {
+        ASSERT_TRUE(m_controller->begin());
+        RecordingRegionOverlay *const overlay = visibleOverlay();
+        ASSERT_NE(overlay, nullptr) << "begin 为真时遮罩就该露出来";
+        RecordingToolbar *const toolbar = visibleToolbar();
+        ASSERT_NE(toolbar, nullptr) << "遮罩露出来时工具栏也该露出来";
+
+        QToolButton *const regionButton = controlOf<QToolButton>(*toolbar, QStringLiteral("录屏选区"));
+        ASSERT_NE(regionButton, nullptr) << "工具栏里没有「录屏选区」这一格";
+        QToolButton *const fullScreenButton = controlOf<QToolButton>(*toolbar, QStringLiteral("录屏整屏"));
+        ASSERT_NE(fullScreenButton, nullptr) << "工具栏里没有「录屏整屏」这一格";
+        QPushButton *const start = controlOf<QPushButton>(*toolbar, QStringLiteral("开始录制"));
+        ASSERT_NE(start, nullptr) << "工具栏里没有「开始录制」这一颗";
+
+        EXPECT_EQ(overlay->mode(), RecordMode::Region) << "存的是选区档，遮罩该以选区档起";
+        EXPECT_FALSE(start->isEnabled()) << "选区档还没框过，开始键该是灰的";
+
+        clickOn(fullScreenButton);
+        EXPECT_EQ(overlay->mode(), RecordMode::FullScreen) << "点了「录屏整屏」，遮罩不跟着切就既框不出也开不了";
+        EXPECT_TRUE(start->isEnabled()) << "整屏档不需要选区，开始键该能点";
+
+        clickOn(regionButton);
+        EXPECT_EQ(overlay->mode(), RecordMode::Region) << "点回「录屏选区」，遮罩要回到认得拖拽的那一档";
+        EXPECT_FALSE(start->isEnabled()) << "回到选区档又没选区，开始键该重新变灰";
+    }
+
+    /**
+     * @brief 工具栏抢不到焦点，Esc 一直能取消
+     * @details 遮罩是唯一处理 Esc 的那一层。工具栏一旦能被激活，用户碰一下它上面的格子，
+     *          键盘就落到工具栏，Esc 从此什么也不做。这里钉住两件事：工具栏不接焦点，
+     *          而且它露出来之后焦点仍在遮罩上、Esc 照样取消。
+     */
+    TEST_F(RecordingRegionControllerFixture, EscapeStillCancelsAfterTouchingTheToolbar)
+    {
+        ASSERT_TRUE(m_controller->begin());
+        RecordingRegionOverlay *const overlay = visibleOverlay();
+        ASSERT_NE(overlay, nullptr) << "begin 为真时遮罩就该露出来";
+        RecordingToolbar *const toolbar = visibleToolbar();
+        ASSERT_NE(toolbar, nullptr) << "遮罩露出来时工具栏也该露出来";
+
+        EXPECT_TRUE(toolbar->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus)) << "工具栏会接焦点，碰一下它 Esc 就失效了";
+        EXPECT_TRUE(toolbar->testAttribute(Qt::WA_ShowWithoutActivating)) << "工具栏显示时会激活自己，键盘就从遮罩上跑了";
+
+        QSpinBox *const countdown = controlOf<QSpinBox>(*toolbar, QStringLiteral("录制倒计时"));
+        ASSERT_NE(countdown, nullptr) << "工具栏里没有「录制倒计时」这一格";
+        // 用户碰一下工具栏上的格子：离屏平台不模拟窗口激活，抢不到焦点这件事由上面两条 flags 钉住，
+        // 这里只钉行为——碰过工具栏之后 Esc 照样收层
+        QTest::mouseClick(countdown, Qt::LeftButton, Qt::NoModifier, QPoint{5, 5});
+        QCoreApplication::processEvents();
+
+        QTest::keyClick(overlay, Qt::Key_Escape);
+
+        EXPECT_FALSE(m_controller->isOverlayVisibleForTesting()) << "工具栏露着时按 Esc 仍该收层";
+        EXPECT_FALSE(m_coordinator->isRecording());
+        EXPECT_TRUE(m_messages.empty());
     }
 } // namespace

@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -23,6 +24,7 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QString>
+#include <QToolButton>
 #include <QWidget>
 
 #include <memory>
@@ -98,8 +100,8 @@ namespace
         return nullptr;
     }
 
-    /// 按下再放开：QPushButton 的 clicked 要两半齐了才发，只发按下事件会让用例以为按钮没接上
-    void clickOn(QPushButton *target)
+    /// 按下再放开：QAbstractButton 的 clicked 要两半齐了才发，只发按下事件会让用例以为按钮没接上
+    void clickOn(QAbstractButton *target)
     {
         const QPointF where{5.0, 5.0};
         QMouseEvent   press{QEvent::MouseButtonPress, where, where, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
@@ -373,4 +375,44 @@ TEST_F(RecordingToolbarFixture, StartAndCancelEmitTheirSignals)
     clickOn(cancel);
     EXPECT_EQ(cancels, 1) << "按了取消却没发出取消请求";
     EXPECT_EQ(starts, 1) << "取消走成了开始，桌面上会多一段没人要的录像";
+}
+
+/**
+ * @brief 钉住两颗模式格真的换档，且换完要报出来
+ * @details 遮罩只听 optionsChanged 才知道工具栏换了档：这一格若只改了外观不报，
+ *          用户点了「录屏整屏」遮罩还是选区档，点「录屏选区」遮罩还是整屏档——两个方向都不对。
+ */
+TEST_F(RecordingToolbarFixture, ModeButtonsSwitchTheReportedMode)
+{
+    auto toolbar = makeToolbar(defaultOptions());
+
+    int reports = 0;
+    QObject::connect(toolbar.get(), &RecordingToolbar::optionsChanged, toolbar.get(), [&reports] { ++reports; });
+
+    auto *region     = controlOf<QToolButton>(*toolbar, QStringLiteral("录屏选区"));
+    auto *fullScreen = controlOf<QToolButton>(*toolbar, QStringLiteral("录屏整屏"));
+    ASSERT_NE(region, nullptr) << "工具栏上该有「录屏选区」这一格";
+    ASSERT_NE(fullScreen, nullptr) << "工具栏上该有「录屏整屏」这一格";
+    ASSERT_EQ(toolbar->options().mode, RecordMode::Region) << "前提没造出来：初值该是选区档";
+
+    clickOn(fullScreen);
+    EXPECT_EQ(toolbar->options().mode, RecordMode::FullScreen) << "点了「录屏整屏」，报出来的档还是选区";
+    EXPECT_EQ(reports, 1) << "换了档却没报 optionsChanged，遮罩那边不会跟着切";
+
+    clickOn(region);
+    EXPECT_EQ(toolbar->options().mode, RecordMode::Region) << "点回「录屏选区」，报出来的档还是整屏";
+    EXPECT_EQ(reports, 2) << "换回选区档也该报一次";
+}
+
+/**
+ * @brief 钉住工具栏不抢焦点
+ * @details Esc 只由遮罩处理。工具栏一旦能被激活，用户碰一下它上面的格子，键盘就落过去了，
+ *          Esc 从此什么也不做——层收不掉，开始键又是灰的，用户只能强杀。
+ */
+TEST_F(RecordingToolbarFixture, ToolbarDoesNotTakeFocus)
+{
+    auto toolbar = makeToolbar(defaultOptions());
+
+    EXPECT_TRUE(toolbar->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus)) << "工具栏会接焦点，碰一下它 Esc 就失效了";
+    EXPECT_TRUE(toolbar->testAttribute(Qt::WA_ShowWithoutActivating)) << "工具栏显示时会激活自己，键盘就从遮罩上跑了";
 }

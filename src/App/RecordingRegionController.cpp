@@ -77,8 +77,9 @@ namespace GyanisScribe::App
             return true;
         }
 
-        // 窗口范围与读不出来的档都交回旧路径：这里不替用户猜档
-        const auto scope = Core::parseRecordScope(m_settings.stringValue(Core::kRecordScope, QString{}));
+        // 缺键按文档默认档起：设置页那次接线排在 setCurrentIndex 之后，没碰过它的人设置里没有这个键，
+        // 当成读不出来退回旧路径就等于把绝大多数用户挡在新层外面。显式写了非法值仍按读不出来处理。
+        const auto scope = Core::parseRecordScope(m_settings.stringValue(Core::kRecordScope, QString::fromUtf8(std::string{Core::recordScopeText(Core::RecorderConfig{}.mode)})));
         if (!scope || *scope == Core::RecordMode::Window)
             return false;
 
@@ -152,8 +153,17 @@ namespace GyanisScribe::App
         QObject::connect(m_toolbar, &Gui::RecordingToolbar::optionsChanged, this,
                          [this]
                          {
-                             if (!m_toolbar.isNull() && !m_overlay.isNull())
-                                 m_toolbar->setRegionAvailable(!m_overlay->selectedRegion().isNull());
+                             if (m_toolbar.isNull() || m_overlay.isNull())
+                                 return;
+                             // 工具栏换档遮罩要跟着换：遮罩只在 begin 里收到过一次档位，
+                             // 之后不同步，用户要么框不出（整屏档点「录屏选区」）要么所见非所得
+                             const Core::RecordMode mode = m_toolbar->currentMode();
+                             if (m_overlay->mode() != mode)
+                             {
+                                 m_overlay->setMode(mode);
+                                 positionToolbar();
+                             }
+                             m_toolbar->setRegionAvailable(!m_overlay->selectedRegion().isNull());
                          });
         QObject::connect(m_overlay, &Gui::RecordingRegionOverlay::dismissed, this, &RecordingRegionController::handleCancel);
         QObject::connect(m_toolbar, &Gui::RecordingToolbar::cancelRequested, this, &RecordingRegionController::handleCancel);
@@ -267,7 +277,9 @@ namespace GyanisScribe::App
 
         const QRect available  = screen->availableGeometry();
         const bool  regionMode = !m_overlay.isNull() && m_overlay->mode() == Core::RecordMode::Region;
-        const QRect selection  = m_overlay.isNull() ? QRect{} : m_overlay->selectedRegion();
+        // 遮罩铺满整块屏，它给的选区是屏内局部坐标；available 与下面 setGeometry 用的都是全局坐标，
+        // 两边必须先对上，否则工具栏会按「选区相对屏左上」去算，跑到屏幕另一头
+        const QRect selection = m_overlay.isNull() ? QRect{} : m_overlay->selectedRegion().translated(screen->geometry().topLeft());
 
         // 空选区没有可参照的位置，placeToolbar 会直接判错，这一档走兜底
         if (!regionMode || selection.isNull())

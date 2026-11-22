@@ -38,7 +38,16 @@ add_executable(TestRecordingCoordinator
 target_link_libraries(TestRecordingCoordinator PRIVATE
         App
         GTest::gtest
-        GTest::gtest_main)
+        GTest::gtest_main
+        Qt6::Widgets
+        Qt6::Test)
+
+# QTest 在 Qt6Test 里，而共用产出目录的那份部署清单只摆产品要的几件；
+# 少了这一份 DLL，用例可执行体起不来会被发现那一步报成「测试没跑起来」
+add_custom_command(TARGET TestRecordingCoordinator POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:Qt6::Test>"
+        "$<TARGET_FILE_DIR:TestRecordingCoordinator>/")
 
 if (MSVC)
     target_compile_options(TestRecordingCoordinator PRIVATE /W4 /WX)

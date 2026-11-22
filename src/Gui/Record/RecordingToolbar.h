@@ -97,6 +97,14 @@ namespace GyanisScribe::Gui
          */
         void setRegionAvailable(bool available);
 
+        /**
+         * @brief 工具栏上当前选中的那一档录制范围
+         * @return 用户点的档；两个互斥按钮谁也没选中时退回最近一次的值
+         * @details 遮罩要跟着这一档换行为：不换成整屏档，用户框选区时鼠标事件被直接交给
+         *          QWidget，既框不出也开不了。
+         */
+        [[nodiscard]] Core::RecordMode currentMode() const;
+
     signals:
         /// 用户按了开始
         void startRequested();
@@ -128,9 +136,6 @@ namespace GyanisScribe::Gui
 
         /// 当前格式：读下拉框的数据，解析不了就退回最近一次的值
         [[nodiscard]] Core::OutputFormat currentFormat() const;
-
-        /// 当前模式：读两个互斥按钮，谁也没选中就退回最近一次的值
-        [[nodiscard]] Core::RecordMode currentMode() const;
 
         /// 任意一格改动后走这里：重跑置灰、刷新缓存、发 optionsChanged
         void onControlChanged();
