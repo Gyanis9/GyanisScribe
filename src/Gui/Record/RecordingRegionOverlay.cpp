@@ -58,6 +58,9 @@ namespace GyanisScribe::Gui
         if (m_mode == mode)
             return;
         m_mode = mode;
+        // 换模式就把光标复位：整屏模式下拖不动任何把手，别留着区域模式里那只拉伸手形骗人；
+        // 切回区域模式同理，鼠标一动就会重新按 gripAt 算出该是哪只
+        setCursor(Qt::CrossCursor);
         update(); // 区域保留不动：切回 Region 时用户不必重框
     }
 
