@@ -66,6 +66,7 @@ namespace GyanisScribe::App
     class PickCoordinator;
     class PinCoordinator;
     class RecordingCoordinator;
+    class RecordingRegionController;
     class RewindCoordinator;
     class StepRecorderCoordinator;
 } // namespace GyanisScribe::App
@@ -289,6 +290,14 @@ namespace GyanisScribe::Main
         [[nodiscard]] GyanisScribe::App::RecordingCoordinator &recordingCoordinatorForTesting() const noexcept;
 
         /**
+         * @brief 录屏选区这一层，仅供用例判「这一按到底铺了选区还是回了旧路」
+         * @return 本控制器持有的那一份，所有权不在调用方
+         * @note 铺没铺出来只有它自己说得清：覆盖窗是裸 QWidget，没有名可抓；
+         *       用例靠 isOverlayVisibleForTesting 判定，再据此区分「接管」与「放回旧路」。
+         */
+        [[nodiscard]] GyanisScribe::App::RecordingRegionController *recordingRegionControllerForTesting() const noexcept;
+
+        /**
          * @brief 步骤记录这一族，仅供用例驱动起停与判状态
          * @return 本控制器持有的那一份，所有权不在调用方
          * @note 热键与托盘两条入口都汇到同一个协调器；用例要判「按下去真的开始、再按真的停」，
@@ -392,6 +401,14 @@ namespace GyanisScribe::Main
         void captureScreenFromMenu(const QString &screenName);
 
         /**
+         * @brief 录屏入口的唯一出口：热键与托盘都走这里，先问选区层要不要接管
+         * @details 一轮已经在跑时不再铺选区层，直接交回协调器去停；否则先让选区层 begin()，
+         *          它说接管了（层已铺出或已提示没有屏幕）就到此为止，说放回旧路才落回协调器的 toggle()。
+         *          这道分岔留在控制器里，因为协调器只认起停，不认托盘、热键与步骤记录门禁。
+         */
+        void handleRecordEntry();
+
+        /**
          * @brief 热键层报回的一个动作
          * @param action 动作
          * @details 生产侧只有 actionTriggered 一条来路；用例经 handleHotkeyActionForTesting
@@ -434,6 +451,8 @@ namespace GyanisScribe::Main
         std::unique_ptr<GyanisScribe::Gui::IconProvider>              m_icons;         ///< 图标供给器，描边色跟主题
         std::unique_ptr<GyanisScribe::Gui::PinManager>                m_pins;          ///< 贴图管理器
         std::unique_ptr<GyanisScribe::App::RecordingCoordinator>      m_recording;     ///< 录屏这一族（配置、服务、控制条、倒计时）
+        // 声明在 m_recording 之后：析构逆序先收选区层，遮罩与控制条不会碰到已经拆掉的协调器
+        std::unique_ptr<GyanisScribe::App::RecordingRegionController> m_recordingRegion; ///< 录屏选区这一层（选区窗、浮动工具条、选完起录）
         std::unique_ptr<GyanisScribe::App::OcrCoordinator>            m_ocr;           ///< 识别这一族（后端选型、搬运工、结果窗）
         std::unique_ptr<GyanisScribe::App::TiledPrivacyScanner>       m_tiledPrivacy;  ///< 分带隐私扫描（长图切带逐带认、结果交回截图协调器）
         std::unique_ptr<GyanisScribe::App::BugReportCoordinator>      m_bugReport;     ///< Bug 报告这一族（扫描、环境与对话框）

@@ -19,6 +19,7 @@
 #include "App/OcrCoordinator.h"
 #include "App/TiledPrivacyScanner.h"
 #include "App/RecordingCoordinator.h"
+#include "App/RecordingRegionController.h"
 #include "App/StepRecorderCoordinator.h"
 #include "Gui/Capture/CaptureService.h"
 #include "Core/Capture/IScreenCaptureSource.h"
@@ -450,6 +451,12 @@ namespace GyanisScribe::Main
         QObject::connect(m_recording.get(), &GyanisScribe::App::RecordingCoordinator::finished, this, [this](const QString &outputPath, const QSize &frameSize)
                          { m_history->record(GyanisScribe::Base::Paths::fromDisplayText(outputPath), GyanisScribe::Core::HistoryKind::Recording, frameSize); });
 
+        // 选区这一层叠在协调器之上：它只负责选区窗与工具条，起录仍交给协调器；
+        // 它要说的两句话（没有屏幕、选区没选）也要和协调器同一颗气泡
+        m_recordingRegion = std::make_unique<GyanisScribe::App::RecordingRegionController>(*m_recording, *m_captureSource, *m_integration, *m_settings, *m_icons);
+        QObject::connect(m_recordingRegion.get(), &GyanisScribe::App::RecordingRegionController::messageForUser, this,
+                         [this](const QString &message, const GyanisScribe::Gui::ToastKind kind) { notifyUser(message, kind); });
+
         // 历史页的三个出口：贴图与识别都要先把成品读回内存，删除只动清单不动文件
         QObject::connect(m_mainWindow.get(), &MainWindow::historyPinRequested, m_history.get(), &GyanisScribe::App::HistoryCoordinator::requestPin);
         QObject::connect(m_mainWindow.get(), &MainWindow::historyOcrRequested, m_ocr.get(), &GyanisScribe::App::OcrCoordinator::recognizeFile);
@@ -543,6 +550,23 @@ namespace GyanisScribe::Main
         return true;
     }
 
+    void AppController::handleRecordEntry()
+    {
+        // 一轮已经在跑（含倒计时与暂停）：这一按是停，别让选区层挡在中间
+        if (!m_recording->isIdle())
+        {
+            m_recording->toggle();
+            return;
+        }
+        // 选区层说接管了（层已铺出，或已经提示没有可用屏幕）就到此为止
+        if (m_recordingRegion->begin())
+        {
+            return;
+        }
+        // 窗口档、或键缺失解析不出：落回整屏/窗口那条旧路
+        m_recording->toggle();
+    }
+
     void AppController::captureScreenFromMenu(const QString &screenName)
     {
         // 屏名这一路绕开了托盘动作的开关，门禁要在这里补上：录制中它同样会铺出标注窗并截进步骤
@@ -569,7 +593,7 @@ namespace GyanisScribe::Main
                 {
                     return;
                 }
-                m_recording->toggle();
+                handleRecordEntry();
                 return;
             case GyanisScribe::Core::HotkeyAction::CaptureLong:
                 // 与托盘那一行同一条路：热键不该有一条自己的截图逻辑
@@ -816,7 +840,7 @@ namespace GyanisScribe::Main
                 {
                     return;
                 }
-                m_recording->toggle();
+                handleRecordEntry();
                 return;
             case GyanisScribe::App::TrayAction::ToggleSteps:
                 // 先在录或暂停：这一按就是停止，停止不该被任何互斥门禁挡住
@@ -912,6 +936,11 @@ namespace GyanisScribe::Main
     GyanisScribe::App::RecordingCoordinator &AppController::recordingCoordinatorForTesting() const noexcept
     {
         return *m_recording;
+    }
+
+    GyanisScribe::App::RecordingRegionController *AppController::recordingRegionControllerForTesting() const noexcept
+    {
+        return m_recordingRegion.get();
     }
 
     GyanisScribe::App::StepRecorderCoordinator &AppController::stepRecorderForTesting() const noexcept

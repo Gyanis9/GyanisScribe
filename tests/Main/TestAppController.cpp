@@ -9,6 +9,7 @@
 #include "App/MemoryCoordinator.h"
 #include "App/TiledPrivacyScanner.h"
 #include "App/RecordingCoordinator.h"
+#include "App/RecordingRegionController.h"
 #include "App/RewindCoordinator.h"
 #include "App/StepRecorderCoordinator.h"
 #include "Core/Ocr/OcrTypes.h"
@@ -1318,6 +1319,82 @@ namespace GyanisScribe
         const auto before = visibleToastBubbles();
         m_controller->trayControllerForTesting().actionRequested(App::TrayAction::ToggleRecord);
         EXPECT_TRUE(waitUntil([&] { return newToastText(before).contains(QStringLiteral("先停止步骤记录或处理完审核窗")); })) << "步骤记录在跑时托盘「录屏」没被挡回";
+    }
+
+    /**
+     * @brief 钉住录制范围是「上次选区」时，录屏入口先铺选区层，不再直扑录屏协调器开录
+     * @details 选区层与旧路是同一个入口上的分叉口：选中 Region 却仍旧直接起录，用户就永远框不了那一块。
+     *          旧路一跑就先摆出控制条，所以「控制条没出现」同时钉住「这一按只走了新路」。
+     */
+    TEST_F(AppControllerFixture, RecordEntryOpensTheRegionLayerInRegionScope)
+    {
+        m_recordingDirectory = m_root / "videos";
+        m_recordingCountdown = 0;
+        makeController();
+        ASSERT_TRUE(m_settings->setValue(Core::kRecordScope, QStringLiteral("Region")).has_value());
+
+        auto *region = m_controller->recordingRegionControllerForTesting();
+        ASSERT_NE(region, nullptr) << "控制器里没有选区控制器，这一条入口就无从谈起";
+
+        m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+        EXPECT_TRUE(region->isOverlayVisibleForTesting()) << "录屏范围是上次选区，热键却没铺出选区层";
+        EXPECT_EQ(countTopLevelWindows<GyanisScribe::Gui::RecordingHud>(), 0) << "选区层铺出来了，旧路也照样起了一轮录屏";
+
+        // 再按一次就是「取消」：选区层收起，别留一扇挂着遮罩的窗给后面的用例
+        m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+        EXPECT_FALSE(region->isOverlayVisibleForTesting()) << "第二按没把选区层收起";
+    }
+
+    /**
+     * @brief 钉住录制范围是「当前窗口」时仍走旧路：不铺选区层，照旧由协调器自己开录
+     * @details 选区层只服务整屏与上次选区这两档，窗口那档没有窗口句柄可用，铺一层只会把人卡在
+     *          一块框不动的遮罩上。旧路的证据是控制条那一闪与「无法开始录屏」那条原因
+     *          （离屏平台给不出屏名，validateRecorderConfig 会拒录）。
+     */
+    TEST_F(AppControllerFixture, RecordEntryFallsBackForWindowScope)
+    {
+        m_recordingDirectory = m_root / "videos";
+        m_recordingCountdown = 0;
+        makeController();
+        ASSERT_TRUE(m_settings->setValue(Core::kRecordScope, QStringLiteral("Window")).has_value());
+
+        auto *region = m_controller->recordingRegionControllerForTesting();
+        ASSERT_NE(region, nullptr) << "控制器里没有选区控制器，这一格的判据没地方落";
+
+        const auto before = visibleToastBubbles();
+        m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+        EXPECT_FALSE(region->isOverlayVisibleForTesting()) << "录制范围是当前窗口，却铺出了选区层";
+        EXPECT_EQ(countTopLevelWindows<GyanisScribe::Gui::RecordingHud>(), 1) << "窗口档没回到旧路：协调器连控制条都没摆";
+        EXPECT_TRUE(waitUntil([&] { return newToastText(before).contains(QStringLiteral("无法开始录屏")); })) << "窗口档没走旧路，起不来的原因也就没人说";
+    }
+
+    /**
+     * @brief 钉住「录屏在跑时按录屏键就是停」：这一按不能被选区层截走
+     * @details 录屏中按下必须落到协调器去收尾；若新入口不分状态一律先铺选区层，用户按停止反而
+     *          多出一层遮罩，正在录的那一轮就没人停。范围写 Region 正是为了让这条判据分得开：
+     *          截走了就会铺出一层遮罩。
+     */
+    TEST_F(AppControllerFixture, RecordEntryStopsWhileRecording)
+    {
+        m_recordingDirectory = m_root / "videos";
+        m_recordingCountdown = 0;
+        makeController();
+        ASSERT_TRUE(m_settings->setValue(Core::kRecordScope, QStringLiteral("Region")).has_value());
+
+        auto &recording = m_controller->recordingCoordinatorForTesting();
+        // 显式给屏名：离屏平台给不出屏名，不写这一格这一轮根本起不来，下面的判据就成了空转
+        App::RecordingStartRequest request;
+        request.mode       = Core::RecordMode::FullScreen;
+        request.screenName = QString::fromLatin1(kGhostScreenName);
+        const auto started = recording.startRecording(request);
+        ASSERT_TRUE(started.has_value()) << "用例前提没立起来：" << started.error().message;
+        ASSERT_TRUE(recording.isRecording()) << "这一轮没真在录，下面的判据就是空转";
+
+        auto *region = m_controller->recordingRegionControllerForTesting();
+        ASSERT_NE(region, nullptr) << "控制器里没有选区控制器";
+        m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+        EXPECT_FALSE(recording.isRecording()) << "录屏在跑时按录屏没停：这一按被选区层截走了";
+        EXPECT_FALSE(region->isOverlayVisibleForTesting()) << "停止这一按又铺出了选区层";
     }
 
     /**
