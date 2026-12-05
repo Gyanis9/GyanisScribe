@@ -2557,6 +2557,92 @@ TEST_F(AnnotationWindowFixture, WindowDeactivateCommitsLocalCrop)
 }
 
 /**
+ * @brief 钉住画到一半被切走时那一笔按松手落定，回来再划不会接着拉
+ * @details 失活时收不到鼠标抬起：标志留着的话，回来指针一动就把那条已经落定的图形接着拽，
+ *          而落定的那一下也没进撤销栈——用户看到的图形与撤销栈对不上。
+ */
+TEST_F(AnnotationWindowFixture, WindowDeactivateSettlesTheHalfDrawnStroke)
+{
+    GyanisScribe::Gui::AnnotationView view{engine()};
+    view.resize(200, 100);
+
+    const auto send = [&view](const QEvent::Type type, const QPoint &position, const Qt::MouseButtons buttons)
+    {
+        QMouseEvent event{type, QPointF{position}, QPointF{position}, Qt::LeftButton, buttons, Qt::NoModifier};
+        QApplication::sendEvent(&view, &event);
+    };
+
+    // 画布逻辑 200x100 铺满 200x100 的视图：控件坐标就是逻辑坐标
+    send(QEvent::MouseButtonPress, QPoint{20, 20}, Qt::LeftButton);
+    send(QEvent::MouseMove, QPoint{60, 40}, Qt::LeftButton);
+    ASSERT_FALSE(engine().contentBounds().has_value()) << "还没松手就落定了一条，用例前提不成立";
+
+    view.cancelInterruptedDrags();
+
+    const auto settled = engine().contentBounds();
+    ASSERT_TRUE(settled.has_value()) << "失活时没有把画到一半的那一笔落定";
+    EXPECT_EQ(settled->topLeft(), QPoint(20, 20));
+    EXPECT_EQ(settled->bottomRight(), QPoint(60, 40));
+
+    // 松手之后才回来的那一次移动：没有按键，不该再把落定的那条拉长
+    send(QEvent::MouseMove, QPoint{120, 90}, Qt::NoButton);
+    QApplication::processEvents();
+    const auto after = engine().contentBounds();
+    ASSERT_TRUE(after.has_value()) << "不带按键的移动把那一条作废了";
+    EXPECT_EQ(after->bottomRight(), QPoint(60, 40)) << "失活之后指针一动又接着拉长了那一笔";
+}
+
+/**
+ * @brief 钉住拖动选中项、拖手柄被切走时按松手收口，回来一划不会再挪一次
+ * @details 失活时收不到鼠标抬起：标志留着的话，松手之后不带按键的移动会照旧搬图形/缩手柄。
+ */
+TEST_F(AnnotationWindowFixture, WindowDeactivateEndsTheShapeDrag)
+{
+    GyanisScribe::Gui::AnnotationView view{engine()};
+    view.resize(200, 100);
+
+    const auto send = [&view](const QEvent::Type type, const QPoint &position, const Qt::MouseButtons buttons)
+    {
+        QMouseEvent event{type, QPointF{position}, QPointF{position}, Qt::LeftButton, buttons, Qt::NoModifier};
+        QApplication::sendEvent(&view, &event);
+    };
+
+    engine().beginStroke({10, 10});
+    engine().moveStroke({60, 40});
+    const auto settled = engine().endStroke();
+    ASSERT_TRUE(settled.has_value()) << settled.error().message;
+    ASSERT_TRUE(engine().select(*settled).has_value());
+
+    // 按住图形内部挪整组
+    send(QEvent::MouseButtonPress, QPoint{30, 30}, Qt::LeftButton);
+    send(QEvent::MouseMove, QPoint{40, 40}, Qt::LeftButton);
+    auto moved = engine().selectionBounds();
+    ASSERT_TRUE(moved.has_value());
+    ASSERT_EQ(moved->topLeft(), QPoint(20, 20)) << "拖动还没开始，用例前提不成立";
+
+    view.cancelInterruptedDrags();
+    send(QEvent::MouseMove, QPoint{100, 80}, Qt::NoButton);
+    QApplication::processEvents();
+    const auto afterMove = engine().selectionBounds();
+    ASSERT_TRUE(afterMove.has_value());
+    EXPECT_EQ(afterMove->topLeft(), QPoint(20, 20)) << "失活之后指针一动又搬了一次图形";
+
+    // 再验手柄那一路：拖右边中点，切走，再划不接着缩
+    send(QEvent::MouseButtonPress, QPoint{71, 35}, Qt::LeftButton);
+    send(QEvent::MouseMove, QPoint{91, 35}, Qt::LeftButton);
+    const auto grown = engine().selectionBounds();
+    ASSERT_TRUE(grown.has_value());
+    ASSERT_NEAR(grown->right(), 90, 2.5) << "手柄还没拖起来，用例前提不成立";
+
+    view.cancelInterruptedDrags();
+    send(QEvent::MouseMove, QPoint{150, 35}, Qt::NoButton);
+    QApplication::processEvents();
+    const auto afterHandle = engine().selectionBounds();
+    ASSERT_TRUE(afterHandle.has_value());
+    EXPECT_NEAR(afterHandle->right(), 90, 2.5) << "失活之后指针一动又接着缩手柄";
+}
+
+/**
  * @brief 钉住纯挪窗不裁剪画布：窗口位置与截图范围是两件事
  */
 TEST_F(AnnotationWindowFixture, WindowMoveDoesNotRequestRecapture)

@@ -1973,6 +1973,34 @@ namespace GyanisScribe::Gui
                 commitStageSelectionMove();
             }
         }
+        if (m_handleDragging)
+        {
+            // 与松手同一条收口：缩放/旋转停在这里，别把标志留给下一轮指针
+            m_engine.endSelectionDrag();
+            m_handleDragging = false;
+        }
+        if (m_dragging)
+        {
+            // 拖动选中项同样按松手收口：这一趟算一步撤销，回来再划不会接着挪
+            m_engine.endMoveGesture();
+            m_dragging = false;
+        }
+        if (m_stroking)
+        {
+            // 输入框开着时与失焦同一条收口：已经敲进去的字不该因为切走就丢掉
+            if (m_textEditor != nullptr)
+            {
+                commitTextEditor();
+            } else
+            {
+                // 笔停在半路：按松手收口，那一笔落在用户最后看到的位置
+                if (auto settled = m_engine.endStroke(); !settled)
+                {
+                    Base::Logger::info(std::format("这一笔没有落成图形：{}", settled.error().message));
+                }
+                m_stroking = false;
+            }
+        }
     }
 
     void AnnotationView::mouseReleaseEvent(QMouseEvent *event)
