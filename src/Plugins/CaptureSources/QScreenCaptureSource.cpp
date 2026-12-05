@@ -47,6 +47,29 @@ namespace GyanisScribe::Plugins
             return QGuiApplication::primaryScreen();
         }
 
+#ifdef Q_OS_WIN
+        // 外部窗口的物理矩形在桌面坐标里：拿它的中心去认「窗口落在哪块屏」。
+        // 直接用光标所在屏的缩放因子回算，多屏缩放不一致时逻辑尺寸会差一整圈
+        QScreen *screenForForeignWindow(const quintptr windowHandle)
+        {
+            RECT frame{};
+            if (GetWindowRect(reinterpret_cast<HWND>(windowHandle), &frame) == 0)
+            {
+                return nullptr;
+            }
+            const QPoint center{(frame.left + frame.right) / 2, (frame.top + frame.bottom) / 2};
+            // 各屏的物理矩形原点就是桌面坐标，与 frame 同一把尺子；不能走 screenAtGlobalPoint 那套逻辑坐标
+            for (QScreen *screen: QGuiApplication::screens())
+            {
+                if (Core::physicalScreenRect(screen->geometry(), screen->devicePixelRatio()).contains(center))
+                {
+                    return screen;
+                }
+            }
+            return nullptr;
+        }
+#endif
+
         // 抓帧与取指针落点共用这一处「按名认屏」：两条路认的是同一块屏，落点换算才不会错位
         QScreen *screenForGrab(const QString &screenName)
         {
@@ -112,8 +135,20 @@ namespace GyanisScribe::Plugins
             }
         }
 
-        // 别的进程的窗口：拿不到它的逻辑几何，只能按抓回来的像素除以缩放因子回算
-        auto        *target  = screenForCursor();
+        // 别的进程的窗口：拿不到它的逻辑几何，只能按抓回来的像素除以缩放因子回算。
+        // 这个因子必须是窗口所在那块屏的：窗口可能根本不在光标那块屏上
+        auto *target = screenForCursor();
+#ifdef Q_OS_WIN
+        if (auto *windowScreen = screenForForeignWindow(windowHandle); windowScreen != nullptr && windowScreen != target)
+        {
+            if (target != nullptr)
+            {
+                Base::Logger::info(std::format("外部窗口的句柄 {} 不在光标那块屏（{}）上，改按它所在的 {} 算缩放因子", windowHandle, target->name().toStdString(),
+                                               windowScreen->name().toStdString()));
+            }
+            target = windowScreen;
+        }
+#endif
         const QImage grabbed = target != nullptr ? target->grabWindow(windowHandle).toImage() : QImage();
         if (grabbed.isNull() || grabbed.width() <= 0)
         {
