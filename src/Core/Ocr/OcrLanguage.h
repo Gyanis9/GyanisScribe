@@ -24,4 +24,20 @@ namespace GyanisScribe::Core
      */
     [[nodiscard]] QStringList supportedOcrLanguageTags();
 
+    /**
+     * @brief 语言标签的界面名
+     * @param tag 语言标签，如 zh-Hans
+     * @return 下拉框与状态行里出现的正式语言名，如 简体中文；认不出的标签原样返回
+     * @details 标签与界面名分开：配置、导出与后端映射只认标签，改界面叫法不该动已经写下的配置；
+     *          认不出的标签原样交出，旧配置里的值不会在界面变成空白
+     */
+    [[nodiscard]] QString ocrLanguageLabel(const QString &tag);
+
+    /**
+     * @brief 一组语言标签的界面名
+     * @param tags 语言标签
+     * @return 逐个换成界面名后的列表，顺序不变；提示里列举可用语言时用
+     */
+    [[nodiscard]] QStringList ocrLanguageLabels(const QStringList &tags);
+
 } // namespace GyanisScribe::Core

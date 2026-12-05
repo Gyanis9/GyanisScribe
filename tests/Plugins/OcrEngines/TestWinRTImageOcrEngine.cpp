@@ -4,6 +4,7 @@
 
 #include "Base/Text.h"
 #include "Base/Types.h"
+#include "Core/Ocr/OcrLanguage.h"
 #include "Plugins/OcrEngines/WinRTImageOcrEngine.h"
 
 #include <QApplication>
@@ -143,10 +144,13 @@ namespace
 
         // 原因要点名现在能用的是哪几个，否则用户还得自己去设置页一个个试
         const auto reason = QString::fromStdString(recognized.error().message);
+        // 界面名与标签分开之后，原因里列的是给人读的那一串；断言也跟着查界面名
         for (const auto &language: engine.supportedLanguages())
         {
-            EXPECT_NE(reason.indexOf(language), -1) << "原因里没列出现有语言 " << language.toStdString() << "：实际是 " << reason.toStdString();
+            const auto label = GyanisScribe::Core::ocrLanguageLabel(language);
+            EXPECT_NE(reason.indexOf(label), -1) << "原因里没列出现有语言 " << label.toStdString() << "：实际是 " << reason.toStdString();
         }
+        EXPECT_NE(reason.indexOf(QString::fromUtf8("简体中文")), -1) << "原因里该出现的是语言名而不是 zh-Hans：实际是 " << reason.toStdString();
     }
 
     TEST_F(WinRTImageOcrEngineFixture, RejectsAnImageTooSmallToRead)

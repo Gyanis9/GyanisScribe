@@ -1,5 +1,6 @@
 #include "Gui/Ocr/OcrResultWindow.h"
 
+#include "Core/Ocr/OcrLanguage.h"
 #include "Core/Ocr/OcrTypes.h"
 #include "Core/Settings/SettingsStore.h"
 #include "Gui/Resources/IconProvider.h"
@@ -223,10 +224,30 @@ TEST(OcrResultMapping, HighlightRectUsesTheSharedFit)
 TEST(OcrResultStatus, SummaryCarriesLinesConfidenceAndLanguage)
 {
     const auto summary = statusLineFor(makeTwoLineResult(), {800, 200});
-    EXPECT_EQ(summary, QString::fromUtf8("2 行 · 平均置信度 80% · 图像 800×200 · 语言 zh-Hans"));
+    EXPECT_EQ(summary, QString::fromUtf8("2 行 · 平均置信度 80% · 图像 800×200 · 语言 简体中文")) << "摘要里的语言要写界面名，标签只留在设置与导出里";
 
     const QString emptySummary = statusLineFor(OcrResult{}, {800, 200});
     EXPECT_NE(emptySummary.indexOf(QString::fromUtf8("未识别到文字")), -1) << "空结果要说「没字」，不能报 0 行让用户以为识别失败";
+}
+
+/**
+ * @brief 钉住语言标签与界面名是两张表、标签本身不被改写
+ * @details 配置、导出与后端映射只认标签，界面才认名字。把两者合成一张表，改显示名就会悄悄搬动
+ *          用户已经存下的 Ocr/Language；反过来只改界面而词表跟着变，系统后端按标签映射也会断。
+ *          认不出的标签要原样交回：旧配置里留着别的值时，界面不能变成空白一格。
+ */
+TEST(OcrLanguageLabel, NamesStaySeparateFromTagsAndUnknownTagsPassThrough)
+{
+    using GyanisScribe::Core::ocrLanguageLabel;
+    using GyanisScribe::Core::ocrLanguageLabels;
+    using GyanisScribe::Core::supportedOcrLanguageTags;
+
+    EXPECT_EQ(supportedOcrLanguageTags(), QStringList({QStringLiteral("zh-Hans"), QStringLiteral("en")})) << "对外词表被改动，配置与后端映射会一起断";
+    EXPECT_EQ(ocrLanguageLabel(QStringLiteral("zh-Hans")), QString::fromUtf8("简体中文"));
+    EXPECT_EQ(ocrLanguageLabel(QStringLiteral("en")), QStringLiteral("English"));
+    EXPECT_EQ(ocrLanguageLabels(supportedOcrLanguageTags()), QStringList({QString::fromUtf8("简体中文"), QStringLiteral("English")})) << "提示里列举语言时顺序要与词表一致";
+
+    EXPECT_EQ(ocrLanguageLabel(QStringLiteral("ja")), QStringLiteral("ja")) << "认不出的标签要原样交回，不能变成空白";
 }
 
 /**
@@ -366,10 +387,15 @@ TEST_F(OcrResultWindowFixture, LanguageChangeAsksControllerToRecognizeAgain)
                          emittedLanguage = language;
                      });
 
-    window->findChild<QComboBox *>()->setCurrentText(QStringLiteral("en"));
+    // 下拉里摆的是语言名，信号里走的仍是标签：按界面名选中，断言拿到的要是 en
+    auto *languageBox = window->findChild<QComboBox *>();
+    ASSERT_NE(languageBox, nullptr);
+    languageBox->setCurrentIndex(languageBox->findText(QString::fromUtf8("English")));
 
     EXPECT_EQ(emitted, 1) << "选完语言就该要求重认一次，不该等用户再点按钮";
     EXPECT_EQ(emittedLanguage, QStringLiteral("en")) << "信号带的必须是下拉里刚选的那个标签";
+    EXPECT_EQ(languageBox->currentText(), QString::fromUtf8("English")) << "下拉里摆的该是语言名，不是 en";
+    EXPECT_EQ(languageBox->currentData().toString(), QStringLiteral("en")) << "标签要留在 itemData 里，设置与导出靠它";
 }
 
 /**

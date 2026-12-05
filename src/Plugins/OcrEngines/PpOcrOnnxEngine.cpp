@@ -811,7 +811,8 @@ namespace GyanisScribe::Plugins
         {
             return std::unexpected(Base::Error{Base::ErrorCode::DependencyMissing,
                                                Base::uiFormat(Base::uiTextUtf8("PaddleOCR 后端不支持语言「{}」，可用的有：{}。请在设置的 OCR 页换一种语言"),
-                                                              requestedLanguage.toStdString(), supportedLanguages().join(QStringLiteral("、")).toStdString())});
+                                                              Core::ocrLanguageLabel(requestedLanguage).toStdString(),
+                                                              Core::ocrLanguageLabels(supportedLanguages()).join(QStringLiteral("、")).toStdString())});
         }
         return m_impl->recognizeImage(image, requestedLanguage);
     }

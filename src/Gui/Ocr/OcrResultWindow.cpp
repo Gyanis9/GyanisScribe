@@ -185,8 +185,9 @@ namespace GyanisScribe::Gui
         // 打一个 0% 会被读成「这张图认得很差」，可它说的其实是「这个后端不报这个数」
         const std::string confidenceReadout = result.averageConfidence ? std::format("{}%", static_cast<int>(std::lround(*result.averageConfidence * kConfidencePercentScale)))
                                                                        : GyanisScribe::Base::uiTextUtf8("未提供");
+        // 语言写界面名而不是标签：这一整行是给用户读的，标签只留在设置与导出里
         return QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("{} 行 · 平均置信度 {} · 图像 {}×{} · 语言 {}"), result.lines.size(),
-                                                              confidenceReadout, imageSize.width(), imageSize.height(), result.language.toStdString())
+                                                              confidenceReadout, imageSize.width(), imageSize.height(), Core::ocrLanguageLabel(result.language).toStdString())
                                          .c_str());
     }
 
@@ -244,8 +245,12 @@ namespace GyanisScribe::Gui
         auto *exportJson  = makeToolButton(m_icons, "Save", GyanisScribe::Base::uiText("导出 JSON"));
         auto *rerun       = makeToolButton(m_icons, "Refresh", GyanisScribe::Base::uiText("重新识别"));
         auto *closeButton = makeToolButton(m_icons, "Close", GyanisScribe::Base::uiText("关闭"));
-        m_language        = new Gui::ComboBox;
-        m_language->addItems(Core::supportedOcrLanguageTags());
+        m_language = new Gui::ComboBox;
+        // 下拉里摆的是语言名，itemData 里带的是标签：信号与摘要用的仍是后端认得的那一个
+        for (const auto &tag: Core::supportedOcrLanguageTags())
+        {
+            m_language->addItem(Core::ocrLanguageLabel(tag), tag);
+        }
         m_language->setAccessibleName(GyanisScribe::Base::uiText("识别语言"));
 
         buttons->addWidget(copyAll);
@@ -288,11 +293,11 @@ namespace GyanisScribe::Gui
                              emit messageForUser(GyanisScribe::Base::uiText("已复制选中文字"), Gui::ToastKind::Success);
                          });
         QObject::connect(rerun, &QToolButton::clicked, this, [this] { emit recognizeRequested(selectedLanguage()); });
-        QObject::connect(m_language, &QComboBox::currentTextChanged, this,
-                         [this](const QString &language)
+        QObject::connect(m_language, &QComboBox::currentIndexChanged, this,
+                         [this](int index)
                          {
                              // 换语言立刻重认：让用户选完还要再点一次是多余的第三步
-                             emit recognizeRequested(language);
+                             emit recognizeRequested(m_language->itemData(index).toString());
                          });
         QObject::connect(exportTxt, &QToolButton::clicked, this, [this] { chooseAndExportTxt(); });
         QObject::connect(exportJson, &QToolButton::clicked, this, [this] { chooseAndExportJson(); });
@@ -333,7 +338,7 @@ namespace GyanisScribe::Gui
         m_exportCsv->setVisible(hasCsvAction());
         m_exportXlsx->setVisible(hasCsvAction());
         m_contentActions->setVisible(hasMarkdownAction() || hasCsvAction());
-        if (const int index = m_language->findText(m_result.language); index >= 0)
+        if (const int index = m_language->findData(m_result.language); index >= 0)
         {
             const QSignalBlocker blocker{m_language};
             m_language->setCurrentIndex(index);
@@ -343,7 +348,7 @@ namespace GyanisScribe::Gui
 
     QString OcrResultWindow::selectedLanguage() const
     {
-        return m_language->currentText();
+        return m_language->currentData().toString();
     }
 
     QString OcrResultWindow::copyAllToClipboard()

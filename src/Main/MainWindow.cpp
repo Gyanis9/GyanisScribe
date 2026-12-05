@@ -899,19 +899,24 @@ namespace
     QComboBox *makeOcrLanguageCombo(GyanisScribe::Core::ISettingsStore &settings)
     {
         auto *combo = new GyanisScribe::Gui::ComboBox;
-        combo->addItems(GyanisScribe::Core::supportedOcrLanguageTags());
+        // 显示的是一句语言名，存下的是标签：设置里写着的仍是 zh-Hans / en 这类对外词表里的值
+        for (const auto &tag: GyanisScribe::Core::supportedOcrLanguageTags())
+        {
+            combo->addItem(GyanisScribe::Core::ocrLanguageLabel(tag), tag);
+        }
         combo->setAccessibleName(GyanisScribe::Base::uiText("识别语言"));
         const auto stored = settings.stringValue(GyanisScribe::Core::kOcrLanguage, QString::fromUtf8(GyanisScribe::Core::kDefaultOcrLanguage));
-        if (const int index = combo->findText(stored); index >= 0)
+        if (const int index = combo->findData(stored); index >= 0)
         {
             combo->setCurrentIndex(index);
         }
-        QObject::connect(combo, &QComboBox::currentTextChanged, combo,
-                         [&settings, combo](const QString &text)
+        QObject::connect(combo, &QComboBox::currentIndexChanged, combo,
+                         [&settings, combo](int index)
                          {
-                             if (auto written = settings.setValue(GyanisScribe::Core::kOcrLanguage, text); !written)
+                             const auto tag = combo->itemData(index).toString();
+                             if (auto written = settings.setValue(GyanisScribe::Core::kOcrLanguage, tag); !written)
                              {
-                                 Logger::warning(std::format("识别语言没能保存：{}（当前选的是 {}）", written.error().message, combo->currentText().toStdString()));
+                                 Logger::warning(std::format("识别语言没能保存：{}（当前选的是 {}）", written.error().message, tag.toStdString()));
                              }
                          });
         return combo;

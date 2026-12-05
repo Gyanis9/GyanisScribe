@@ -177,7 +177,8 @@ namespace GyanisScribe::Plugins
                                 GyanisScribe::Base::uiFormat(
                                         GyanisScribe::Base::uiTextUtf8(
                                                 "系统里没有「{}」的识别语言包。现在能用的是 {}。请在 设置 → 时间和语言 → 语音 里装上需要的语言包，或在设置的 OCR 页改选语言"),
-                                        requestedLanguage.toStdString(), supportedLanguages().join(QStringLiteral("、")).toStdString())});
+                                        Core::ocrLanguageLabel(requestedLanguage).toStdString(),
+                                        Core::ocrLanguageLabels(supportedLanguages()).join(QStringLiteral("、")).toStdString())});
         }
 
         // 放大倍率在这里显式取出来：返回的方框在放大后的坐标里，要按同一个数折回用户看到的那一张

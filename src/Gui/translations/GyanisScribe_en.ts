@@ -6119,5 +6119,81 @@
             <source>上一轮录屏还没收尾，请等它生成完再开始</source>
             <translation>The previous recording hasn't been finalized yet. Wait for it to finish generating before starting a new one.</translation>
         </message>
+        <message>
+            <source>历史清单没写完：{}。请检查磁盘空间，或换一个可写的目录</source>
+            <translation>The history list was not written in full: {}. Check the free disk space, or pick a writable directory</translation>
+        </message>
+        <message>
+            <source>识别结果没写完：{}（{}）。请检查磁盘空间后重试</source>
+            <translation>The recognition result was not written in full: {} ({}). Check the free disk space and try again</translation>
+        </message>
+        <message>
+            <source>配置导出没写完：{}（{}）。请检查磁盘空间与目录权限</source>
+            <translation>The settings export was not written in full: {} ({}). Check the free disk space and the directory permissions</translation>
+        </message>
+        <message>
+            <source>简体中文</source>
+            <translation>简体中文</translation>
+        </message>
+        <message>
+            <source>色相</source>
+            <translation>Hue</translation>
+        </message>
+        <message>
+            <source>饱和度</source>
+            <translation>Saturation</translation>
+        </message>
+        <message>
+            <source>明度</source>
+            <translation>Value</translation>
+        </message>
+        <message>
+            <source>红</source>
+            <translation>Red</translation>
+        </message>
+        <message>
+            <source>绿</source>
+            <translation>Green</translation>
+        </message>
+        <message>
+            <source>蓝</source>
+            <translation>Blue</translation>
+        </message>
+        <message>
+            <source>十六进制</source>
+            <translation>Hex</translation>
+        </message>
+        <message>
+            <source>加入色板</source>
+            <translation>Add to palette</translation>
+        </message>
+        <message>
+            <source>常用色</source>
+            <translation>Saved colors</translation>
+        </message>
+        <message>
+            <source>最近使用</source>
+            <translation>Recently used</translation>
+        </message>
+        <message>
+            <source>确定</source>
+            <translation>OK</translation>
+        </message>
+        <message>
+            <source>颜色取值区</source>
+            <translation>Color area</translation>
+        </message>
+        <message>
+            <source>左右方向键改饱和度，上下方向键改明度</source>
+            <translation>Left and right arrows change saturation; up and down change brightness</translation>
+        </message>
+        <message>
+            <source>色块</source>
+            <translation>Color swatches</translation>
+        </message>
+        <message>
+            <source>方向键选一格，回车套用</source>
+            <translation>Arrow keys pick a swatch; Enter applies it</translation>
+        </message>
 </context>
 </TS>
