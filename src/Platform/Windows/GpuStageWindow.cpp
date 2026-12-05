@@ -6,8 +6,11 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
+#include "Base/Logger.h"
+
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <iterator>
 #include <mutex>
 #include <utility>
@@ -119,6 +122,9 @@ namespace GyanisScribe::Platform::Windows
         ComPtr<ID2D1Bitmap> annotationsBitmap;
         qint64              annotationsCacheKey = 0;
 
+        /// 上一帧失败时拿到的 HRESULT：判断要不要整条设备链重建
+        HRESULT lastFailure = S_OK;
+
         /// 先放交换链再放设备：交换链还会引用建它的设备
         void releaseDevices()
         {
@@ -126,6 +132,7 @@ namespace GyanisScribe::Platform::Windows
             annotationsBitmap.Reset();
             frozenCacheKey      = 0;
             annotationsCacheKey = 0;
+            lastFailure         = S_OK;
             d2dContext.Reset();
             d2dDevice.Reset();
             d2dFactory.Reset();
@@ -176,18 +183,29 @@ namespace GyanisScribe::Platform::Windows
             return false;
         }
 
+        if (!createDevices())
+        {
+            // 设备层没建起来：窗口也不留，isAvailable() 才不会在半个现场上报 true
+            destroy();
+            return false;
+        }
+        return true;
+    }
+
+    bool GpuStageWindow::createDevices()
+    {
         constexpr D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
         HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, static_cast<UINT>(std::size(levels)),
                                        D3D11_SDK_VERSION, m_impl->device.GetAddressOf(), nullptr, nullptr);
         if (FAILED(hr))
         {
-            destroy();
+            m_impl->releaseDevices();
             return false;
         }
         hr = m_impl->device.As(&m_impl->dxgiDevice);
         if (FAILED(hr))
         {
-            destroy();
+            m_impl->releaseDevices();
             return false;
         }
 
@@ -195,20 +213,20 @@ namespace GyanisScribe::Platform::Windows
         hr = m_impl->dxgiDevice->GetAdapter(&adapter);
         if (FAILED(hr))
         {
-            destroy();
+            m_impl->releaseDevices();
             return false;
         }
         ComPtr<IDXGIFactory2> factory;
         hr = adapter->GetParent(IID_PPV_ARGS(&factory));
         if (FAILED(hr))
         {
-            destroy();
+            m_impl->releaseDevices();
             return false;
         }
 
         DXGI_SWAP_CHAIN_DESC1 desc{};
-        desc.Width       = static_cast<UINT>(physical.width());
-        desc.Height      = static_cast<UINT>(physical.height());
+        desc.Width       = static_cast<UINT>(m_impl->physicalSize.width());
+        desc.Height      = static_cast<UINT>(m_impl->physicalSize.height());
         desc.Format      = DXGI_FORMAT_B8G8R8A8_UNORM;
         desc.SampleDesc  = DXGI_SAMPLE_DESC{1, 0};
         desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -219,7 +237,7 @@ namespace GyanisScribe::Platform::Windows
         hr               = factory->CreateSwapChainForHwnd(m_impl->dxgiDevice.Get(), m_impl->hwnd, &desc, nullptr, nullptr, m_impl->swapChain.GetAddressOf());
         if (FAILED(hr))
         {
-            destroy();
+            m_impl->releaseDevices();
             return false;
         }
 
@@ -227,19 +245,19 @@ namespace GyanisScribe::Platform::Windows
         hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &d2dOptions, reinterpret_cast<void **>(m_impl->d2dFactory.GetAddressOf()));
         if (FAILED(hr))
         {
-            destroy();
+            m_impl->releaseDevices();
             return false;
         }
         hr = m_impl->d2dFactory->CreateDevice(m_impl->dxgiDevice.Get(), m_impl->d2dDevice.GetAddressOf());
         if (FAILED(hr))
         {
-            destroy();
+            m_impl->releaseDevices();
             return false;
         }
         hr = m_impl->d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, m_impl->d2dContext.GetAddressOf());
         if (FAILED(hr))
         {
-            destroy();
+            m_impl->releaseDevices();
             return false;
         }
         // DIP 与物理像素 1:1：下面绘制坐标全部是物理像素
@@ -272,7 +290,45 @@ namespace GyanisScribe::Platform::Windows
         {
             return false;
         }
+        if (drawFrame(frame))
+        {
+            return true;
+        }
+        // 驱动更新、GPU 复位、远程会话切换都会让整条设备链作废：D2D/DXGI 从此每次都失败，
+        // 上层再画多少帧都是黑窗。这里按原尺寸重建一次设备，重画当前这一帧
+        if (!deviceNeedsRecreate())
+        {
+            return false;
+        }
+        Base::Logger::warning(std::format("GPU stage 的设备丢了（HRESULT 0x{:08X}），按原尺寸重建后重画这一帧",
+                                          static_cast<unsigned long>(m_impl->lastFailure)));
+        m_impl->releaseDevices();
+        if (!createDevices())
+        {
+            return false;
+        }
+        return drawFrame(frame);
+    }
 
+    bool GpuStageWindow::deviceNeedsRecreate() const
+    {
+        switch (m_impl->lastFailure)
+        {
+            case DXGI_ERROR_DEVICE_REMOVED:
+            case DXGI_ERROR_DEVICE_RESET:
+            case DXGI_ERROR_DEVICE_HUNG:
+            case D2DERR_RECREATE_TARGET:
+                return true;
+            default:
+                break;
+        }
+        // 失败点没带 HRESULT 时（例如建位图返回空）以驱动的判定为准
+        return m_impl->device != nullptr && m_impl->device->GetDeviceRemovedReason() != S_OK;
+    }
+
+    bool GpuStageWindow::drawFrame(const GpuStageFrame &frame)
+    {
+        m_impl->lastFailure       = S_OK;
         ID2D1DeviceContext *context = m_impl->d2dContext.Get();
         // 冻屏/标注只在换图时重新上传：cacheKey 相同就还是同一张
         if (m_impl->frozenBitmap == nullptr || m_impl->frozenCacheKey != frame.frozen.cacheKey())
@@ -296,30 +352,23 @@ namespace GyanisScribe::Platform::Windows
             m_impl->annotationsCacheKey = frame.annotations.cacheKey();
         }
 
+        // 画笔在一帧里用完就丢：失败即记 HRESULT，交给 setFrame 判断要不要重建设备
+        const auto makeBrush = [context](const QColor &color, ComPtr<ID2D1SolidColorBrush> &brush) -> HRESULT
+        {
+            if (!color.isValid() || color.alpha() <= 0)
+            {
+                return S_OK;
+            }
+            return context->CreateSolidColorBrush(colorOf(color), brush.GetAddressOf());
+        };
         ComPtr<ID2D1SolidColorBrush> maskBrush;
-        if (frame.maskColor.isValid() && frame.maskColor.alpha() > 0)
-        {
-            const HRESULT hr = context->CreateSolidColorBrush(colorOf(frame.maskColor), maskBrush.GetAddressOf());
-            if (FAILED(hr))
-            {
-                return false;
-            }
-        }
         ComPtr<ID2D1SolidColorBrush> accentBrush;
-        if (frame.accentColor.isValid() && frame.accentColor.alpha() > 0)
-        {
-            const HRESULT hr = context->CreateSolidColorBrush(colorOf(frame.accentColor), accentBrush.GetAddressOf());
-            if (FAILED(hr))
-            {
-                return false;
-            }
-        }
         ComPtr<ID2D1SolidColorBrush> gripBrush;
-        if (frame.gripFillColor.isValid() && frame.gripFillColor.alpha() > 0)
+        for (const HRESULT brushHr: {makeBrush(frame.maskColor, maskBrush), makeBrush(frame.accentColor, accentBrush), makeBrush(frame.gripFillColor, gripBrush)})
         {
-            const HRESULT hr = context->CreateSolidColorBrush(colorOf(frame.gripFillColor), gripBrush.GetAddressOf());
-            if (FAILED(hr))
+            if (FAILED(brushHr))
             {
+                m_impl->lastFailure = brushHr;
                 return false;
             }
         }
@@ -366,6 +415,7 @@ namespace GyanisScribe::Platform::Windows
                 }
                 if (FAILED(hr))
                 {
+                    m_impl->lastFailure = hr;
                     return false;
                 }
             }
@@ -375,6 +425,7 @@ namespace GyanisScribe::Platform::Windows
         HRESULT              hr = m_impl->swapChain->GetBuffer(0, IID_PPV_ARGS(surface.GetAddressOf()));
         if (FAILED(hr))
         {
+            m_impl->lastFailure = hr;
             return false;
         }
         const D2D1_BITMAP_PROPERTIES1 targetProperties = D2D1::BitmapProperties1(static_cast<D2D1_BITMAP_OPTIONS>(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW),
@@ -383,6 +434,7 @@ namespace GyanisScribe::Platform::Windows
         hr = context->CreateBitmapFromDxgiSurface(surface.Get(), &targetProperties, target.GetAddressOf());
         if (FAILED(hr))
         {
+            m_impl->lastFailure = hr;
             return false;
         }
 
@@ -478,9 +530,15 @@ namespace GyanisScribe::Platform::Windows
         surface.Reset();
         if (FAILED(endHr))
         {
+            m_impl->lastFailure = endHr;
             return false;
         }
-        return SUCCEEDED(m_impl->swapChain->Present(1, 0));
+        const HRESULT presentHr = m_impl->swapChain->Present(1, 0);
+        if (FAILED(presentHr))
+        {
+            m_impl->lastFailure = presentHr;
+        }
+        return SUCCEEDED(presentHr);
     }
 
     bool GpuStageWindow::isAvailable() const noexcept

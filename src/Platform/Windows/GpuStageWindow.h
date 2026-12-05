@@ -94,6 +94,15 @@ namespace GyanisScribe::Platform::Windows
         [[nodiscard]] bool excludeFromCapture();
 
     private:
+        /// 在已建好的窗口上建 D3D11/DXGI/D2D 对象；失败时释放已建的那部分
+        [[nodiscard]] bool createDevices();
+
+        /// 真正的绘制与 Present；失败时把 HRESULT 记进 Impl::lastFailure
+        [[nodiscard]] bool drawFrame(const GpuStageFrame &frame);
+
+        /// 上一帧的失败是否意味着设备链已作废（设备移除/复位/挂起、目标需重建）
+        [[nodiscard]] bool deviceNeedsRecreate() const;
+
         struct Impl;
         std::unique_ptr<Impl> m_impl;
     };
