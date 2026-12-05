@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <format>
 #include <iostream>
+#include <memory>
 
 namespace
 {
@@ -185,44 +186,55 @@ int Application::runOneShotCapture(const GyanisScribe::App::CommandLineRequest &
 {
     using GyanisScribe::App::captureOutputsContain;
 
-    int  exitCode = 1;
-    bool finished = false;
+    // 这两条连接活在控制器上，比本函数长命：状态按值放进 shared_ptr 捕获，栈退出后迟到的信号
+    // 才不会写进一地已经回收的空间
+    struct OneShotResult
+    {
+        int  exitCode = 1;
+        bool finished = false;
+    };
+    auto       result = std::make_shared<OneShotResult>();
     // 点了 pin 就要留在桌面上：那一张贴图活在本进程里，退出就把它一起带走（与 --pin 同一档做法）
     const bool keepRunning = GyanisScribe::App::captureOutputsContain(request.outputs, GyanisScribe::App::CaptureOutput::Pin);
     // 落盘路径走标准输出、失败原因走标准错误：脚本按这两条接着干活；
     // 文本按本地码页打（控制台那一侧的编码），与日志文件名那条同一处口径
-    QObject::connect(m_controller.get(), &GyanisScribe::Main::AppController::commandLineCaptureDelivered, this,
-                     [&exitCode, &finished, keepRunning](const QString &savedPath)
-                     {
-                         // 没点名 file 时这一轮没有路径可打：空串不打，免得脚本把空行当成文件名
-                         if (!savedPath.isEmpty())
-                         {
-                             std::cout << savedPath.toLocal8Bit().constData() << '\n';
-                         }
-                         exitCode = 0;
-                         finished = true;
-                         if (!keepRunning)
-                         {
-                             QCoreApplication::quit();
-                         }
-                     });
-    QObject::connect(m_controller.get(), &GyanisScribe::Main::AppController::commandLineActionFailed, this,
-                     [&exitCode, &finished](const QString &reason)
-                     {
-                         std::fprintf(stderr, "%s\n", reason.toLocal8Bit().constData());
-                         exitCode = 1;
-                         finished = true;
-                         QCoreApplication::quit();
-                     });
+    const QMetaObject::Connection deliveredConnection =
+            QObject::connect(m_controller.get(), &GyanisScribe::Main::AppController::commandLineCaptureDelivered, this,
+                             [result, keepRunning](const QString &savedPath)
+                             {
+                                 // 没点名 file 时这一轮没有路径可打：空串不打，免得脚本把空行当成文件名
+                                 if (!savedPath.isEmpty())
+                                 {
+                                     std::cout << savedPath.toLocal8Bit().constData() << '\n';
+                                 }
+                                 result->exitCode = 0;
+                                 result->finished = true;
+                                 if (!keepRunning)
+                                 {
+                                     QCoreApplication::quit();
+                                 }
+                             });
+    const QMetaObject::Connection failedConnection = QObject::connect(
+            m_controller.get(), &GyanisScribe::Main::AppController::commandLineActionFailed, this,
+            [result](const QString &reason)
+            {
+                std::fprintf(stderr, "%s\n", reason.toLocal8Bit().constData());
+                result->exitCode = 1;
+                result->finished = true;
+                QCoreApplication::quit();
+            });
 
     // 抓帧当下就是同步完成的（整屏那一路尤其如此）：结果可能在 exec() 之前就到，
     // 而那时 quit() 是个空动作。失败且不保活时没有可等的东西：进去就再没人叫停
     m_controller->startCommandLineCapture(request);
-    if (GyanisScribe::App::shouldRunEventLoopAfterOneShot(finished, keepRunning, exitCode))
+    if (GyanisScribe::App::shouldRunEventLoopAfterOneShot(result->finished, keepRunning, result->exitCode))
     {
         QApplication::exec();
     }
-    return exitCode;
+    // 会话结束就把两条连接摘掉：之后控制器再怎么报一次，都跟这一轮无关了
+    QObject::disconnect(deliveredConnection);
+    QObject::disconnect(failedConnection);
+    return result->exitCode;
 }
 
 int Application::executeCommandLine(const GyanisScribe::App::CommandLineRequest &request)
