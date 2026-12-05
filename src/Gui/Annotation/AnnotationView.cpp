@@ -298,6 +298,18 @@ namespace GyanisScribe::Gui
         return {displayRect.left() + static_cast<int>(std::lround(canvasPoint.x() * scaleX)), displayRect.top() + static_cast<int>(std::lround(canvasPoint.y() * scaleY))};
     }
 
+    /// 画布逻辑坐标下的一整块换成控件坐标下的那一块：四角都换算，缩放或平移时边界才不会被截掉
+    QRect toWidgetRect(const QRect &canvasRect, const QRect &displayRect, const QSize &canvasLogicalSize)
+    {
+        if (canvasRect.isEmpty() || displayRect.isEmpty() || canvasLogicalSize.isEmpty())
+        {
+            return {};
+        }
+        const auto topLeft     = toWidgetPoint(canvasRect.topLeft(), displayRect, canvasLogicalSize);
+        const auto bottomRight = toWidgetPoint(canvasRect.bottomRight(), displayRect, canvasLogicalSize);
+        return QRect{topLeft, bottomRight}.normalized();
+    }
+
     AnnotationView::AnnotationView(Core::IAnnotationEngine &engine, QWidget *parent) : QWidget(parent), m_engine(engine)
     {
         setMouseTracking(true);
@@ -1900,9 +1912,32 @@ namespace GyanisScribe::Gui
 
         if (m_stroking)
         {
+            // 只重画笔迹扫过的那一块：在途图形不进 contentBounds，整窗重绘在 4K 画布上每移动一次几毫秒
+            const auto before = m_engine.pendingStrokeBounds();
             m_engine.moveStroke(point);
             m_lastCanvasPoint = point;
-            update();
+            const auto after = m_engine.pendingStrokeBounds();
+            // 画笔是按 canvasRect 摆的（冻屏层里画布原点和屏幕上不同），换算要用同一块，别用鼠标事件那个 rect
+            const auto canvasRect = canvasDisplayRect();
+            const auto canvasSize = m_engine.canvas().logicalSize;
+            QRect      dirty;
+            if (before)
+            {
+                dirty = toWidgetRect(*before, canvasRect, canvasSize);
+            }
+            if (after)
+            {
+                dirty = dirty.united(toWidgetRect(*after, canvasRect, canvasSize));
+            }
+            // 并成一块矩形就够：前后两次包围盒本来就叠在一起
+            if (dirty.isEmpty())
+            {
+                update();
+            } else
+            {
+                update(dirty);
+            }
+
 #ifdef Q_OS_WIN
             if (m_gpuStagePresenter != nullptr && m_gpuStageActive)
             {

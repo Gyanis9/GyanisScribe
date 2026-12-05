@@ -736,6 +736,46 @@ TEST_F(AnnotationWindowFixture, SelectionBoundsFollowTheSelectedShape)
 }
 
 /**
+ * @brief 钉住画笔在途时只刷新笔迹扫过的那一块
+ * @details 在途图形不进 contentBounds，从前每个 mouseMove 都是整窗 update()：
+ *          4K 画布上拖一条线，每一帧都要重铺整张底图。这条用例看脏区本身——
+ *          整窗重绘时这里会读到 200x100 的整块，优化回去就再也看不出来。
+ */
+TEST_F(AnnotationWindowFixture, InFlightStrokeRepaintsOnlyTheStripItCovers)
+{
+    GyanisScribe::Gui::AnnotationView view{engine()};
+    view.resize(200, 100);
+    // 没显示过的控件不会走 paintEvent：update() 只会积着，读不到脏区。开一扇真窗口（离屏也行）
+    view.show();
+    QApplication::processEvents();
+    const auto send = [&view](const QEvent::Type type, const QPoint position)
+    {
+        QMouseEvent event{type, QPointF{position}, QPointF{position}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&view, &event);
+    };
+
+    send(QEvent::MouseButtonPress, QPoint{10, 10});
+    send(QEvent::MouseMove, QPoint{60, 50});
+    QApplication::processEvents();
+
+    const auto first = view.lastPaintRegionForTesting().boundingRect();
+    ASSERT_FALSE(first.isEmpty()) << "拖动途中一帧都没画，生成出来的图形会停在起笔那一点上";
+    EXPECT_TRUE(first.contains(QRect{10, 10, 50, 40})) << "笔迹扫过的那一块没被刷到，拖动途中会看到残缺的框";
+    EXPECT_LT(first.width() * first.height(), view.width() * view.height() / 2) << "还是在整窗重绘：这个数明显小于视图面积才算真的窄了";
+
+    // 往回拖：旧位置那一块也要跟着刷，否则上一次画出来的框会留在画布上
+    send(QEvent::MouseMove, QPoint{20, 80});
+    QApplication::processEvents();
+
+    const auto second = view.lastPaintRegionForTesting().boundingRect();
+    EXPECT_TRUE(second.contains(QRect{10, 10, 50, 40})) << "旧笔迹所在的那一块没并进脏区，往回拖会留下残影";
+    EXPECT_LT(second.width() * second.height(), view.width() * view.height() / 2) << "往回拖时又退回整窗重绘了";
+
+    send(QEvent::MouseButtonRelease, QPoint{20, 80});
+    QApplication::processEvents();
+}
+
+/**
  * @brief 钉住视图的鼠标三拍确实走完了画一条图形
  * @details 合成事件按视图坐标发：这条同时验坐标换算、起笔/行进/收笔的顺序、
  *          以及「刚画完的那条被选中」——三段里任何一段接错，用户看到的就是画不出或拖不动。

@@ -954,6 +954,23 @@ namespace GyanisScribe::Core
         return united;
     }
 
+    std::optional<QRect> AnnotationEngine::pendingStrokeBounds() const
+    {
+        const auto *tool = toolFor(m_activeTool);
+        if (tool == nullptr)
+        {
+            return std::nullopt;
+        }
+        const auto bounds = tool->pendingBounds();
+        if (!bounds)
+        {
+            return std::nullopt;
+        }
+        // 外扩放在这里做：包围盒只按点与矩形算，线宽与笔头都画在框外
+        const int margin = tool->pendingPaintMargin();
+        return bounds->adjusted(-margin, -margin, margin, margin);
+    }
+
     std::optional<std::array<QPointF, 8>> AnnotationEngine::selectionFrame() const
     {
         // 多选不给手柄：八个把手该按哪一条的框摆没有共识，界面对多选只画联合虚线框

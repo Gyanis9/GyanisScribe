@@ -62,6 +62,13 @@ namespace GyanisScribe::Core
         void requestFinish() override;
 
         /**
+         * @brief 在途折线占住的那一块，见 AnnotationTool::pendingBounds()
+         * @return 折点包围盒并入预览点后的矩形；没有在途折线时为空
+         * @details 最后一段是画到预览点的，预览点却不进折点表：不并进来，这一段的残影就留在刷新区外面。
+         */
+        [[nodiscard]] std::optional<QRect> pendingBounds() const override;
+
+        /**
          * @brief 丢弃在途折线，见 AnnotationTool::cancel()
          * @details 除了基类清掉在途图形，还要复位预览点与收笔标志：这两个标志留在 true 上的话，
          *          切走再切回来时，已落定折线的尾巴上会多接一段到旧预览点的线。

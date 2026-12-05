@@ -323,6 +323,14 @@ namespace GyanisScribe::Core
         [[nodiscard]] virtual std::optional<QRect> contentBounds() const = 0;
 
         /**
+         * @brief 在途笔迹现在占住的那一块
+         * @return 画布逻辑坐标下的矩形，已按线宽外扩过；没有在途笔迹时为空
+         * @details 画笔每动一下界面只刷新这一块：在途图形不在 contentBounds 里，
+         *          整窗重绘的话 4K 画布上每移动一次都要几十毫秒。
+         */
+        [[nodiscard]] virtual std::optional<QRect> pendingStrokeBounds() const = 0;
+
+        /**
          * @brief 选中框的八枚手柄位置
          * @return 手柄点（画布逻辑坐标），次序与 SelectionHandle 的八个方向逐位对应；旋转过的图形跟着一起转
          * @details 只在恰好选中一条时给出：多选的手柄该按哪条算没有共识，界面对多选只画联合虚线框。

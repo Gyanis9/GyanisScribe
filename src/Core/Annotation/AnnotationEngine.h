@@ -237,6 +237,7 @@ namespace GyanisScribe::Core
          */
         [[nodiscard]] std::optional<QRect> selectionBounds() const override;
         [[nodiscard]] std::optional<QRect> contentBounds() const override;
+        [[nodiscard]] std::optional<QRect> pendingStrokeBounds() const override;
 
         /**
          * @brief 选中框的八枚手柄位置，见 IAnnotationEngine::selectionFrame()

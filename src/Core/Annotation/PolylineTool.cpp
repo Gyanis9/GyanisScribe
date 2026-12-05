@@ -64,6 +64,16 @@ namespace GyanisScribe::Core
         m_finishRequested = true;
     }
 
+    std::optional<QRect> PolylineTool::pendingBounds() const
+    {
+        auto bounds = AnnotationTool::pendingBounds();
+        if (bounds && m_previewValid)
+        {
+            bounds = bounds->united(QRect{m_previewPoint, QSize{1, 1}});
+        }
+        return bounds;
+    }
+
     void PolylineTool::cancel() noexcept
     {
         AnnotationTool::cancel();

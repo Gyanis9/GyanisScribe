@@ -237,6 +237,21 @@ namespace GyanisScribe::Core
         return !m_pending.rect.isNull() || !m_pending.text.isEmpty() || !m_pending.points.isEmpty();
     }
 
+    std::optional<QRect> AnnotationTool::pendingBounds() const
+    {
+        if (!hasPending())
+        {
+            return std::nullopt;
+        }
+        return boundingBoxOf(m_pending);
+    }
+
+    int AnnotationTool::pendingPaintMargin() const noexcept
+    {
+        // 六倍线宽兜住全部工具的绘制外扩（高亮半宽 4 倍、箭头笔头约 5 倍、橡皮 3 倍），再给 2 像素抗锯齿
+        return m_lineWidth * 6 + 4;
+    }
+
     bool AnnotationTool::hitTestShape(const AnnotationShape &shape, const QPoint &point, const int tolerance) const
     {
         const auto box = localBoundingBoxOf(shape).adjusted(-tolerance, -tolerance, tolerance, tolerance);

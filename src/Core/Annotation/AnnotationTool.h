@@ -207,6 +207,22 @@ namespace GyanisScribe::Core
         [[nodiscard]] bool hasPending() const noexcept;
 
         /**
+         * @brief 在途图形现在占住的那一块
+         * @return 画布逻辑坐标下的矩形；手里没有在途图形时为空
+         * @details 画笔每动一下就重画一次，界面据此只刷新笔迹扫过的那一块。
+         *          在途图形不进 contentBounds（那一只算落定的），整窗重绘在 4K 画布上每移动一次要几十毫秒。
+         */
+        [[nodiscard]] virtual std::optional<QRect> pendingBounds() const;
+
+        /**
+         * @brief 在途笔迹会画到包围盒之外多远
+         * @return 外扩量，逻辑像素
+         * @details 包围盒只按点与矩形算，线宽、箭头笔头、高亮加宽都画在框外：
+         *          不留这一圈，按包围盒刷新的脏区就会切出一条残影。
+         */
+        [[nodiscard]] int pendingPaintMargin() const noexcept;
+
+        /**
          * @brief 收笔在即：多步工具（折线）在这里把「下一段」当成最后一段
          * @details 单步工具不重写它：它们松手即落定，收到这个请求也没有别的事要做。
          */
