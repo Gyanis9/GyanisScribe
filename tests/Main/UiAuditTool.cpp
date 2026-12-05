@@ -14,6 +14,7 @@
 #include "Core/BugReport/BugReport.h"
 #include "Core/Privacy/PiiTypes.h"
 #include "Gui/BugReport/BugReportDialog.h"
+#include "Gui/Color/ColorDialog.h"
 #include "Main/MainWindow.h"
 #include "Core/History/HistoryRules.h"
 #include "Core/History/HistoryStore.h"
@@ -392,6 +393,31 @@ namespace
         exclude.resize(520, 420);
         exclude.show();
         shoot(exclude, outputDirectory, (prefix + "memory-exclude").c_str());
+    }
+
+    /**
+     * @brief 拍取色对话框：默认色一张、色板填满一张
+     * @param settings 配置存储（色板与最近使用都从这里读）
+     * @param outputDirectory 出图目录
+     * @param prefix 图名前缀（主题档用）
+     * @details 两档色板看的是「常用色」与「最近使用」两个区在色格稀疏与填满时的摆位；
+     *          自绘色域与自绘色格在浅色、深色、高对比度三档下都要能看出边界。
+     */
+    void shootColorFaces(GyanisScribe::Core::SettingsStore &settings, const std::filesystem::path &outputDirectory, const std::string &prefix)
+    {
+        // 先把色板填满，再清空：同一份对话框拍两态，免得色格松紧两档各拍一扇窗
+        std::vector<QColor> full;
+        for (int index = 0; index < GyanisScribe::Core::kPaletteCapacity; ++index)
+        {
+            full.push_back(QColor::fromHsv(index * 22, 210, 220));
+        }
+        static_cast<void>(settings.setValue(GyanisScribe::Core::kAnnotationPalette, GyanisScribe::Core::paletteToTokens(full)));
+
+        GyanisScribe::Gui::ColorDialog dialog{settings, QColor{35, 109, 233}};
+        dialog.show();
+        shoot(dialog, outputDirectory, (prefix + "color-dialog").c_str());
+
+        static_cast<void>(settings.setValue(GyanisScribe::Core::kAnnotationPalette, GyanisScribe::Core::paletteToTokens(GyanisScribe::Core::defaultAnnotationPalette())));
     }
 
     /**
@@ -875,6 +901,18 @@ int main(int argc, char *argv[])
             theme.applyFromSettings();
             shootBugReportFaces(outputDirectory, QSize{1000, 760}, std::format("theme-{}-", name));
             shootBugReportFaces(outputDirectory, QSize{704, 480}, std::format("theme-{}-small-", name));
+        }
+
+        // 面 7b：取色对话框——自绘色域与色格在三档主题下的边界与摆位。
+        for (const auto &[mode, name]: std::array<std::pair<const char *, const char *>, 3>{{{"Light", "light"}, {"Dark", "dark"}, {"HighContrast", "hc"}}})
+        {
+            if (const auto written = settings.setValue(GyanisScribe::Core::kThemeMode, QString::fromUtf8(mode)); !written)
+            {
+                std::fprintf(stderr, "failed to switch the theme\n");
+                return 1;
+            }
+            theme.applyFromSettings();
+            shootColorFaces(settings, outputDirectory, std::format("theme-{}-", name));
         }
 
         // 面 8：分享窗——模板预览在明暗两档主题下的观感取证。模板切换入口只有窗内的下拉，四套内置模板逐个切一遍

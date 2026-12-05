@@ -107,7 +107,7 @@ namespace GyanisScribe::App
             emit messageForUser(QString::fromStdString(magnifierComplaint), GyanisScribe::Gui::ToastKind::Danger);
         }
         m_picker = new GyanisScribe::Gui::ColorPickerOverlay{
-                *frame, screen->geometry(), format, GyanisScribe::Core::hexCasingOf(m_settings.boolValue(GyanisScribe::Core::kPickHexUppercase, true)), magnifierView, m_theme};
+                *frame, screen->geometry(), format, GyanisScribe::Core::hexCasingOf(m_settings.boolValue(GyanisScribe::Core::kPickHexUppercase, true)), magnifierView, m_theme.palette()};
         // 最近取色跟着这一轮摆上遮罩：点色块或按数字键就能重新取回，不必回原处对像素
         m_picker->setRecentColors(recentColors());
         QObject::connect(m_picker, &GyanisScribe::Gui::ColorPickerOverlay::colorPicked, this,

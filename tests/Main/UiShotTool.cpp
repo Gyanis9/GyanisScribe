@@ -92,6 +92,21 @@ namespace
     /// 底图上那扇示例窗口的几何：动作图里的选区、画布与贴图裁剪都对准它
     const QRect kMockupWindow{200, 80, 880, 600};
 
+    /// 出图倍率：UISHOT_SCALE 控制物理像素，默认 1 保持文档图口径不变
+    const qreal kScale = []
+    {
+        bool        parsed = false;
+        const qreal value  = qEnvironmentVariable("UISHOT_SCALE").toDouble(&parsed);
+        return parsed && value >= 1.0 ? value : 1.0;
+    }();
+
+    /// 逻辑矩形换算到物理像素
+    QRect scaledRect(const QRect &rect)
+    {
+        return QRect{QPoint{qRound(rect.x() * kScale), qRound(rect.y() * kScale)},
+                     QSize{qRound(rect.width() * kScale), qRound(rect.height() * kScale)}};
+    }
+
     /**
      * @brief 画一张中性内容的桌面底图
      * @return 1280x800 的合成桌面（暖灰渐变 + 一扇示例数据面板 + 任务栏）
@@ -100,8 +115,9 @@ namespace
      */
     QImage makeMockupDesktop()
     {
-        QImage   frame{kDesktopSize, QImage::Format_ARGB32_Premultiplied};
+        QImage   frame{kDesktopSize * kScale, QImage::Format_ARGB32_Premultiplied};
         QPainter painter{&frame};
+        painter.scale(kScale, kScale);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setRenderHint(QPainter::TextAntialiasing);
 
@@ -316,6 +332,7 @@ namespace
     void renderWidgetInto(QImage &frame, QWidget &widget)
     {
         QPainter painter{&frame};
+        painter.scale(kScale, kScale);
         widget.render(&painter, widget.pos());
     }
 
@@ -330,7 +347,8 @@ namespace
     {
         QPainter painter{&frame};
         painter.fillRect(frame.rect(), QColor{0, 0, 0, 64});
-        const QPoint position{(frame.width() - dialog.width()) / 2, (frame.height() - dialog.height()) / 2};
+        painter.scale(kScale, kScale);
+        const QPoint position{(kDesktopSize.width() - dialog.width()) / 2, (kDesktopSize.height() - dialog.height()) / 2};
         dialog.render(&painter, position);
     }
 
@@ -406,7 +424,13 @@ int main(int argc, char *argv[])
         // 让布局与第一帧画完之后再拍：抓的是控件自己渲染的那一份，与屏幕上看到的是同一套画法
         QCoreApplication::processEvents();
 
-        const auto pixmap   = window.grab();
+        QImage page{window.size() * kScale, QImage::Format_ARGB32_Premultiplied};
+        {
+            QPainter painter{&page};
+            painter.scale(kScale, kScale);
+            window.render(&painter, QPoint{0, 0});
+        }
+        const auto pixmap   = QPixmap::fromImage(page);
         const auto filePath = outputDirectory / std::format("{}.png", shot.name);
         if (!pixmap.save(QString::fromUtf8(filePath.string().c_str())))
         {
@@ -434,7 +458,7 @@ int main(int argc, char *argv[])
 
     // 截图遮罩：拖到一半的现场（选区、三分网格与放大镜读数都在），事件直接投给控件，不碰真鼠标
     {
-        GyanisScribe::Gui::CaptureOverlay overlay{mockup, QRect{QPoint{0, 0}, kDesktopSize}, 1.0, settings};
+        GyanisScribe::Gui::CaptureOverlay overlay{mockup, QRect{QPoint{0, 0}, kDesktopSize}, kScale, settings};
         const auto                        sendMouse = [&overlay](const QEvent::Type type, const QPoint &local, const Qt::MouseButton button, const Qt::MouseButtons buttons)
         {
             QMouseEvent event{type, QPointF{local}, QPointF{local}, button, buttons, Qt::KeyboardModifiers{}};
@@ -444,7 +468,13 @@ int main(int argc, char *argv[])
         sendMouse(QEvent::MouseButtonPress, {350, 210}, Qt::LeftButton, Qt::LeftButton);
         sendMouse(QEvent::MouseMove, {846, 470}, Qt::NoButton, Qt::LeftButton);
         QCoreApplication::processEvents();
-        if (!saveShot(overlay.grab(), "action-capture"))
+        QImage captureFrame{kDesktopSize * kScale, QImage::Format_ARGB32_Premultiplied};
+        {
+            QPainter painter{&captureFrame};
+            painter.scale(kScale, kScale);
+            overlay.render(&painter, QPoint{0, 0});
+        }
+        if (!saveShot(QPixmap::fromImage(captureFrame), "action-capture"))
         {
             return 1;
         }
@@ -455,9 +485,10 @@ int main(int argc, char *argv[])
         GyanisScribe::Core::AnnotationEngine engine;
         GyanisScribe::Gui::AnnotationWindow  annotationWindow{engine, settings, std::make_unique<GyanisScribe::Gui::AnnotationToolbar>(settings, icons)};
         GyanisScribe::Base::CapturedImage    captured;
-        captured.image            = mockup.copy(kMockupWindow);
+        captured.image            = mockup.copy(scaledRect(kMockupWindow));
+        captured.image.setDevicePixelRatio(kScale);
         captured.logicalSize      = kMockupWindow.size();
-        captured.devicePixelRatio = 1.0;
+        captured.devicePixelRatio = kScale;
         captured.screenName       = QStringLiteral("UiShot");
         captured.logicalRegion    = kMockupWindow;
         annotationWindow.startAnnotation(captured, QRect{QPoint{0, 0}, kDesktopSize}, QRect{0, 0, kDesktopSize.width(), 760}, kMockupWindow);
@@ -469,10 +500,12 @@ int main(int argc, char *argv[])
         QCoreApplication::processEvents();
         QPixmap  shot = QPixmap::fromImage(mockup);
         QPainter painter{&shot};
+        painter.scale(kScale, kScale);
         annotationWindow.render(&painter, annotationWindow.pos());
         annotationWindow.toolbar().render(&painter, annotationWindow.toolbar().pos());
         painter.end();
-        annotatedProduct = shot.copy(kMockupWindow);
+        annotatedProduct = shot.copy(scaledRect(kMockupWindow));
+        annotatedProduct.setDevicePixelRatio(kScale);
         if (!saveShot(shot, "action-annotation"))
         {
             return 1;
@@ -481,13 +514,20 @@ int main(int argc, char *argv[])
 
     // 贴图：两张裁自底图的贴图摆回桌面上，合成出「钉在屏幕最上层」的样子
     {
-        GyanisScribe::Gui::PinWindow cardPin{mockup.copy(432, 200, 196, 92), settings, *integration};
-        GyanisScribe::Gui::PinWindow chartPin{mockup.copy(432, 316, 470, 240), settings, *integration};
+        const auto pinCrop = [&mockup](const QRect &logical)
+        {
+            QImage image = mockup.copy(scaledRect(logical));
+            image.setDevicePixelRatio(kScale);
+            return image;
+        };
+        GyanisScribe::Gui::PinWindow cardPin{pinCrop(QRect{432, 200, 196, 92}), settings, *integration};
+        GyanisScribe::Gui::PinWindow chartPin{pinCrop(QRect{432, 316, 470, 240}), settings, *integration};
         cardPin.move(120, 520);
         chartPin.move(742, 430);
         QCoreApplication::processEvents();
         QPixmap  shot = QPixmap::fromImage(mockup);
         QPainter painter{&shot};
+        painter.scale(kScale, kScale);
         cardPin.render(&painter, cardPin.pos());
         chartPin.render(&painter, chartPin.pos());
         painter.end();
@@ -528,7 +568,9 @@ int main(int argc, char *argv[])
         addLine(result, QStringLiteral("37"), {680, 150, 40, 34});
         addLine(result, QStringLiteral("+3"), {680, 184, 30, 24});
 
-        GyanisScribe::Gui::OcrResultWindow ocrWindow{mockup.copy(kMockupWindow), result, icons, theme};
+        QImage ocrPreview = mockup.copy(scaledRect(kMockupWindow));
+        ocrPreview.setDevicePixelRatio(kScale);
+        GyanisScribe::Gui::OcrResultWindow ocrWindow{ocrPreview, result, icons, theme};
         ocrWindow.resize(840, 520);
         ocrWindow.show();
         settleUi();
@@ -561,7 +603,12 @@ int main(int argc, char *argv[])
 
         std::vector<RewindFrameView> frames;
         const QDateTime              capturedAt = QDateTime::currentDateTime();
-        const QImage                 thumbnail  = mockup.scaled(240, 135, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        const QImage thumbnail = [&mockup]
+        {
+            QImage image = mockup.scaled(qRound(240 * kScale), qRound(135 * kScale), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            image.setDevicePixelRatio(kScale);
+            return image;
+        }();
         for (int index = 0; index < 24; ++index)
         {
             RewindFrameView view;
@@ -654,7 +701,15 @@ int main(int argc, char *argv[])
             return 1;
         }
 
-        if (!session.attachImage(0, mockup) || !session.attachImage(1, mockup.copy(80, 40, 1120, 720)) || !session.attachImage(2, mockup.copy(160, 80, 960, 680)))
+        const auto stepShot = [&mockup](const QRect &logical)
+        {
+            QImage image = mockup.copy(scaledRect(logical));
+            image.setDevicePixelRatio(kScale);
+            return image;
+        };
+        if (!session.attachImage(0, stepShot(QRect{0, 0, kDesktopSize.width(), kDesktopSize.height()})) ||
+            !session.attachImage(1, stepShot(QRect{80, 40, 1120, 720})) ||
+            !session.attachImage(2, stepShot(QRect{160, 80, 960, 680})))
         {
             std::fprintf(stderr, "failed to write step screenshots\n");
             return 1;

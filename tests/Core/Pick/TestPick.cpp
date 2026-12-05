@@ -110,7 +110,7 @@ namespace
         [[nodiscard]] std::unique_ptr<ColorPickerOverlay> makeOverlay(const CapturedImage &frame, const QRect &geometry, const ColorFormat format,
                                                                       const HexCasing casing = HexCasing::Uppercase, const MagnifierView view = MagnifierView::Narrow) const
         {
-            return std::make_unique<ColorPickerOverlay>(frame, geometry, format, casing, view, *m_theme);
+            return std::make_unique<ColorPickerOverlay>(frame, geometry, format, casing, view, m_theme->palette());
         }
 
         std::filesystem::path          m_iniPath; ///< 本用例的设置文件路径，收尾删掉
@@ -430,6 +430,40 @@ TEST_F(PickFixture, LeftClickPicksWhileEscapeAndRightClickCancel)
     QApplication::sendEvent(pointer, &rightClick);
     EXPECT_EQ(cancelledCount, 2) << "右键等同放弃：用户按下去时不该以为取到了色";
     EXPECT_EQ(pickedCount, 1) << "右键不该顺带复制一个颜色";
+}
+
+/**
+ * @brief 钉住「按着键弹出」那一下不算取色
+ * @details 热键与托盘菜单多半是鼠标点出来的：遮罩弹出时那一按往往还没松，同一按的尾巴会落到这一层上。
+ *          当成取色的话用户还没看清放大镜读数颜色就被复制走了；这一按必须只吸收、不交付。
+ */
+TEST_F(PickFixture, PressHeldWhileShowingDoesNotPick)
+{
+    const auto frame   = makeFrame({100, 100}, 1.0, {30, 40}, QColor{10, 200, 20});
+    auto       overlay = makeOverlay(frame, {0, 0, 100, 100}, ColorFormat::Rgb);
+
+    int   pickedCount    = 0;
+    int   cancelledCount = 0;
+    auto *pointer        = overlay.get();
+    QObject::connect(pointer, &ColorPickerOverlay::colorPicked, pointer, [&pickedCount](const QColor &, const QString &) { ++pickedCount; });
+    QObject::connect(pointer, &ColorPickerOverlay::cancelled, pointer, [&cancelledCount] { ++cancelledCount; });
+
+    // 弹出那一刻左键还按着
+    overlay->noteHeldButtons(Qt::LeftButton);
+
+    const QPointF at{30.0, 40.0};
+    QMouseEvent   tailPress{QEvent::MouseButtonPress, at, at, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(pointer, &tailPress);
+    EXPECT_EQ(pickedCount, 0) << "弹出那一按的尾巴被当成取色了：用户还没看清读数颜色就没了";
+    EXPECT_EQ(cancelledCount, 0) << "吸收那一按不该顺手把遮罩关掉";
+
+    // 松手解除吸收，用户看清之后自己点的那一下照常取色
+    QMouseEvent tailRelease{QEvent::MouseButtonRelease, at, at, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(pointer, &tailRelease);
+
+    QMouseEvent click{QEvent::MouseButtonPress, at, at, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(pointer, &click);
+    EXPECT_EQ(pickedCount, 1) << "吸收过头了：松手之后的点击也取不到色";
 }
 
 /**

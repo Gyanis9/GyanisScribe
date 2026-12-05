@@ -232,6 +232,13 @@ QSS 只保留颜色、排版与透明边框占位：
 - **样式来源**：卡片列表为 `Gui::ListWidget` 的 IconMode：格宽 220、格高 200、缩略图 96，两行卡片文字（OCR 摘要与应用/标题/时间/尺寸）；重复组头使用 DemiBold，且与列表正文同字号；空态与统计行取 `secondaryText`。
 - **状态**：顶部为搜索、应用/时间筛选、合并开关与导入；动作排每项一枚图标（Power、RebuildIndex、Import、Pin、OpenFile、Folder、Ocr、Delete、Refresh、Block、Eraser），同一排不重复；页脚「排除应用…」「清空索引」使用 Block/Eraser；切换主题时图标层按名称重新获取。
 
+### 取色对话框
+
+- **类与文件**：`src/Gui/Color/ColorDialog.cpp`、`ColorField.cpp`、`ColorSwatchGrid.cpp`。
+- **样式来源**：根对象名 `#dialogSurface`，QSS 铺设 `surface`。左为自绘色域 `ColorField`（232×160：饱和度×明度方块 + 右侧 16px 竖直色相条，`CornerRole::ContentTiny` 圆角，焦点边自绘，高对比度档 2px `accent`）；右为 `QFormLayout` 的 HSV 与 RGB 六个 `SpinBox`（宽 72，标签 `AlignLeft | AlignVCenter`）与一行十六进制 `LineEdit`。色格 `ColorSwatchGrid` 固定八列、格 24×24、间距 `kSpacingSmall`，悬停 `accent` 边、当前色 `accent` 2px 圈、键盘焦点 `text` 2px 圈。
+- **按钮层次**：「确定」为主操作，`setDefault(true)` 走 `accent` 填充；「屏幕取色」「加入色板」「取消」为次级，铺 `controlFill` 并开 `setOutlineVisible(true)`。
+- **状态**：色域、六个数值框与十六进制框双向同步；十六进制只在回车或离焦时解析，认不出退回当前色的写法；「加入色板」写 `kAnnotationPalette`（≤16、按值去重），满 16 格置灰；「屏幕取色」开 `ColorPickerOverlay` 全屏遮罩，选定后回填本对话框而不直接收场。
+
 ### 多选清单对话框（隐私审核、排除应用）
 
 - **类与文件**：`src/Gui/Privacy/PrivacyReviewDialog.cpp`、`src/Gui/Memory/MemoryExcludeDialog.cpp`。

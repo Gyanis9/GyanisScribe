@@ -15,11 +15,11 @@
 #include "Gui/Controls/ComboBox.h"
 #include "Gui/Controls/Menu.h"
 #include "Gui/Controls/Slider.h"
+#include "Gui/Color/ColorDialog.h"
 
 #include <QApplication>
 #include <QAction>
 #include <QButtonGroup>
-#include <QColorDialog>
 #include <QComboBox>
 #include <QFontComboBox>
 #include <QFrame>
@@ -1012,11 +1012,23 @@ namespace GyanisScribe::Gui
 
     void AnnotationToolbar::chooseCustomColor()
     {
-        const auto picked = QColorDialog::getColor(m_currentColor, this, GyanisScribe::Base::uiText("选择标注颜色"));
-        if (!picked.isValid())
+        // 自绘对话框而不是 QColorDialog：色板是项目自己那一份（kAnnotationPalette），
+        // 原生对话框既不认它，也无头环境里打不开，取完色写回配置那半截因此一直测不到
+        ColorDialog dialog{m_settings, m_currentColor, this};
+        if (dialog.exec() != QDialog::Accepted)
         {
             // 用户按了取消：什么都不发，颜色停在上一格
             return;
+        }
+        const auto picked = dialog.selectedColor();
+        if (!picked.isValid())
+        {
+            return;
+        }
+        // 对话框里可能往色板添了格子：重读一遍，菜单下次弹出才摆新表
+        if (const auto resolved = Core::annotationPalette(m_settings); resolved)
+        {
+            m_palette = *resolved;
         }
         // 自定义色也记在「当前形状」那一格上，与色板那一排同一条路
         applyColorToActiveTool(picked);
