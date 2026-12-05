@@ -3414,6 +3414,48 @@ TEST_F(AnnotationWindowFixture, ViewportDrawsCanvasAtOneToOneOverThemeBackground
 }
 
 /**
+ * @brief 钉住不透明底图铺满视口时不再先铺一遍窗口底色
+ * @details 那层底色会被紧接着的整窗 drawImage 整体盖掉，只剩一次多余的整窗写。
+ *          判据同时反向确认该铺的照铺：视口比画布大时要露出主题底，带透明通道的底图更要垫一层。
+ */
+TEST_F(AnnotationWindowFixture, OpaqueCanvasFillingTheViewportSkipsTheBackgroundFill)
+{
+    const auto opaqueCanvas = [](const QSize &logicalSize)
+    {
+        CapturedImage captured;
+        captured.image            = QImage{logicalSize, QImage::Format_RGB32};
+        captured.image.fill(QColor{180, 180, 180});
+        captured.logicalSize      = logicalSize;
+        captured.devicePixelRatio = 1.0;
+        captured.screenName       = QStringLiteral("TestScreen");
+        return captured;
+    };
+
+    GyanisScribe::Gui::AnnotationView view{engine()};
+    view.resize(200, 100);
+    engine().loadCanvas(opaqueCanvas(QSize{200, 100}));
+    view.grab();
+    EXPECT_EQ(view.backgroundFillCountForTesting(), 0) << "不透明底图铺满视口，窗口底色还是先铺了一遍";
+
+    // 视口放大：画布按 1:1 居中，四周露出来的那圈必须铺主题底
+    view.resize(400, 300);
+    view.grab();
+    EXPECT_EQ(view.backgroundFillCountForTesting(), 1) << "画布之外没铺窗口底色";
+
+    // 带透明通道的底图下面要垫一层，棋盘格才透得出格线
+    CapturedImage transparent;
+    transparent.image            = QImage{QSize{200, 100}, QImage::Format_ARGB32_Premultiplied};
+    transparent.image.fill(Qt::transparent);
+    transparent.logicalSize      = QSize{200, 100};
+    transparent.devicePixelRatio = 1.0;
+    transparent.screenName       = QStringLiteral("TestScreen");
+    view.resize(200, 100);
+    engine().loadCanvas(transparent);
+    view.grab();
+    EXPECT_EQ(view.backgroundFillCountForTesting(), 2) << "透明底图没垫窗口底色";
+}
+
+/**
  * @brief 钉住滚轮平移：一格走 48 逻辑像素，滚到底夹在溢出量上，无溢出的轴不动
  * @details 画布 400 高、视口 100 高，纵向可动范围是 300。滚轮向下一格应当下移 48 像素；
  *          再滚很多格只能停在 300；横向没有溢出，Shift 把滚轮切成横滚也不该改偏移。

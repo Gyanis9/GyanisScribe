@@ -357,6 +357,9 @@ namespace GyanisScribe::Gui
         /// 最后一次绘制事件实际重绘的区域（只给用例用）
         [[nodiscard]] QRegion lastPaintRegionForTesting() const noexcept;
 
+        /// 累计铺过多少次窗口底色：不透明底图铺满视口时不该再铺（只给用例用）
+        [[nodiscard]] int backgroundFillCountForTesting() const noexcept;
+
         /// 全屏选框层的边框覆盖层此刻是否显形（只给用例用）
         [[nodiscard]] bool stageBorderOverlayVisibleForTesting() const noexcept;
 
@@ -656,6 +659,7 @@ namespace GyanisScribe::Gui
         QPoint               m_stageResizeStartGlobal;                         ///< 缩放按下时的全局坐标
         QRect                m_stageResizeStartSelection;                      ///< 缩放按下前的选框
         QRegion             m_lastPaintRegion;           ///< 最后一次绘制事件收到的区域，供用例读
+        int                 m_backgroundFillCount = 0;   ///< 铺过窗口底色的累计次数，供用例判「这一层有没有被省掉」
         bool                m_firstFramePainted = false; ///< 首帧是否已经报出去
         bool                m_gpuStageActive    = false; ///< 原生 GPU 层是否接管阶段底（本视图只铺 alpha 1）
         StageBorderOverlay *m_stageBorderOverlay = nullptr; ///< 全屏层即时跟手的边框覆盖层，视图的子控件

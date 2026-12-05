@@ -507,6 +507,11 @@ namespace GyanisScribe::Gui
         return m_gpuAnnotationsBuildCount;
     }
 
+    int AnnotationView::backgroundFillCountForTesting() const noexcept
+    {
+        return m_backgroundFillCount;
+    }
+
     QImage AnnotationView::gpuAnnotationsForTesting() const
     {
         return m_gpuAnnotations;
@@ -672,8 +677,13 @@ namespace GyanisScribe::Gui
             return;
         }
 
-        // 画布之外先铺主题窗口色：1:1 摆放下画布往往比视口小，露出的那圈不能是系统白底
-        painter.fillRect(QRect{QPoint{0, 0}, size()}, palette().color(QPalette::Window));
+        // 画布之外先铺主题窗口色：1:1 摆放下画布往往比视口小，露出的那圈不能是系统白底。
+        // 不透明底图又正好铺满整个视口时，这一层铺完就被紧接着的 drawImage 整体盖掉——省掉那次整窗写。
+        if (canvas.image.isNull() || canvas.image.hasAlphaChannel() || rect != QRect{QPoint{0, 0}, size()})
+        {
+            ++m_backgroundFillCount;
+            painter.fillRect(QRect{QPoint{0, 0}, size()}, palette().color(QPalette::Window));
+        }
         if (canvas.image.isNull() || rect.isEmpty())
         {
             return;
