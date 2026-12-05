@@ -3228,7 +3228,8 @@ namespace GyanisScribe::Main
     {
         if (m_memory != nullptr)
         {
-            m_memory->refresh();
+            // 页藏着时只更新统计，整表重查等它会露面那一次：识别完成后每条都会推到这里
+            m_memory->requestRefresh();
         }
     }
 

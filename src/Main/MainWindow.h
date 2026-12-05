@@ -262,7 +262,7 @@ namespace GyanisScribe::Main
 
         /**
          * @brief 重读记忆索引并刷新记忆库页
-         * @details 索引变化与统计更新时由控制器调用；页隐藏着时照常摆行，缩略图等翻到这一页再解。
+         * @details 索引变化与统计更新时由控制器调用；页隐藏着时只更新统计，列表与缩略图等翻到这一页补上。
          */
         void refreshMemory();
 

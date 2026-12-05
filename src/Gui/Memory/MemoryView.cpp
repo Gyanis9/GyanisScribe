@@ -384,8 +384,21 @@ namespace GyanisScribe::Gui
         updateEmptyHint();
     }
 
+    void MemoryView::requestRefresh()
+    {
+        if (isVisible())
+        {
+            refresh();
+            return;
+        }
+        // 藏着的这一页只更新页脚读数：列表反正看不见，整表重查与两百次文件检查留给显示那一次
+        m_refreshPending = true;
+        refreshStats();
+    }
+
     void MemoryView::refresh()
     {
+        m_refreshPending = false;
         rebuildAppFilter();
         auto results = m_index.search(currentQuery());
 
@@ -531,6 +544,12 @@ namespace GyanisScribe::Gui
     {
         m_thumbnailSuspended = false;
         QWidget::showEvent(event);
+        // 藏着时来过刷新请求的那一次在这里补上：缩略图队列重建后才有得排
+        if (m_refreshPending)
+        {
+            m_refreshPending = false;
+            refresh();
+        }
         scheduleThumbnails();
     }
 

@@ -75,6 +75,12 @@ namespace GyanisScribe::Gui
         void refresh();
 
         /**
+         * @brief 请求重查：页显示着就立刻查，藏着就只更新统计、等显示时补一次
+         * @details 识别完成后每条都会推一次：藏着的页面整表重建没有意义，查询与两百次文件检查全压在界面线程。
+         */
+        void requestRefresh();
+
+        /**
          * @brief 记录功能开关并更新顶部横幅
          * @param enabled 记忆库是否已开启
          * @note 关闭只停新条目的建立；已有索引仍可搜索，列表不清空
@@ -328,6 +334,7 @@ namespace GyanisScribe::Gui
         std::optional<PendingThumbnail>   m_inFlightThumbnail;           ///< 正在工作线程上解的那条
         int                               m_thumbnailGeneration = 0;     ///< 列表重建代际，旧代际的结果作废
         bool                              m_thumbnailSuspended  = false; ///< 隐藏期间挂起，结果回来先退回队列
+        bool                              m_refreshPending     = false; ///< 隐藏期间来过刷新请求，显示时补一次
 
         Q_DISABLE_COPY(MemoryView)
     };

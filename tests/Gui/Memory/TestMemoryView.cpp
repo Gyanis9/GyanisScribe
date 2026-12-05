@@ -457,6 +457,40 @@ TEST_F(MemoryViewFixture, StatsSuccessClearsTheStaleDatabaseError)
 }
 
 /**
+ * @brief 钉住页藏着时来刷新请求只更新页脚，整表重查留到露面那一次
+ * @details 识别完成后每条都会推一次刷新：藏着的页面重建列表没有意义，可页脚读数得一直对。
+ */
+TEST_F(MemoryViewFixture, HiddenRefreshDefersTheRebuildUntilShown)
+{
+    static_cast<void>(seedDuplicateGroup());
+    auto view = makeView();
+
+    // 先露面查一次再藏起来，让 isVisible() 与真实显示状态一致
+    view.show();
+    QApplication::processEvents();
+    view.refresh();
+    ASSERT_EQ(view.rowCount(), 3);
+    view.hide();
+    QApplication::processEvents();
+    ASSERT_FALSE(view.isVisible());
+
+    const auto pendingPath = std::filesystem::path(m_temp.path().toStdString()) / "late-shot.png";
+    addIndexOnly(pendingPath, QStringLiteral("藏起来之后才入库的一条"), QDateTime::currentDateTime(), QStringLiteral("code"));
+
+    auto *stats = view.findChild<QLabel *>(QStringLiteral("memoryStats"));
+    ASSERT_NE(stats, nullptr) << "页脚没有统计读数";
+    const QString statsBefore = stats->text();
+
+    view.requestRefresh();
+    EXPECT_EQ(view.rowCount(), 3) << "页藏着还把列表整个重建成新内容";
+    EXPECT_NE(stats->text(), statsBefore) << "页藏着时页脚读数没跟上";
+
+    view.show();
+    QApplication::processEvents();
+    EXPECT_EQ(view.rowCount(), 4) << "露面之后没有补上藏着期间那次整表重查";
+}
+
+/**
  * @brief 钉住「重试待处理」只在后端不可用或有积压时出现，点击发一次重试请求
  * @details 后端恢复后积压仍可能留在库里；只有单条「重新识别」入口时，用户清不完一批待识别行。
  */
