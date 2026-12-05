@@ -404,3 +404,28 @@ TEST(CornerInvariants, MenuRulesStayScopedToTheSquircleMenus)
         EXPECT_GT(scopedRules, 0) << "样式表里没有菜单规则，限定判据没有落点";
     }
 }
+
+/**
+ * @brief 钉住自绘菜单的规则把样式表窗口底声明成透明
+ * @details QStyleSheetStyle 一旦判得出背景声明，就会用 QMenu 的 QPalette::Window/Base 铺满
+ *          整个菜单矩形，而那份调色板可能落后于当前主题一档：托盘菜单跟着主题切换后
+ *          出现过面板停在上一档（浅色档深底、深色档浅底）、文字却已换成当前档的情形，
+ *          整条菜单糊成一个色块。面板本来由 Gui::Menu::paintEvent 按 activePalette().surface
+ *          自绘，这里必须只留透明声明，让那一层成为唯一来源，且不许再出现第二条背景声明。
+ */
+TEST(CornerInvariants, MenuRuleClearsTheStyleSheetWindowBackground)
+{
+    for (const auto &text: styleSheetTexts())
+    {
+        ASSERT_FALSE(text.empty());
+        const auto block = blockOf(withoutComments(text), "QMenu[squircle=\"true\"]");
+        ASSERT_FALSE(block.empty()) << "样式表里找不到自绘菜单规则";
+        EXPECT_NE(block.find("background: transparent"), std::string::npos) << "自绘菜单规则没有把窗口底声明成透明，样式表会盖住自绘面板";
+        std::size_t backgrounds = 0;
+        for (auto at = block.find("background"); at != std::string::npos; at = block.find("background", at + 1))
+        {
+            ++backgrounds;
+        }
+        EXPECT_EQ(backgrounds, 1) << "自绘菜单规则出现了第二条背景声明，透明底可能被后面的声明覆盖";
+    }
+}
