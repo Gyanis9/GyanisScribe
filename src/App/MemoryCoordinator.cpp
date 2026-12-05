@@ -972,7 +972,17 @@ namespace GyanisScribe::App
         refreshOcrAvailability();
         if (!m_ocrAvailable || m_runner == nullptr)
         {
-            // 保持待识别，等后端恢复后由重试待处理重新入队
+            // 后端在解码这一会儿没了：把条目放回队头才算「保持待识别」。
+            // 只 reset 的话它已经出队、队列里再没有它，本次会话里再也轮不到它：
+            // 后面每来一张新截图都只是接在队尾，库里的这一条要等到用户手动点重试或重启才回来。
+            // 这里不调 finishTask：finishTask 会立刻取回同一条，后端仍然不可用 → 原地打转。
+            if (item.source == Core::MemorySource::Import)
+            {
+                m_importQueue.push_front(item);
+            } else
+            {
+                m_captureQueue.push_front(item);
+            }
             m_running.reset();
             m_runningDhash.clear();
             emitStats();

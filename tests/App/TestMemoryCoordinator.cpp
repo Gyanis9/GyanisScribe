@@ -849,6 +849,51 @@ TEST_F(MemoryCoordinator, UnavailableEnginePausesUntilRetry)
 }
 
 /**
+ * @brief 后端在读图途中掉线时，那一条回到队头，恢复后仍会被识别
+ * @details 病灶出现在「已出队、读图回来了、才发现在线」这一刻：条目此时不在队列里，
+ *          只清运行位就再也轮不到它。判据落在恢复后第一张新截图进来时被识别的是谁——
+ *          队头必须是掉线前那一条，否则它从此消失（库里一直停在待识别）。
+ */
+TEST_F(MemoryCoordinator, TaskDequeuedDuringReadSurvivesBackendLoss)
+{
+    SettingsStore settings{settingsPath()};
+    ASSERT_TRUE(settings.setValue(kMemoryEnabled, true).has_value());
+    ASSERT_TRUE(settings.setValue(kMemoryConsentAsked, true).has_value());
+
+    auto        engine = std::make_unique<FakeOcrEngine>(std::deque<Expected<OcrResult>>{makeResult(QStringLiteral("掉线前那一张")), makeResult(QStringLiteral("掉线后那一张"))});
+    auto       *fake   = engine.get();
+    Coordinator coordinator{settings, databasePath(), std::move(engine)};
+    QSignalSpy  availability(&coordinator, &Coordinator::ocrAvailabilityChanged);
+
+    coordinator.start();
+    const auto lost = makeShot(QStringLiteral("lost.png"), Qt::darkCyan);
+    coordinator.noteScreenshot(lost, QSize{32, 24}, CaptureSourceInfo{});
+
+    // 读图在别的线程上跑：趁它还没回来把后端关掉，落在 handlePrepared 的复查上
+    fake->setUnavailable(QStringLiteral("测试替身：读图途中掉线"));
+    ASSERT_TRUE(waitUntil([&] { return availability.count() >= 1; })) << "读图回来后应当察觉后端已不可用";
+    EXPECT_FALSE(availability.last().at(0).toBool());
+    EXPECT_EQ(fake->calls(), 0);
+    EXPECT_EQ(resultCount(coordinator.index()), 1) << "掉线不该丢掉已入库的那一行";
+
+    // 恢复后不再手动重试：正常来一张新截图就该把两条都推完
+    fake->setAvailable();
+    const auto next = makeShot(QStringLiteral("next.png"), Qt::darkYellow);
+    coordinator.noteScreenshot(next, QSize{32, 24}, CaptureSourceInfo{});
+
+    ASSERT_TRUE(waitUntil(
+            [&]
+            {
+                return hasStatus(coordinator.index(), lost, QStringLiteral("done")) && hasStatus(coordinator.index(), next, QStringLiteral("done"));
+            }))
+            << "掉线时那条已出队的任务从此轮不到了";
+    const auto lostRow = findResult(coordinator.index(), lost);
+    ASSERT_TRUE(lostRow.has_value());
+    EXPECT_EQ(lostRow->ocrSnippet, QStringLiteral("掉线前那一张")) << "队头应当还是掉线前那一条";
+    EXPECT_EQ(fake->calls(), 2);
+}
+
+/**
  * @brief 关闭后不再收新截图，重新开启时把库里的待识别行恢复出来
  */
 TEST_F(MemoryCoordinator, DisablingStopsQueueAndReEnablingRecoversPending)
