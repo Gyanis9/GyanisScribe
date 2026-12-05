@@ -262,6 +262,11 @@ namespace GyanisScribe::Core
 
         std::error_code directoryError;
         std::filesystem::create_directories(m_storagePath.parent_path(), directoryError);
+        // 目录建不起来还在往下走，报出来的会是「打开文件失败」，把真正的原因盖掉
+        if (directoryError)
+        {
+            Base::Logger::error(std::format("历史目录建不了：{}（{}）", pathToText(m_storagePath.parent_path()), directoryError.message()));
+        }
 
         // QSaveFile 先写临时名、成功才替换：中途失败留下截断清单，下次启动就连历史都读不出
         QSaveFile file{QString::fromStdWString(m_storagePath.wstring())};
@@ -273,7 +278,16 @@ namespace GyanisScribe::Core
                               GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("历史清单写不了：{}。请确认这个目录还能写，或先把软件设的截图目录改到一个可写位置"),
                                                            pathToText(m_storagePath)))}};
         }
-        file.write(QJsonDocument{root}.toJson(QJsonDocument::Indented));
+        // 短写会留下「清单看起来写成了、其实少了尾巴」的状态：commit 只看替换成没成
+        const auto payload = QJsonDocument{root}.toJson(QJsonDocument::Indented);
+        if (file.write(payload) != payload.size())
+        {
+            Base::Logger::error(std::format("历史清单没写完：{}", pathToText(m_storagePath)));
+            return Expected<void>{std::unexpected{
+                    makeError(ErrorCode::FileWriteFailed,
+                              GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("历史清单没写完：{}。请检查磁盘空间，或换一个可写的目录"),
+                                                           pathToText(m_storagePath)))}};
+        }
         if (!file.commit())
         {
             return Expected<void>{std::unexpected{

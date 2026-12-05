@@ -76,7 +76,14 @@ namespace GyanisScribe::Core
                                                                             Base::Paths::toDisplayText(filePath).toStdString(), output.errorString().toStdString())});
         }
 
-        output.write(text.toUtf8());
+        // 短写（磁盘满、配额到顶）不看返回值，就等于把半份识别结果当成保存成功交回去
+        const auto payload = text.toUtf8();
+        if (output.write(payload) != payload.size())
+        {
+            return std::unexpected(Base::Error{Base::ErrorCode::FileWriteFailed,
+                                               GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("识别结果没写完：{}（{}）。请检查磁盘空间后重试"),
+                                                                            Base::Paths::toDisplayText(filePath).toStdString(), output.errorString().toStdString())});
+        }
         if (!output.commit())
         {
             return std::unexpected(Base::Error{Base::ErrorCode::FileWriteFailed,

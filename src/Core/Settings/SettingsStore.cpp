@@ -254,7 +254,14 @@ namespace GyanisScribe::Core
                                                GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("配置导出文件打不开：{}（{}）。请换一个可写的目录再试"),
                                                                             Base::Paths::toDisplayText(filePath).toStdString(), output.errorString().toStdString())});
         }
-        output.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+        // write() 会短写（磁盘满、配额到顶）：不看返回值就等于把截断的配置当成导出成功
+        const auto payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
+        if (output.write(payload) != payload.size())
+        {
+            return std::unexpected(Base::Error{Base::ErrorCode::FileWriteFailed,
+                                               GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("配置导出没写完：{}（{}）。请检查磁盘空间与目录权限"),
+                                                                            Base::Paths::toDisplayText(filePath).toStdString(), output.errorString().toStdString())});
+        }
         if (!output.commit())
         {
             return std::unexpected(Base::Error{Base::ErrorCode::FileWriteFailed,
