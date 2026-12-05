@@ -11,6 +11,7 @@
 
 #include "Core/Capture/FrameStitch.h"
 #include "Core/Capture/ICaptureService.h"
+#include "Core/Rewind/FrameChangeDetector.h"
 #include "Base/Types.h"
 
 #include <QPointer>
@@ -216,6 +217,8 @@ namespace GyanisScribe::Gui
             Base::CapturedImage      latest;
             int                      consecutiveFailures = 0;
             bool                     live                = false;
+            /// 最后一帧的轻量指纹：整图像素比较 4K 一帧要 2.6ms，指纹只把新帧缩一次 64×36
+            Core::FrameFingerprint   latestFingerprint;
         };
 
         /// 把 QObject 的 protected receivers 露出来的定时器：只服务用例里那一条连接数判据

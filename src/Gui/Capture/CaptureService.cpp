@@ -258,7 +258,7 @@ namespace GyanisScribe::Gui
         QObject::connect(overlay, &CaptureOverlay::dismissed, this, &CaptureService::cancelInteractive);
 
         // 槽位照记，但这一轮不取实时帧：回溯帧是历史画面，它就是这一轮的「最新帧」
-        m_overlays.push_back(OverlayState{overlay, screen->name(), frame, 0, false});
+        m_overlays.push_back(OverlayState{overlay, screen->name(), frame, 0, false, Core::makeFrameFingerprint(frame.image, QString{})});
         overlay->show();
         overlay->activateWindow();
     }
@@ -423,7 +423,7 @@ namespace GyanisScribe::Gui
                                  });
             }
             // 槽位连同屏名与这一张冻帧一起记：确认时从这里取最新一帧，收遮罩时一起清
-            m_overlays.push_back(OverlayState{overlay, screenName, *frame, 0, false});
+            m_overlays.push_back(OverlayState{overlay, screenName, *frame, 0, false, Core::makeFrameFingerprint(frame->image, QString{})});
             overlay->show();
             overlay->activateWindow();
         }
@@ -561,9 +561,11 @@ namespace GyanisScribe::Gui
                 anyLive = true;
                 continue;
             }
-            // 先按旧帧判像素，再把新帧收进槽位：先赋值会让两边指向同一份图，比较永远相等
-            const bool pixelsChanged = !(state.latest.image == frame->image);
-            state.latest             = *frame;
+            // 判「画面变了没」只比 64×36 灰度指纹：整图逐像素在 4K 上一帧 33MB，30fps 就是 2GB/s，全烧在界面线程
+            const auto latestFingerprint = Core::makeFrameFingerprint(frame->image, QString{});
+            const bool pixelsChanged     = !Core::isSameFrame(state.latestFingerprint, latestFingerprint);
+            state.latestFingerprint     = latestFingerprint;
+            state.latest                = *frame;
             if (pixelsChanged)
             {
                 state.overlay->setLiveBackground(state.latest.image);
