@@ -697,15 +697,14 @@ namespace GyanisScribe::Gui
         layout.font.setPointSizeF(std::max<qreal>(GyanisScribe::Gui::kHintFontSize, font().pointSizeF()));
         // 尺寸提示里中文与数字同处一行：只上 tnum，避免中文回退被降重推到 Bold
         layout.font = tabularFont(layout.font, TextScript::Mixed);
-        const QFontMetrics metrics(layout.font);
 
-        const auto textSize    = metrics.size(Qt::TextSingleLine, layout.hint);
+        const auto textSize    = measuredHintText(layout.font, layout.hint);
         const auto hintTopLeft = hintPositionFor(shown);
         layout.hintRect        = QRect{hintTopLeft, textSize + QSize(GyanisScribe::Gui::kHintPadding * 2, GyanisScribe::Gui::kHintPadding)};
 
         // 确认/取消怎么写常驻读数下一行：新用户拖完框最容易停在「然后呢」上
         layout.confirm         = m_isSelecting ? GyanisScribe::Base::uiText("松开鼠标即完成 · Esc 取消") : GyanisScribe::Base::uiText("拖动边缘调整 · Enter/双击确认 · Esc 取消");
-        const auto confirmSize = metrics.size(Qt::TextSingleLine, layout.confirm);
+        const auto confirmSize = measuredHintText(layout.font, layout.confirm);
         layout.confirmRect =
                 QRect{hintTopLeft + QPoint(0, textSize.height() + kCopiedHintGap), confirmSize + QSize(GyanisScribe::Gui::kHintPadding * 2, GyanisScribe::Gui::kHintPadding)};
 
@@ -714,11 +713,39 @@ namespace GyanisScribe::Gui
         if (!m_copiedSizeHint.isEmpty())
         {
             layout.copied         = m_copiedSizeHint;
-            const auto copiedSize = metrics.size(Qt::TextSingleLine, m_copiedSizeHint);
+            const auto copiedSize = measuredHintText(layout.font, m_copiedSizeHint);
             layout.copiedRect     = QRect{hintTopLeft + QPoint(0, textSize.height() + confirmSize.height() + 2 * kCopiedHintGap),
                                           copiedSize + QSize(GyanisScribe::Gui::kHintPadding * 2, GyanisScribe::Gui::kHintPadding)};
         }
         return layout;
+    }
+
+    QSize CaptureOverlay::measuredHintText(const QFont &font, const QString &text) const
+    {
+        // 字体换了（改字号、换主题）旧结果一律不算：同一行在不同字体下量出来的宽高不一样
+        if (m_hintMeasureFont != font)
+        {
+            m_hintMeasureFont = font;
+            m_hintTextMeasures.clear();
+        }
+        if (const auto cached = m_hintTextMeasures.constFind(text); cached != m_hintTextMeasures.constEnd())
+        {
+            return cached.value();
+        }
+        // ponytail: 按文案攒着不淘汰，攒到 64 行就整批清掉——拖框时读数额每帧都变，迟早要清一次
+        if (m_hintTextMeasures.size() >= 64)
+        {
+            m_hintTextMeasures.clear();
+        }
+        const auto measured = QFontMetrics{font}.size(Qt::TextSingleLine, text);
+        m_hintTextMeasures.insert(text, measured);
+        ++m_hintTextMeasureCount;
+        return measured;
+    }
+
+    int CaptureOverlay::hintTextMeasureCountForTesting() const noexcept
+    {
+        return m_hintTextMeasureCount;
     }
 
     void CaptureOverlay::paintEvent(QPaintEvent *event)

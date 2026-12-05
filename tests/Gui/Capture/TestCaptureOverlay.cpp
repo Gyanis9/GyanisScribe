@@ -131,10 +131,36 @@ namespace
 } // namespace
 
 /**
- * @brief 钉住悬停命中取最上面那一个，并且交回的是这块屏的局部坐标
- * @details 全局原点 (1920,0) 的屏上，全局 (2100,150) 的窗口在局部是 (180,150)。
- *          少减一次原点，遮罩就会把框画到偏左 1920 格的地方——用户看得见，代码里却不出错。
+ * @brief 钉住同一条提示文案不会每帧重量一遍
+ * @details 中文混排量一行要四十来微秒，拖框时鼠标每动一下要算两遍脏区、一共量六行，
+ *          量完还没画就已经花掉两百多微秒。文案没变就该直接命中——吃旧结果也不许：
+ *          读数每一帧都在换，缓存必须跟着文案走。
  */
+TEST_F(CaptureOverlayFixture, RepeatedMovesMeasureEachHintLineOnce)
+{
+    auto overlay = makeOverlay();
+    overlay->resize(kScreenGeometry.size());
+
+    // 先框出一块，再在选区里挪几格：读数那一行不再变，提示就不该被重量
+    buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{100, 100});
+    buttonAt(*overlay, QEvent::MouseButtonRelease, QPoint{300, 300});
+    moveOver(*overlay, QPoint{150, 150});
+    const int afterFirst = overlay->hintTextMeasureCountForTesting();
+    ASSERT_GT(afterFirst, 0) << "第一次移动连一行提示都没量";
+
+    for (int step = 1; step <= 5; ++step)
+    {
+        moveOver(*overlay, QPoint{150 + step, 150});
+    }
+    EXPECT_EQ(overlay->hintTextMeasureCountForTesting(), afterFirst)
+            << "选区没变、光标只挪几格，提示行又被重量了一遍：缓存没命中，拖框时每帧仍要量六遍";
+
+    // 换一块新选区：读数文案跟着变，必须重算——吃旧结果会把提示裁成上一块的宽度
+    buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{10, 10});
+    moveOver(*overlay, QPoint{210, 210});
+    EXPECT_GT(overlay->hintTextMeasureCountForTesting(), afterFirst) << "读数换了文案还在用旧尺寸";
+}
+
 TEST_F(CaptureOverlayFixture, HoverAdoptsTopmostCandidateInLocalCoordinates)
 {
     auto overlay = makeOverlay();

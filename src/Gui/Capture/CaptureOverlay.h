@@ -11,6 +11,7 @@
 
 #include <QColor>
 #include <QFont>
+#include <QHash>
 #include <QImage>
 #include <QPoint>
 #include <QRect>
@@ -282,6 +283,13 @@ namespace GyanisScribe::Gui
          */
         [[nodiscard]] QString elementInfoTextForTesting() const;
 
+        /**
+         * @brief 提示文字一共量过几行（只给用例用）
+         * @return 从头累计的测量次数
+         * @details 同一状态连着动鼠标不该再涨：涨了就是缓存没命中，拖框又会回到每帧量六遍。
+         */
+        [[nodiscard]] int hintTextMeasureCountForTesting() const noexcept;
+
     signals:
         /**
          * @brief 选区已确认
@@ -407,6 +415,16 @@ namespace GyanisScribe::Gui
         [[nodiscard]] HintLayout hintLayoutFor(const QRect &shown) const;
 
         /**
+         * @brief 量一行提示文字，同一份字体下的同一行只量一次
+         * @param font 提示区共用的那份字体
+         * @param text 要量的那一行
+         * @return 单行占的尺寸
+         * @details 中文混排量一行要四十来微秒，比整块脏区加起来还贵；拖框时鼠标每动一下都要算两遍脏区，
+         *          同一行就这么被量了六遍。按文案记住结果，下一帧直接命中。
+         */
+        [[nodiscard]] QSize measuredHintText(const QFont &font, const QString &text) const;
+
+        /**
          * @brief 读数应当画在哪
          * @param region 选区
          * @return 选区上方的位置；贴到屏顶时改画在选区下方
@@ -525,6 +543,9 @@ namespace GyanisScribe::Gui
         Core::ISettingsStore &m_settings;                                ///< 裸键那几档的读端（Gui/Controls/AppShortcuts.h 那份清册），不拥有
         QRect                 m_screenGeometry;                          ///< 该屏的全局逻辑几何
         QRegion               m_lastPaintRegion;                         ///< 最后一次绘制事件收到的区域，供用例读
+        mutable QHash<QString, QSize> m_hintTextMeasures;                ///< 提示文字的测量缓存：键是文案，字体一变整批作废
+        mutable QFont                 m_hintMeasureFont;                 ///< 上面那份缓存是按哪份字体量的
+        mutable int                   m_hintTextMeasureCount = 0;        ///< 实际量过多少行，供用例盯缓存有没有命中
         qreal                 m_devicePixelRatio = 1.0;                  ///< 该屏缩放因子
         QPoint                m_anchorPoint;                             ///< 本次框选的按下点，局部逻辑坐标
         QPoint                m_currentPoint;                            ///< 框选过程中的当前点
