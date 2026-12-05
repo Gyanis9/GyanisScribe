@@ -89,6 +89,7 @@ namespace GyanisScribe::App
          * @brief 打开数据库、清理失效行并恢复待识别条目
          * @details 只生效一次；库打不开时发 databaseError 与一条中文提示，后续截图不再建索引。
          *          之后若重新打开成功，会再发一次空串的 databaseError 表示恢复。
+         *          失效行一天只复查一次：万条条目逐条 stat 要两百多毫秒，天天开机都白付一次没有意义。
          */
         void start();
 

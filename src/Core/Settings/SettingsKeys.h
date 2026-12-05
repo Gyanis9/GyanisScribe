@@ -231,6 +231,9 @@ namespace GyanisScribe::Core
     /// 不建立索引的进程名列表，保存时归一为小写并去掉 .exe；空列表表示不排除任何程序
     inline constexpr std::string_view kMemoryExcludeProcesses = "Memory/ExcludeProcesses";
 
+    /// 上一次清理失效索引行的时刻（Unix 秒，字符串）；启动时按它判断一天内不再全表复查
+    inline constexpr std::string_view kMemoryLastPruneAt = "Memory/LastPruneAt";
+
     /// 标注色板的最近使用颜色（#RRGGBB 列表，最新的在前），读写都在 Gui::AnnotationToolbar
     inline constexpr std::string_view kAnnotationRecentColors = "Annotation/RecentColors";
 

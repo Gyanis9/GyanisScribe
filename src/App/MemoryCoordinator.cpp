@@ -1,6 +1,7 @@
 #include "App/MemoryCoordinator.h"
 
 #include "App/MemoryImportJob.h"
+#include "Base/Logger.h"
 #include "Base/Text.h"
 #include "Core/Memory/DuplicateHash.h"
 #include "Core/Memory/MemoryIndex.h"
@@ -18,6 +19,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
+#include <format>
 #include <system_error>
 #include <utility>
 
@@ -25,6 +27,9 @@ namespace GyanisScribe::App
 {
     namespace
     {
+        /// 失效索引行的复查间隔：一天一次，够新到的截图落地，也不至于每次开机都全表 stat
+        constexpr qint64 kPruneIntervalSeconds = 24 * 60 * 60;
+
         /// 路径转界面文本：只走宽字符，避免本地码页装不下的字
         QString displayPath(const std::filesystem::path &path)
         {
@@ -175,7 +180,12 @@ namespace GyanisScribe::App
             return;
         }
 
-        pruneMissing();
+        // 失效行一天只复查一次：万条条目逐条 stat 要两百多毫秒，全压在窗口出现之前
+        const qint64 lastPruneAt = m_settings.stringValue(GyanisScribe::Core::kMemoryLastPruneAt, QString{}).toLongLong();
+        if (QDateTime::currentSecsSinceEpoch() - lastPruneAt >= kPruneIntervalSeconds)
+        {
+            pruneMissing();
+        }
         if (isEnabled())
         {
             retryPending();
@@ -672,6 +682,13 @@ namespace GyanisScribe::App
             emit changed();
             emit messageForUser(Base::uiText("记忆库：已清理 %1 条原图已不存在的索引记录；导入的文件请保持原路径。").arg(*removed), Gui::ToastKind::Information);
         }
+
+        // 手动清理也算一次：刚查过的表不必在下次启动时再查一遍
+        if (const auto written = m_settings.setValue(GyanisScribe::Core::kMemoryLastPruneAt, QString::number(QDateTime::currentSecsSinceEpoch())); !written)
+        {
+            Base::Logger::warning(std::format("记忆库清理时间没记下来：{}", written.error().message));
+        }
+
         emitStats();
     }
 

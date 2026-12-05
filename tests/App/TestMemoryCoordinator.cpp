@@ -56,6 +56,7 @@ using GyanisScribe::Core::kDefaultOcrLanguage;
 using GyanisScribe::Core::kMaxOcrTextBytes;
 using GyanisScribe::Core::kMemoryConsentAsked;
 using GyanisScribe::Core::kMemoryEnabled;
+using GyanisScribe::Core::kMemoryLastPruneAt;
 using GyanisScribe::Core::MemoryIndex;
 using GyanisScribe::Core::MemoryQuery;
 using GyanisScribe::Core::MemoryResult;
@@ -968,6 +969,49 @@ TEST_F(MemoryCoordinator, PruneMissingRemovesRowsAndNotifiesOnce)
 
     coordinator.pruneMissing();
     EXPECT_EQ(messages.count(), 1) << "没有删行时不该重复提示";
+}
+
+/**
+ * @brief 启动时的缺失行复查一天只做一次，隔得久了才再做
+ */
+TEST_F(MemoryCoordinator, StartupPrunesMissingRowsAtMostOnceADay)
+{
+    SettingsStore settings{settingsPath()};
+    ASSERT_TRUE(settings.setValue(kMemoryEnabled, true).has_value());
+
+    const auto missing = root() / "already-gone-today.png";
+    {
+        auto        engine = std::make_unique<FakeOcrEngine>(std::deque<Expected<OcrResult>>{});
+        Coordinator seeder{settings, databasePath(), std::move(engine)};
+        seeder.start();
+
+        MemoryUpsert entry;
+        entry.filePath   = missing;
+        entry.source     = MemorySource::Capture;
+        entry.capturedAt = QDateTime::currentDateTime();
+        entry.size       = QSize{32, 24};
+        ASSERT_TRUE(seeder.index().upsertPending(entry).has_value());
+        ASSERT_EQ(resultCount(seeder.index()), 1);
+    }
+
+    {
+        auto        engine = std::make_unique<FakeOcrEngine>(std::deque<Expected<OcrResult>>{});
+        Coordinator coordinator{settings, databasePath(), std::move(engine)};
+        coordinator.start();
+        EXPECT_EQ(resultCount(coordinator.index()), 1) << "一天之内再次启动不该再全表复查缺失行";
+    }
+
+    ASSERT_TRUE(settings.setValue(kMemoryLastPruneAt, QString::number(QDateTime::currentSecsSinceEpoch() - (2 * 24 * 60 * 60))).has_value());
+    {
+        auto        engine = std::make_unique<FakeOcrEngine>(std::deque<Expected<OcrResult>>{});
+        Coordinator coordinator{settings, databasePath(), std::move(engine)};
+        QSignalSpy   messages(&coordinator, &Coordinator::messageForUser);
+        coordinator.start();
+
+        EXPECT_EQ(resultCount(coordinator.index()), 0) << "隔了一天应复查并清掉原图已不在的那一行";
+        ASSERT_EQ(messages.count(), 1);
+        EXPECT_EQ(messages.at(0).at(1).value<ToastKind>(), ToastKind::Information);
+    }
 }
 
 /**
