@@ -61,7 +61,7 @@ namespace GyanisScribe::Gui
     } // namespace
 
     ControlColors buttonColors(const ThemePalette &palette, const ThemeKind kind, const bool isDefault, const bool enabled, const bool hover, const bool down, const bool focused,
-                               const bool inlineFocus)
+                               const bool inlineFocus, const bool outline)
     {
         ControlColors colors;
         if (!enabled)
@@ -78,6 +78,14 @@ namespace GyanisScribe::Gui
         colors.border      = border.border;
         colors.borderWidth = border.borderWidth;
         applyHighContrastBaseBorder(colors, palette, kind);
+        // 铺在 surface 上的对话框里 controlFill 与底只差 1.09:1，静息按钮会融进背景：
+        // 开了描边开关就补一圈 borderStrong。高对比度档已有 2px 边、聚焦边也已在上面算好，
+        // 因此只补 borderWidth 仍为 0 的那一档
+        if (colors.borderWidth == 0 && outline)
+        {
+            colors.border      = palette.borderStrong;
+            colors.borderWidth = themeBorderWidth(kind);
+        }
         return colors;
     }
 

@@ -49,8 +49,26 @@ namespace GyanisScribe::Gui
          */
         void setSwatchColor(const QColor &color);
 
+        /**
+         * @brief 浅色与深色档也给按钮补一圈静息描边
+         * @param visible 是否画这圈边
+         * @details 浅深档的普通按钮默认不描边（与工具按钮、列表一致），静息只靠 controlFill 与
+         *          卡片底的微明度差分辨；铺在 surface 上的对话框里这一档差被抹到 1.09:1，
+         *          按钮就只剩一串文字。开关语义与 ListWidget::setOutlineVisible、
+         *          SurfaceWidget::setOutlineVisible 相同：高对比度档本来就是 2px 纯黑边，
+         *          聚焦时仍由焦点边接管，这条不会盖掉可达性提示。
+         */
+        void setOutlineVisible(bool visible);
+
+        /**
+         * @brief 是否画静息描边
+         * @return 为真时浅色与深色档输出一圈 borderStrong 边
+         */
+        [[nodiscard]] bool outlineVisible() const noexcept;
+
     private:
-        QColor m_swatchColor; ///< 色板底色；无效色表示按主题填充
+        QColor m_swatchColor;            ///< 色板底色；无效色表示按主题填充
+        bool   m_outlineVisible = false; ///< 浅色与深色档是否也描一圈 borderStrong
 
     protected:
         /**

@@ -46,11 +46,13 @@ namespace GyanisScribe::Gui
      * @param down 是否按下
      * @param focused 是否持有焦点
      * @param inlineFocus 是否由控件自绘焦点边（标注工具栏内）
+     * @param outline 是否在浅色与深色档也补一圈静息描边
      * @return 填充与描边；浅色/深色普通控件不给描边，由焦点环覆盖层负责；
-     *         高对比度档无焦点时也保留 borderStrong 描边，保住这一档「控件一律 2px 边」的契约
+     *         高对比度档无焦点时也保留 borderStrong 描边，保住这一档「控件一律 2px 边」的契约；
+     *         开了 outline 的按钮在浅深档补 borderStrong，铺在 surface 上的对话框靠它立出可点区域
      */
     [[nodiscard]] ControlColors buttonColors(const ThemePalette &palette, ThemeKind kind, bool isDefault, bool enabled, bool hover,
-                                             bool down, bool focused, bool inlineFocus);
+                                             bool down, bool focused, bool inlineFocus, bool outline = false);
 
     /**
      * @brief 工具按钮的填充与聚焦描边

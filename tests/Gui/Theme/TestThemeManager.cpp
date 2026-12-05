@@ -661,6 +661,34 @@ TEST_F(ThemeManagerFixture, SecondaryButtonsStayDistinguishableAtRest)
 }
 
 /**
+ * @brief 钉住「铺在卡片上的按钮」可以靠描边立出可点区域
+ * @details 浅深档的次级按钮静息不描边，靠 controlFill 与 surface 的微明度差分辨；
+ *          铺在 surface 上的对话框里这一档差只有 1.09:1，实心底看着仍像背景，
+ *          因此给了 Button::setOutlineVisible 这条开关。这里钉住三件事：
+ *          浅深档开出 borderStrong 的 1px 边、高对比度档仍是本来的 2px 纯黑边、
+ *          没开开关的按钮保持原样（不然等于把所有次级按钮悄悄改成有框）。
+ */
+TEST_F(ThemeManagerFixture, OutlinedButtonsGetAnEdgeInEveryTheme)
+{
+    for (const auto kind: {ThemeKind::Light, ThemeKind::Dark})
+    {
+        const auto palette = GyanisScribe::Gui::paletteFor(kind);
+        const auto plain   = GyanisScribe::Gui::buttonColors(palette, kind, false, true, false, false, false, false);
+        const auto edged   = GyanisScribe::Gui::buttonColors(palette, kind, false, true, false, false, false, false, true);
+        EXPECT_EQ(plain.borderWidth, 0) << static_cast<int>(kind) << " 没开开关的按钮不该凭空长出边";
+        EXPECT_EQ(edged.borderWidth, 1) << static_cast<int>(kind) << " 开了开关仍没有边，按钮继续融进背景";
+        EXPECT_EQ(edged.border, palette.borderStrong) << static_cast<int>(kind) << " 描边没取主题的强描边色";
+        // 聚焦边优先：可达性提示不能被静息描边盖掉
+        const auto focused = GyanisScribe::Gui::buttonColors(palette, kind, false, true, false, false, true, true, true);
+        EXPECT_EQ(focused.border, palette.accent) << static_cast<int>(kind) << " 描边开关盖掉了焦点边";
+    }
+
+    const auto highContrast = GyanisScribe::Gui::paletteFor(ThemeKind::HighContrast);
+    const auto edged        = GyanisScribe::Gui::buttonColors(highContrast, ThemeKind::HighContrast, false, true, false, false, false, false, true);
+    EXPECT_EQ(edged.borderWidth, GyanisScribe::Gui::themeBorderWidth(ThemeKind::HighContrast)) << "高对比度档的 2px 边被改了";
+}
+
+/**
  * @brief 钉住控件总高按档定死，不随去边框漂移
  * @details 浅色与深色靠 1px 透明边框占位：按钮 30、输入类 32。
  *          高对比度档保留 32/34/38：2px 描边是无障碍契约的一部分，不随另两档归一化，

@@ -60,10 +60,25 @@ namespace GyanisScribe::Gui
         update();
     }
 
+    void Button::setOutlineVisible(const bool visible)
+    {
+        if (m_outlineVisible == visible)
+        {
+            return;
+        }
+        m_outlineVisible = visible;
+        update();
+    }
+
+    bool Button::outlineVisible() const noexcept
+    {
+        return m_outlineVisible;
+    }
+
     void Button::paintEvent(QPaintEvent *)
     {
         QPainter   painter{this};
-        const auto colors = buttonColors(activePalette(), activeThemeKind(), isDefault(), isEnabled(), underMouse(), isDown(), hasFocus(), usesInlineFocusBorder(*this));
+        const auto colors = buttonColors(activePalette(), activeThemeKind(), isDefault(), isEnabled(), underMouse(), isDown(), hasFocus(), usesInlineFocusBorder(*this), m_outlineVisible);
         auto       fill   = fillBrush(colors.fill);
         auto       pen    = colors.borderWidth > 0 ? QPen{colors.border, static_cast<qreal>(colors.borderWidth)} : QPen{Qt::NoPen};
         // 色板按钮整块底就是那支颜色：禁用时回到主题的静默底
