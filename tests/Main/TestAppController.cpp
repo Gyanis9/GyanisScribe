@@ -1975,6 +1975,28 @@ namespace GyanisScribe
     }
 
     /**
+     * @brief 钉住逐屏截图在桌面已被占着时也被挡回
+     * @details 屏名这一路绕开了托盘动作的开关：只补步骤记录那一道时，一窗标注还开着，
+     *          从托盘或动作条点一下照样会再叠一层遮罩，把前一窗盖住。
+     */
+    TEST_F(AppControllerFixture, BusyDesktopBlocksTheTrayPerScreenCaptureEntry)
+    {
+        m_frameScreenName = m_realScreenName;
+        makeController();
+
+        QRect firstSelection;
+        ASSERT_NE(openFrozenStage(m_controller->capture(), firstSelection), nullptr) << "第一窗没开起来，这一格的前提不成立";
+
+        const auto before = visibleToastBubbles();
+        m_controller->trayControllerForTesting().screenCaptureRequested(m_realScreenName);
+        EXPECT_TRUE(waitUntil([&] { return newToastText(before).contains(QStringLiteral("先结束当前截图/录屏/回溯")); }))
+                << "桌面已被占着时托盘的逐屏截图没被挡回";
+
+        QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(&m_controller->capture().annotationWindow(), &escape);
+    }
+
+    /**
      * @brief 钉住回车复制这一交付出口也结束回溯流程：收场一次，缓冲从暂停回到抓帧
      * @details 标注窗的四个交付出口会收起窗口但不走 closeAnnotation；少发 closed() 时
      *          captureFlowFinished 就永远不来，回溯缓冲停在 CaptureFlow，之后的热键都被

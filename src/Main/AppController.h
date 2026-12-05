@@ -393,6 +393,13 @@ namespace GyanisScribe::Main
         [[nodiscard]] bool rejectWhileStepRecorderBusy();
 
         /**
+         * @brief 截图、录屏、回溯或选区层任一件还占着桌面时，把要铺遮罩的入口挡回去
+         * @return 挡回了为 true；调用方直接返回，不再往下走
+         * @details 六项判据只有这一份：铺遮罩之前逐个抄一遍，迟早有一条新入口漏掉其中一项。
+         */
+        [[nodiscard]] bool desktopBusy();
+
+        /**
          * @brief 逐屏截图的统一出口：托盘子菜单与主窗口动作条都发一条屏名信号，汇到这里
          * @param screenName 要截的那块屏
          * @details 这两条来路不进 handleTrayAction，步骤记录期间要和其余截图入口堵在同一道门禁上，

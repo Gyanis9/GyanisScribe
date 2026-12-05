@@ -550,6 +550,20 @@ namespace GyanisScribe::Main
         return true;
     }
 
+    bool AppController::desktopBusy()
+    {
+        // 整屏、上次选区与空白画布这几路不开流程标志，标注窗已经立起来时同样算没收场；
+        // 延时截图还在倒计时时流程标志也还没立，但再过几秒遮罩就会铺满屏；
+        // 选区层还在（含已点开始、等起录的那 100ms）也算占着桌面
+        if (!m_capture->isCaptureFlowActive() && !m_capture->isDelayPending() && !m_capture->annotationWindow().isVisible() && !m_recordingActive &&
+            !m_recordingRegion->isLayerActive() && !m_rewind->isPickerVisible())
+        {
+            return false;
+        }
+        notifyUser(desktopBusyMessage(), GyanisScribe::Gui::ToastKind::Information);
+        return true;
+    }
+
     void AppController::handleRecordEntry()
     {
         // 一轮已经在跑（含倒计时与暂停）：这一按是停，别让选区层挡在中间
@@ -569,8 +583,9 @@ namespace GyanisScribe::Main
 
     void AppController::captureScreenFromMenu(const QString &screenName)
     {
-        // 屏名这一路绕开了托盘动作的开关，门禁要在这里补上：录制中它同样会铺出标注窗并截进步骤
-        if (rejectWhileStepRecorderBusy())
+        // 屏名这一路绕开了托盘动作的开关，门禁要在这里补上：录制中它同样会铺出标注窗并截进步骤，
+        // 而桌面已被截图/录屏/回溯占着时同样不能再叠一层
+        if (rejectWhileStepRecorderBusy() || desktopBusy())
         {
             return;
         }
@@ -801,10 +816,8 @@ namespace GyanisScribe::Main
                 }
                 // 与元素拾取同一套互斥门禁：清场会改桌面并把遮罩铺满屏，
                 // 截图、录屏与回溯任一件没结束都先挡住；选区层还在（含已点开始、等起录的那 100ms）也算占着桌面
-                if (m_capture->isCaptureFlowActive() || m_capture->isDelayPending() || m_capture->annotationWindow().isVisible() || m_recordingActive ||
-                    m_recordingRegion->isLayerActive() || m_rewind->isPickerVisible())
+                if (desktopBusy())
                 {
-                    notifyUser(desktopBusyMessage(), GyanisScribe::Gui::ToastKind::Information);
                     return;
                 }
                 m_capture->startSceneClearCapture();
@@ -825,10 +838,8 @@ namespace GyanisScribe::Main
                 // 整屏、上次选区与空白画布这几路不开流程标志，标注窗已经立起来时同样算没收场；
                 // 延时截图还在倒计时时流程标志也还没立，但再过几秒遮罩就会铺满屏；
                 // 选区层还在（含已点开始、等起录的那 100ms）也算占着桌面
-                if (m_capture->isCaptureFlowActive() || m_capture->isDelayPending() || m_capture->annotationWindow().isVisible() || m_recordingActive ||
-                    m_recordingRegion->isLayerActive() || m_rewind->isPickerVisible())
+                if (desktopBusy())
                 {
-                    notifyUser(desktopBusyMessage(), GyanisScribe::Gui::ToastKind::Information);
                     return;
                 }
                 m_capture->startElementPick();
@@ -852,10 +863,8 @@ namespace GyanisScribe::Main
                 }
                 // 截图、录屏与回溯都在占用桌面：控制条压上去会把它们记进步骤或把遮罩拍进截图；
                 // 选区层还在（含已点开始、等起录的那 100ms）也算占着桌面
-                if (m_capture->isCaptureFlowActive() || m_capture->isDelayPending() || m_capture->annotationWindow().isVisible() || m_recordingActive ||
-                    m_recordingRegion->isLayerActive() || m_rewind->isPickerVisible())
+                if (desktopBusy())
                 {
-                    notifyUser(desktopBusyMessage(), GyanisScribe::Gui::ToastKind::Information);
                     return;
                 }
                 m_stepRecorder->toggleRecording();
