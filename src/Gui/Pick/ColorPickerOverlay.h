@@ -16,6 +16,7 @@
 
 #include <QColor>
 #include <QPoint>
+#include <QRegion>
 #include <QWidget>
 
 #include <vector>
@@ -93,6 +94,15 @@ namespace GyanisScribe::Gui
          */
         void setRecentColors(std::vector<QColor> colors);
 
+        /**
+         * @brief 上一次请求重绘的范围
+         * @return 窗口逻辑坐标下的区域
+         * @details 遮罩底下是一张不会变的冻帧，鼠标每动一下重铺整屏在 4K 上是 33MB 的写。
+         *          改成只刷读数那几块之后，「旧位置的放大镜有没有一起刷掉」在外面看不见，
+         *          只能靠核对请求出去的区域。
+         */
+        [[nodiscard]] QRegion lastRepaintRegionForTesting() const;
+
     signals:
         /**
          * @brief 用户取定了一个颜色
@@ -165,6 +175,24 @@ namespace GyanisScribe::Gui
         /// 某个屏幕坐标压在色块行的第几块上；不在任何一块上时返回 -1
         [[nodiscard]] int swatchIndexAt(const QPoint &globalPos) const;
 
+        /**
+         * @brief 光标在某一处时，放大镜与信息条共占的窗口矩形
+         * @param cursor 光标位置，屏幕坐标
+         * @return 窗口逻辑坐标下的矩形；描边压在矩形边界上，按线宽往外让出那一圈
+         */
+        [[nodiscard]] QRect readoutRectAt(const QPoint &cursor) const;
+
+        /**
+         * @brief 一次移动要重绘的区域
+         * @param previousCursor 移动前的光标，屏幕坐标
+         * @return 旧位置与新位置的读数、两处十字线、色块行的并集，窗口逻辑坐标
+         * @details 冻帧不会变，需要重画的只有跟着光标动的那几块；漏掉旧位置就会在冻帧上留一圈擦不掉的放大镜。
+         */
+        [[nodiscard]] QRegion cursorDirtyRegion(const QPoint &previousCursor) const;
+
+        /// 记下这一趟要刷的区域再请求重绘：区与请求必须成对，判据核对的正是这一笔
+        void requestRepaint(const QRegion &region);
+
         Base::CapturedImage      m_frame;              ///< 这一屏的冻帧
         QRect                    m_screenGeometry;     ///< 冻帧对应屏幕的几何
         Core::ColorFormat        m_format;             ///< 复制用的写法
@@ -175,6 +203,7 @@ namespace GyanisScribe::Gui
         std::vector<QColor>      m_recent;             ///< 最近取色清单，最近的在前；命中的下标与色块行同序
         int                      m_hoveredSwatch = -1; ///< 光标压在色块行第几块上；-1 表示没压在任何一块上
         bool m_absorbNextPress = false; ///< 弹出时左键还按着：下一次按下先吸收掉，别把热键那一按当成取色
+        QRegion m_lastRepaintRegion;    ///< 上一次请求重绘的区域，供用例核对脏区没漏掉旧位置的读数
     };
 
 } // namespace GyanisScribe::Gui

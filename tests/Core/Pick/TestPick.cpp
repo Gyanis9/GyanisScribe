@@ -550,6 +550,41 @@ TEST_F(PickFixture, OverlayPaintsTheWholeScreenWithoutCrashing)
 }
 
 /**
+ * @brief 钉住「光标一动只刷跟着动的那几块」，别把整屏冻帧重铺一遍
+ * @details 冻帧不会变，整屏铺在 4K 上一张 33MB，鼠标按 100Hz 走就是吃满一个核。
+ *          判据看请求出去的区域：既要有旧位置（否则上一处放大镜擦不掉），
+ *          又不能铺掉大半个屏幕（否则这一趟等于没做）。
+ */
+TEST_F(PickFixture, MovingTheCursorRepaintsOnlyAroundTheReadout)
+{
+    const auto frame   = makeFrame({400, 400}, 1.0, {10, 10}, QColor{255, 0, 0});
+    auto       overlay = makeOverlay(frame, {0, 0, 400, 400}, ColorFormat::Hex);
+
+    const auto moveTo = [&overlay](const QPointF &at)
+    {
+        QMouseEvent move{QEvent::MouseMove, at, at, Qt::NoButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(overlay.get(), &move);
+    };
+
+    moveTo(QPointF{120.0, 120.0});
+    const auto first = overlay->lastRepaintRegionForTesting();
+    ASSERT_FALSE(first.isEmpty()) << "一次移动没请求任何重绘：放大镜会停在上一个位置";
+    EXPECT_TRUE(first.contains(QPoint{120, 120})) << "新位置那枚十字没进脏区";
+    // 按块累计而不是看外接矩形：两处读数分得远时外接框会把中间那大片没动的冻帧也算进去
+    int firstArea = 0;
+    for (const auto &block: first)
+    {
+        firstArea += block.width() * block.height();
+    }
+    EXPECT_LT(firstArea, 400 * 400 / 2) << "一次移动就铺掉大半个屏幕，冻帧还是被整片重写";
+
+    moveTo(QPointF{300.0, 320.0});
+    const auto second = overlay->lastRepaintRegionForTesting();
+    EXPECT_TRUE(second.contains(QPoint{300, 320})) << "新位置那枚十字没进脏区";
+    EXPECT_TRUE(second.contains(QPoint{120, 120})) << "旧位置没进脏区：上一处放大镜会留在冻帧上擦不掉";
+}
+
+/**
  * @brief 钉住「关掉即销毁」：控制器只拿一个 QPointer，下一次取色要建的是新的一份
  * @details 少了这一档，每取一次色就在桌上留一个藏着不用的全屏遮罩——还带着它那张屏幕冻帧，
  *          一次十几兆，取几十次色就是这么攒出来的。判据要过一轮事件循环：

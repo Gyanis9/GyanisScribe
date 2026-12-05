@@ -79,7 +79,8 @@ namespace GyanisScribe::Gui
     {
         m_recent        = std::move(colors);
         m_hoveredSwatch = -1;
-        update();
+        // 色块行整行换了一批：底下的冻帧不用重铺，交给脏区裁掉
+        requestRepaint(QRegion{rect()});
     }
 
     int ColorPickerOverlay::swatchIndexAt(const QPoint &globalPos) const
@@ -95,7 +96,51 @@ namespace GyanisScribe::Gui
         return -1;
     }
 
-    void ColorPickerOverlay::paintEvent(QPaintEvent *)
+    QRect ColorPickerOverlay::readoutRectAt(const QPoint &cursor) const
+    {
+        // 与 paintEvent 同一条算式：视野档是「不显示」时也按窄档算位置，信息条要留在原位
+        const auto sampleEdge = Core::magnifierSampleEdgeFor(m_magnifierView);
+        const auto layout =
+                Core::magnifierLayoutFor(cursor, m_screenGeometry, m_screenGeometry, sampleEdge > 0 ? sampleEdge : Core::kMagnifierSampleEdge, Core::kMagnifierViewEdge);
+        const auto viewRect  = layout.viewRect.translated(-m_screenGeometry.topLeft());
+        const auto stripRect = QRect{viewRect.left(), viewRect.bottom() + kMagnifierPenWidth, viewRect.width(), kInfoStripHeight};
+        // 描边压在矩形边界上：往外让一个线宽，旧位置那半截边框才擦得掉
+        return viewRect.united(stripRect).adjusted(-kMagnifierPenWidth, -kMagnifierPenWidth, kMagnifierPenWidth, kMagnifierPenWidth);
+    }
+
+    QRegion ColorPickerOverlay::cursorDirtyRegion(const QPoint &previousCursor) const
+    {
+        const auto origin = m_screenGeometry.topLeft();
+        // 十字线画在光标那一个像素上，线宽 2 会让它往四周各溢半格
+        const auto crossAt = [origin](const QPoint &point)
+        {
+            return QRect{point - origin - QPoint{kMagnifierPenWidth, kMagnifierPenWidth}, QSize{2 * kMagnifierPenWidth + 1, 2 * kMagnifierPenWidth + 1}};
+        };
+
+        QRegion region{readoutRectAt(previousCursor)};
+        region += readoutRectAt(m_cursor);
+        region += crossAt(previousCursor);
+        region += crossAt(m_cursor);
+        // 悬停色块的描边跟着命中走：整行一起刷，只占屏底一条
+        for (const auto &swatch: Core::recentSwatchRects(m_screenGeometry, static_cast<int>(m_recent.size())))
+        {
+            region += swatch.translated(-origin.x(), -origin.y()).adjusted(-kMagnifierPenWidth, -kMagnifierPenWidth, kMagnifierPenWidth, kMagnifierPenWidth);
+        }
+        return region;
+    }
+
+    void ColorPickerOverlay::requestRepaint(const QRegion &region)
+    {
+        m_lastRepaintRegion = region;
+        update(region);
+    }
+
+    QRegion ColorPickerOverlay::lastRepaintRegionForTesting() const
+    {
+        return m_lastRepaintRegion;
+    }
+
+    void ColorPickerOverlay::paintEvent(QPaintEvent *event)
     {
         QPainter painter{this};
         if (m_frame.image.isNull())
@@ -103,9 +148,17 @@ namespace GyanisScribe::Gui
             return;
         }
 
-        // 冻帧按逻辑尺寸铺满遮罩：抓帧在高 DPI 下比逻辑尺寸大，不缩就会画出屏幕外
-        painter.drawImage(rect(), m_frame.image);
-        painter.fillRect(rect(), QColor{0, 0, 0, 24});
+        // 冻帧按逻辑尺寸铺满遮罩：抓帧在高 DPI 下比逻辑尺寸大，不缩就会画出屏幕外。
+        // 只铺这一趟要刷的那几块：整屏 4K 一张 33MB，光标一动就把没变的像素重铺一遍，全烧在界面线程上
+        const auto dirty = event->rect();
+        const auto scale = [](int target, int full, int source)
+        {
+            return static_cast<qreal>(target) * static_cast<qreal>(source) / static_cast<qreal>(full);
+        };
+        const QRectF dirtySource{QPointF{scale(dirty.x(), width(), m_frame.image.width()), scale(dirty.y(), height(), m_frame.image.height())},
+                                 QSizeF{scale(dirty.width(), width(), m_frame.image.width()), scale(dirty.height(), height(), m_frame.image.height())}};
+        painter.drawImage(QRectF{dirty}, m_frame.image, dirtySource);
+        painter.fillRect(dirty, QColor{0, 0, 0, 24});
 
         const auto local  = m_cursor - m_screenGeometry.topLeft();
         const auto accent = m_palette.accent;
@@ -170,9 +223,10 @@ namespace GyanisScribe::Gui
 
     void ColorPickerOverlay::mouseMoveEvent(QMouseEvent *event)
     {
-        m_cursor        = event->globalPosition().toPoint();
-        m_hoveredSwatch = swatchIndexAt(m_cursor);
-        update();
+        const auto previous = m_cursor;
+        m_cursor            = event->globalPosition().toPoint();
+        m_hoveredSwatch     = swatchIndexAt(m_cursor);
+        requestRepaint(cursorDirtyRegion(previous));
     }
 
     void ColorPickerOverlay::noteHeldButtons(const Qt::MouseButtons down)
@@ -202,9 +256,10 @@ namespace GyanisScribe::Gui
         if (m_absorbNextPress && event->button() == Qt::LeftButton)
         {
             // 这一下还是弹出遮罩那一按的尾巴：只跟光标，不取色
-            m_cursor        = event->globalPosition().toPoint();
-            m_hoveredSwatch = swatchIndexAt(m_cursor);
-            update();
+            const auto previous = m_cursor;
+            m_cursor            = event->globalPosition().toPoint();
+            m_hoveredSwatch     = swatchIndexAt(m_cursor);
+            requestRepaint(cursorDirtyRegion(previous));
             return;
         }
         if (event->button() == Qt::LeftButton)
