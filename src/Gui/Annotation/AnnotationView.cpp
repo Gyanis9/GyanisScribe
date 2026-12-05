@@ -1398,11 +1398,20 @@ namespace GyanisScribe::Gui
         return cropMagnifierGeometry().readout;
     }
 
+    QString AnnotationView::cropReadoutTextForTesting() const
+    {
+        return cropReadoutText();
+    }
+
     QString AnnotationView::cropReadoutText() const
     {
-        // 读数报的是「这一块新范围」而不是画布：拖边时用户核对的就是边框落点与成品尺寸
-        const auto cursor = mapToGlobal(m_mousePointWidget);
-        return QStringLiteral("%1×%2  (%3, %4)").arg(width()).arg(height()).arg(cursor.x()).arg(cursor.y());
+        // 读数报的是「这一块新范围」而不是画布：拖边时用户核对的就是边框落点与成品尺寸。
+        // 宽高与原点都取自这一趟裁剪当前的窗口矩形——窗口跟手一起挪，view 自身的 width()/height() 与
+        // 鼠标位置都不再是落点。
+        const QRect current = m_localCropCurrentGeometry.isValid()
+                                      ? m_localCropCurrentGeometry
+                                      : QRect{mapToGlobal(QPoint{0, 0}), size()};
+        return QStringLiteral("%1×%2  (%3, %4)").arg(current.width()).arg(current.height()).arg(current.x()).arg(current.y());
     }
 
     AnnotationView::CropMagnifierGeometry AnnotationView::cropMagnifierGeometry() const

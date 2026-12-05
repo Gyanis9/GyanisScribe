@@ -3113,6 +3113,9 @@ TEST_F(AnnotationWindowFixture, CropMagnifierSamplesTheCurrentCanvas)
     ASSERT_FALSE(magnifier.isEmpty()) << "拖右边框时没有出现放大镜";
     EXPECT_TRUE(view->rect().contains(magnifier)) << "放大镜画到了控件外";
     EXPECT_FALSE(view->cropMagnifierReadoutRectForTesting().isEmpty()) << "放大镜下沿没有读数条";
+    // 读数报的是这一块新范围（右边从 400 拖到 380），不是视图本身的 400×400
+    EXPECT_TRUE(view->cropReadoutTextForTesting().startsWith(QStringLiteral("380×400")))
+            << "读数条报的不是这一趟裁剪的新范围：" << view->cropReadoutTextForTesting().toStdString();
 
     const auto shot = view->grab().toImage();
     EXPECT_EQ(shot.pixelColor(magnifier.center()), QColor(180, 180, 180)) << "放大镜没有从当前画布取样";

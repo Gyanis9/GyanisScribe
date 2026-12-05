@@ -273,6 +273,9 @@ namespace GyanisScribe::Gui
         /// 本地裁剪拖动时放大镜读数条的矩形（控件坐标）；不画时为空
         [[nodiscard]] QRect cropMagnifierReadoutRectForTesting() const;
 
+        /// 本地裁剪拖动时读数条上那一行字：报的是这一块新范围，不是画布本身
+        [[nodiscard]] QString cropReadoutTextForTesting() const;
+
         /**
          * @brief 空格此刻是否按着
          * @param active true 表示按住空格：任何工具档下的左拖都改成平移画布
