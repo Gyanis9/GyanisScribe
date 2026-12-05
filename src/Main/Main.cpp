@@ -13,14 +13,40 @@
 #include <cstdio>
 #include <format>
 #include <iostream>
+#include <vector>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 namespace
 {
-    /// 把主进程的 argv 收成 QStringList：参数要在 QApplication 之前读（命令行动作影响装配方式），
-    /// 按本地码页转——与日志文件名那条同一处口径
+    /// 把主进程的参数收成 QStringList：参数要在 QApplication 之前读（命令行动作影响装配方式）。
+    /// Windows 上不能走 main 的 argv：那一条已经过本地码页转了一道，带中文的路径
+    /// （--file 指定的落盘位置）到这儿就成了问号。用宽字符命令行自己拆，一个字节都不损失。
     [[nodiscard]] QStringList argumentsFromMain(const int argc, char *argv[])
     {
         QStringList arguments;
+#ifdef Q_OS_WIN
+        int             wideCount = 0;
+        LPWSTR         *wide      = CommandLineToArgvW(GetCommandLineW(), &wideCount);
+        if (wide != nullptr)
+        {
+            for (int index = 1; index < wideCount; ++index)
+            {
+                arguments << QString::fromWCharArray(wide[index]);
+            }
+            LocalFree(wide);
+        }
+        if (!arguments.isEmpty())
+        {
+            return arguments;
+        }
+#else
+        (void) argc;
+        (void) argv;
+#endif
         for (int index = 1; index < argc; ++index)
         {
             arguments << QString::fromLocal8Bit(argv[index]);
