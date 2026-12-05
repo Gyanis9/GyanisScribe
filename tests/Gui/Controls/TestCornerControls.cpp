@@ -396,7 +396,9 @@ TEST_F(CornerControlsFixture, ButtonSwatchLabelKeepsTheContrastColorUnderAConfli
     image = dark->grab().toImage();
     EXPECT_EQ(countPixelsWhere(image, darkLabel, isWhite), 0) << "禁用后的色板按钮还在用白色文字";
     EXPECT_EQ(countPixelsWhere(image, darkLabel, isRed), 0) << "禁用后的色板按钮落到了样式表的红色文字";
-    EXPECT_GT(countPixelsWhere(image, darkLabel, [](const QColor &color) { return color == QColor{0x53, 0x53, 0x4D}; }), 10)
+    // 按主题角色取色，不钉十六进制：次要文字色是一支 token，改档位时这里要跟着走
+    const QColor disabledText = GyanisScribe::Gui::activePalette().secondaryText;
+    EXPECT_GT(countPixelsWhere(image, darkLabel, [&disabledText](const QColor &color) { return color == disabledText; }), 10)
             << "禁用后的色板按钮没有回到主题的次要文字色";
 }
 

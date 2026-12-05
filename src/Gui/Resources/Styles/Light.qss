@@ -32,7 +32,7 @@ QWidget#hudRoot, QWidget#AnnotationToolbar {
 
 /* ---- 文字颜色层级（字号见 applyTextRole） ---- */
 QLabel#pageHint {
-    color: #53534D;
+    color: #474741;
 }
 
 /* 右下角卡片的标题：只加字重，颜色仍取正文色 */
@@ -42,7 +42,7 @@ QLabel#toastTitle {
 
 /* 记忆库的空态与统计行是辅助信息，与其它页的说明行同一档次要色 */
 QLabel#memoryEmptyHint, QLabel#memoryStats {
-    color: #53534D;
+    color: #474741;
 }
 
 QLabel#metricValue {
@@ -50,7 +50,7 @@ QLabel#metricValue {
 }
 
 QLabel:disabled {
-    color: #53534D;
+    color: #474741;
 }
 
 /* ---- 按钮：填充、描边与圆角由 Gui::Button 按状态自绘；
@@ -65,7 +65,7 @@ QPushButton[squircle="true"] {
 }
 
 QPushButton[squircle="true"]:disabled {
-    color: #53534D;
+    color: #474741;
 }
 
 /* 主按钮的底由 buttonColors 换成主色；QSS 只保文字色与边框占位 */
@@ -75,7 +75,7 @@ QPushButton[squircle="true"]:default {
 }
 
 QPushButton[squircle="true"]:default:disabled {
-    color: #53534D;
+    color: #474741;
 }
 
 /* ---- 工具按钮：填充、描边与圆角由 Gui::ToolButton 按选中、悬停、按下与焦点自绘；
@@ -154,12 +154,12 @@ QSpinBox[squircle="true"] {
 
 QLineEdit[squircle="true"]:disabled, QComboBox[squircle="true"]:disabled, QFontComboBox[squircle="true"]:disabled, QSpinBox[squircle="true"]:disabled,
 QSpinBox[squircle="true"] QLineEdit:disabled, QComboBox[squircle="true"] QLineEdit:disabled, QFontComboBox[squircle="true"] QLineEdit:disabled {
-    color: #53534D;
+    color: #474741;
 }
 
 QLineEdit[squircle="true"]:read-only, QSpinBox[squircle="true"] QLineEdit:read-only, QComboBox[squircle="true"] QLineEdit:read-only,
 QFontComboBox[squircle="true"] QLineEdit:read-only {
-    color: #53534D;
+    color: #474741;
 }
 
 /* ---- 快捷键录制框：显示框是 Gui::SurfaceLabel，静息 controlFill、录制态 accentSoft 加主色边、
@@ -172,7 +172,7 @@ QLabel#hotkeyDisplay {
 }
 
 QLabel#hotkeyDisplay:disabled {
-    color: #53534D;
+    color: #474741;
 }
 
 /* ---- 标注窗的行内文字输入框：与上面几档输入框同形，别把识别结果区的宽内边距带进去 ----
@@ -238,7 +238,7 @@ QCheckBox::indicator {
 }
 
 QCheckBox:disabled {
-    color: #53534D;
+    color: #474741;
 }
 
 /* ---- 菜单与工具提示：面板、描边与当前项高亮由 Gui::Menu 与 SquircleStyle 按连续曲率自绘，
@@ -259,7 +259,7 @@ QMenu[squircle="true"]::item {
 }
 
 QMenu[squircle="true"]::item:disabled {
-    color: #53534D;
+    color: #474741;
 }
 
 QMenu[squircle="true"]::separator {
@@ -301,7 +301,7 @@ QListWidget#settingsNav::item {
 
 /* 设置页分组卡的标题：次要色 + 600 字重，靠层级不靠字号 */
 QLabel#settingsSectionTitle {
-    color: #53534D;
+    color: #474741;
     font-weight: 600;
 }
 

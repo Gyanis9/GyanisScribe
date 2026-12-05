@@ -552,7 +552,9 @@ TEST_F(ThemeManagerFixture, SemanticColorPairsMeetWcagContrast)
         // 状态色不是「看着差不多」：悬停与按下这两档底上，次要文本仍要读得出，否则禁用/悬停二选一
         EXPECT_GE(contrastRatio(palette.secondaryText, palette.hover), 4.5) << label << " 悬停底上的次要文本不足 AA";
         EXPECT_GE(contrastRatio(palette.secondaryText, palette.pressed), 4.5) << label << " 按下底上的次要文本不足 AA";
-        EXPECT_GE(contrastRatio(palette.secondaryText, palette.mutedFill), 4.5) << label << " 静默底上的次要文本不足 AA";
+        // 静默底就是禁用按钮与只读输入的底：这里的次要文本是「这个按钮现在为什么不能点」，
+        // 与说明行同属 AAA 那一档；只守 AA 的话，浅色档实测过 6.6:1，抗锯齿把笔画吃掉，看着像小了一号
+        EXPECT_GE(contrastRatio(palette.secondaryText, palette.mutedFill), 7.0) << label << " 静默底上的次要文本不足 AAA";
         EXPECT_GE(contrastRatio(palette.secondaryText, palette.controlFill), 4.5) << label << " 静息控件底上的次要文本不足 AA";
         // 导航当前项与勾选的工具按钮压的是 accentSoft：正文与主色描边都要在这一档底上站得住
         EXPECT_GE(contrastRatio(palette.text, palette.accentSoft), 4.5) << label << " 选中底上的正文读不出";

@@ -97,7 +97,7 @@ namespace GyanisScribe::Gui
             QColor{245, 245, 243}, // windowBackground
             QColor{252, 252, 251}, // surface
             QColor{20, 20, 18},    // text
-            QColor{83, 83, 77},    // secondaryText
+            QColor{71, 71, 65},    // secondaryText
             QColor{231, 231, 226}, // border
             kAccentColor,          // accent
             QColor{255, 255, 255}, // onAccent
