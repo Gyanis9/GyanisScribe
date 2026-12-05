@@ -434,6 +434,29 @@ TEST_F(MemoryViewFixture, SearchFailureShowsDatabaseErrorUntilRecovery)
 }
 
 /**
+ * @brief 钉住统计读到之后也撤旧错误：只走统计这一条路（改过滤条件），横幅同样得收起来
+ * @details 搜索成功那条路已经会清；设过滤条件只重读统计，那里不清就会让修好的库前面
+ *          一直挂着错误横幅与重建按钮。
+ */
+TEST_F(MemoryViewFixture, StatsSuccessClearsTheStaleDatabaseError)
+{
+    auto  view    = makeView();
+    auto *frame   = view.findChild<QWidget *>(QStringLiteral("memoryBannerFrame"));
+    auto *rebuild = buttonOf(view, QStringLiteral("memoryRebuild"));
+    ASSERT_NE(frame, nullptr) << "没有顶部横幅容器";
+    ASSERT_NE(rebuild, nullptr) << "数据库错误时没有重建按钮";
+
+    m_index->close();
+    view.setExcludedProcesses(QStringList{});
+    EXPECT_FALSE(frame->isHidden()) << "库连不上时统计失败没把错误摆出来";
+
+    ASSERT_TRUE(m_index->open().has_value()) << "临时索引重开失败，恢复这一半就无从判起";
+    view.setExcludedProcesses(QStringList{});
+    EXPECT_TRUE(rebuild->isHidden()) << "库恢复后重建按钮还亮着";
+    EXPECT_TRUE(frame->isHidden()) << "库恢复后错误横幅还占着地方";
+}
+
+/**
  * @brief 钉住「重试待处理」只在后端不可用或有积压时出现，点击发一次重试请求
  * @details 后端恢复后积压仍可能留在库里；只有单条「重新识别」入口时，用户清不完一批待识别行。
  */

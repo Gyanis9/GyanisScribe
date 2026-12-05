@@ -595,6 +595,8 @@ namespace GyanisScribe::Gui
             return;
         }
 
+        // 这一次读到了：上一次失败挂上去的原因该撤掉了，否则横幅会一直挂着
+        setRuntimeDatabaseError(QString{});
         m_totalItems      = stats->totalItems;
         m_pendingOcr      = stats->pendingOcr;
         QString statsText = Base::uiText("共 %1 条 · 待识别 %2 · 失败 %3 · 数据库 %4 · 排除应用 %5 个")
