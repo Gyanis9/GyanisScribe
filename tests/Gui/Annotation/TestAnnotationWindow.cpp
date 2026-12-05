@@ -4447,6 +4447,76 @@ TEST_F(AnnotationWindowFixture, StageBorderFollowsThePointerWithinOneDragTick)
     QApplication::processEvents();
 }
 
+/// @brief 平移尚未落帧时，抓点消失不能把边框退回已落帧的旧位置。
+TEST_F(AnnotationWindowFixture, GripHideKeepsTheLatestMovingStageBorderBetweenTicks)
+{
+    auto  window = makeFrozenWindow();
+    auto *view   = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+
+    const QPoint pressPoint{280, 150};
+    QMouseEvent  press{QEvent::MouseButtonPress, QPointF{pressPoint}, view->mapToGlobal(pressPoint), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    for (const QPoint point: {QPoint{288, 150}, QPoint{300, 150}})
+    {
+        QMouseEvent move{QEvent::MouseMove, QPointF{point}, view->mapToGlobal(point), Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &move);
+    }
+    ASSERT_TRUE(view->canvasGripsVisibleForTesting());
+    ASSERT_EQ(view->stageSelectionForTesting(), QRect(108, 100, 200, 100));
+    ASSERT_EQ(view->stageBorderSelectionForTesting(), QRect(120, 100, 200, 100));
+    ASSERT_EQ(view->stageDimSelectionForTesting(), QRect(120, 100, 200, 100));
+
+    QEvent leave{QEvent::Leave};
+    QApplication::sendEvent(view, &leave);
+    EXPECT_FALSE(view->canvasGripsVisibleForTesting());
+    EXPECT_EQ(view->stageBorderSelectionForTesting(), QRect(120, 100, 200, 100));
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(108, 100, 200, 100));
+
+    const QPoint releasePoint{300, 150};
+    QMouseEvent  release{QEvent::MouseButtonRelease, QPointF{releasePoint}, view->mapToGlobal(releasePoint), Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(120, 100, 200, 100));
+    EXPECT_EQ(view->stageBorderSelectionForTesting(), QRect(120, 100, 200, 100));
+}
+
+/// @brief 缩放尚未落帧时，抓点消失不能把边框退回已落帧的旧尺寸。
+TEST_F(AnnotationWindowFixture, GripHideKeepsTheLatestResizingStageBorderBetweenTicks)
+{
+    auto  window = makeFrozenWindow();
+    auto *view   = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+
+    const QPoint pressPoint{299, 150};
+    QMouseEvent  hover{QEvent::MouseMove, QPointF{pressPoint}, view->mapToGlobal(pressPoint), Qt::NoButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &hover);
+    QMouseEvent press{QEvent::MouseButtonPress, QPointF{pressPoint}, view->mapToGlobal(pressPoint), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    for (const QPoint point: {QPoint{303, 150}, QPoint{307, 150}})
+    {
+        QMouseEvent move{QEvent::MouseMove, QPointF{point}, view->mapToGlobal(point), Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &move);
+    }
+    ASSERT_TRUE(view->canvasGripsVisibleForTesting());
+    ASSERT_EQ(view->stageSelectionForTesting(), QRect(100, 100, 204, 100));
+    ASSERT_EQ(view->stageBorderSelectionForTesting(), QRect(100, 100, 208, 100));
+    ASSERT_EQ(view->stageDimSelectionForTesting(), QRect(100, 100, 208, 100));
+
+    QEvent leave{QEvent::Leave};
+    QApplication::sendEvent(view, &leave);
+    EXPECT_FALSE(view->canvasGripsVisibleForTesting());
+    EXPECT_EQ(view->stageBorderSelectionForTesting(), QRect(100, 100, 208, 100));
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(100, 100, 204, 100));
+
+    const QPoint releasePoint{307, 150};
+    QMouseEvent  release{QEvent::MouseButtonRelease, QPointF{releasePoint}, view->mapToGlobal(releasePoint), Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    EXPECT_EQ(view->stageSelectionForTesting(), QRect(100, 100, 208, 100));
+    EXPECT_EQ(view->stageBorderSelectionForTesting(), QRect(100, 100, 208, 100));
+}
+
 /**
  * @brief 钉住覆盖层自己擦旧像素：同一张图连续 render 两次，旧边框/旧抓点必须消失
  * @details 指针先贴右边框让抓点显形，再按住右边框缩放；覆盖层若仍依赖父视图擦除，

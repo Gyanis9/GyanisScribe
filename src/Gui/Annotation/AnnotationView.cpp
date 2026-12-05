@@ -1127,7 +1127,7 @@ namespace GyanisScribe::Gui
             return;
         }
         m_stageBorderOverlay->setGeometry(rect());
-        syncStageBorderOverlay(m_stageSelection);
+        syncStageBorderOverlay(m_stageDimSelection);
     }
 
     void AnnotationView::warnStageBorderFallback()

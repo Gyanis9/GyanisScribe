@@ -523,7 +523,7 @@ namespace GyanisScribe::Gui
          */
         [[nodiscard]] QRect stageSelectionDragTarget(const QPoint &globalPoint) const;
 
-        /// 把覆盖层对齐到视图当前已落帧的选框
+        /// 把覆盖层对齐到最新压暗选框，避免节拍之间退回已落帧的旧位置
         void syncStageBorderOverlay();
 
         /**
