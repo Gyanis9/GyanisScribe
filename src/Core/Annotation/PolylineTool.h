@@ -61,6 +61,13 @@ namespace GyanisScribe::Core
          */
         void requestFinish() override;
 
+        /**
+         * @brief 丢弃在途折线，见 AnnotationTool::cancel()
+         * @details 除了基类清掉在途图形，还要复位预览点与收笔标志：这两个标志留在 true 上的话，
+         *          切走再切回来时，已落定折线的尾巴上会多接一段到旧预览点的线。
+         */
+        void cancel() noexcept override;
+
     protected:
         /**
          * @brief 画折线与最后那段预览，见 AnnotationTool::paintShape()

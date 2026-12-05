@@ -128,8 +128,10 @@ namespace GyanisScribe::Core
 
         /**
          * @brief 丢弃在途图形
+         * @details 派生工具若另有「半途状态」（折线的预览点、收笔标志），必须一并覆写清掉：
+         *          基类只清在途图形本体，那些派生状态留着，下一次激活就会把陈旧的预览段接到新图形上。
          */
-        void cancel() noexcept;
+        virtual void cancel() noexcept;
 
         /**
          * @brief 已有图形条数

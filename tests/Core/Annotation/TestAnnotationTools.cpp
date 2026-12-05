@@ -362,6 +362,37 @@ namespace
         EXPECT_FALSE(m_engine.canUndo()) << "没落定的折线不该进撤销栈";
     }
 
+    /**
+     * @brief 钉住切走工具时折线的半途状态一起清掉
+     * @details 基类 cancel() 只清在途图形本体，折线的「预览点有效」与「收到收笔请求」两个标志
+     *          留在 true 上的话：切走再切回来，下一次移动就会把一段陈旧预览线接到新折线尾巴上，
+     *          而收笔标志留着还会让刚起头的折线被误判成「可以落定」。
+     */
+    TEST_F(AnnotationFixture, SwitchingAwayFromPolylineDropsItsPreviewState)
+    {
+        ASSERT_TRUE(m_engine.setActiveTool(ToolKind::Polyline).has_value());
+
+        // 起一条半途折线，把预览点挪到远处：这两个标志此刻都是 true
+        m_engine.beginStroke(QPoint(40, 40));
+        m_engine.beginStroke(QPoint(140, 40));
+        m_engine.moveStroke(QPoint(300, 40));
+        ASSERT_FALSE(m_engine.endStroke().has_value()) << "半途松手就落定了，用例前提不成立";
+
+        // 切到矩形再切回折线：在途折线被丢弃，预览点与收笔标志必须一并复位
+        ASSERT_TRUE(m_engine.setActiveTool(ToolKind::Rectangle).has_value());
+        ASSERT_TRUE(m_engine.setActiveTool(ToolKind::Polyline).has_value());
+
+        // 新起一条只有两个折点的折线：收笔时该只并进第二个折点，不能把旧预览点 (300,40) 接上
+        m_engine.beginStroke(QPoint(40, 150));
+        m_engine.beginStroke(QPoint(90, 150));
+        const auto finished = m_engine.finishPendingStroke();
+        ASSERT_TRUE(finished.has_value()) << finished.error().message;
+
+        const auto exported = m_engine.exportImage();
+        EXPECT_NE(exported.pixelColor(65, 150), QColor(255, 255, 255)) << "这两点之间没画出来";
+        EXPECT_EQ(exported.pixelColor(200, 150), QColor(0, 0, 0)) << "陈旧预览点被接成了新折线的一段";
+    }
+
 } // namespace
 
 /**

@@ -64,6 +64,14 @@ namespace GyanisScribe::Core
         m_finishRequested = true;
     }
 
+    void PolylineTool::cancel() noexcept
+    {
+        AnnotationTool::cancel();
+        m_previewPoint    = QPoint{};
+        m_previewValid    = false;
+        m_finishRequested = false;
+    }
+
     void PolylineTool::paintShape(QPainter &painter, const AnnotationShape &shape, const PaintContext &context) const
     {
         Q_UNUSED(context);
