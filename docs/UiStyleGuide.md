@@ -123,7 +123,7 @@ QSS 只保留颜色、排版与透明边框占位：
 - 数字框不带边框占位：Qt 6.12 的 `QStyleSheetStyle` 在关闭原生按钮后，会按微调框自身的边框与内边距裁剪内部行编辑，把行编辑收成 1px 宽，导致数值文本存在却无法绘制。因此内容最小高度补到 28（高对比度档 34），叠加微调框上下各 2px 的自有边框后，总高仍落在 28 与 33；内部行编辑的规则只给出文字色、透明底与左右 12px 缩进。
 - 按钮与输入类的透明底、透明边与内边距只应用于带 `squircle` 属性的自绘类，微调框的内部行编辑只继承透明底；`QMessageBox`、`QInputDialog`、`QColorDialog` 中的原生按钮与 `QLineEdit` / `QComboBox` / `QSpinBox` 保持系统外观。`QToolTip` 规则不能声明任何 `border`，否则样式引擎会自行绘制完提示面板，`SquircleStyle` 收不到 `PE_PanelTipLabel`。
 - 菜单与下拉弹层的顶层窗口关闭自动填底并开启透明背景；菜单面板由 `Gui::Menu` 自绘，`SquircleStyle` 只置空自绘菜单的原生面板，标准右键菜单（原生 `QMenu`）保留原生面板与悬停高亮。下拉弹层由 `Gui::ListView` 在容器底上描一圈 `borderStrong` 微边缘（浅色与深色 1px、高对比度 2px）。提示弹层由 `SquircleStyle` 在 `PE_PanelTipLabel` 上重画面板；`polish` 时为提示窗开启透明底并关闭自动填底，`SH_ToolTip_Mask` 返回 0，原生方形窗口底与掩膜不会切掉连续曲率的角。
-- 上述不变量分别由 `StyleSheetsHaveNoBorderRadius`、`SourceHasNoRawShapeWidgetConstruction`、`SourceHasNoRoundedRectDrawingOrInlineRadii`、`TooltipRuleKeepsNoBorderDeclaration`、`InputTransparencyStaysScopedToTheSquircleClasses`、`ButtonRulesStayScopedToTheSquircleClasses` 与 `MenuRulesStayScopedToTheSquircleMenus` 钉住。
+- 上述不变量分别由 `StyleSheetsHaveNoBorderRadius`、`SourceHasNoRawShapeWidgetConstruction`、`SourceHasNoRoundedRectDrawingOrInlineRadii`、`TooltipRuleKeepsNoBorderDeclaration`、`InputTransparencyStaysScopedToTheSquircleClasses`、`ButtonRulesStayScopedToTheSquircleClasses`、`MenuRulesStayScopedToTheSquircleMenus` 与 `MenuRuleClearsTheStyleSheetWindowBackground` 钉住。
 
 ## 4. 每个窗口的样式与状态
 
@@ -238,6 +238,12 @@ QSS 只保留颜色、排版与透明边框占位：
 - **样式来源**：根对象名 `#dialogSurface`，QSS 铺设 `surface`。左为自绘色域 `ColorField`（232×160：饱和度×明度方块 + 右侧 16px 竖直色相条，`CornerRole::ContentTiny` 圆角，焦点边自绘，高对比度档 2px `accent`）；右为 `QFormLayout` 的 HSV 与 RGB 六个 `SpinBox`（宽 72，标签 `AlignLeft | AlignVCenter`）与一行十六进制 `LineEdit`。色格 `ColorSwatchGrid` 固定八列、格 24×24、间距 `kSpacingSmall`，悬停 `accent` 边、当前色 `accent` 2px 圈、键盘焦点 `text` 2px 圈。
 - **按钮层次**：「确定」为主操作，`setDefault(true)` 走 `accent` 填充；「屏幕取色」「加入色板」「取消」为次级，铺 `controlFill` 并开 `setOutlineVisible(true)`。
 - **状态**：色域、六个数值框与十六进制框双向同步；十六进制只在回车或离焦时解析，认不出退回当前色的写法；「加入色板」写 `kAnnotationPalette`（≤16、按值去重），满 16 格置灰；「屏幕取色」开 `ColorPickerOverlay` 全屏遮罩，选定后回填本对话框而不直接收场。
+
+### 报告对话框（Bug 报告）
+
+- **类与文件**：`src/Gui/BugReport/BugReportDialog.cpp`。
+- **样式来源**：根对象名 `#dialogSurface`，QSS 铺设 `surface`。右侧五字段（标题 + 四个多行框）走 `QFormLayout` 的 `AllNonFixedFieldsGrow`，左缘与右缘由表单列宽统一，不按各自 `sizeHint` 收窄；标签列统一 `AlignLeft | AlignVCenter`，短标签不贴字段右缘、整列不歪。
+- **按钮层次**：「复制报告」是主操作，`setDefault(true)` 走 `accent` 填充；「调整打码…」「保存报告…」「关闭」为次级，铺 `controlFill` 并开 `setOutlineVisible(true)` 保留 1px 边界，避免控制区在浅灰底上只剩文字。
 
 ### 多选清单对话框（隐私审核、排除应用）
 
