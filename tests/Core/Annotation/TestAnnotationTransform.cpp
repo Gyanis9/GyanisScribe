@@ -184,7 +184,7 @@ TEST(ShapeTransformResize, FallsBackToPerAxisForAZeroLengthAxis)
 }
 
 /**
- * @brief 钉住整条映射：几何按倍率走，笔宽/字号/粒度按两轴里大的那边缩放
+ * @brief 钉住整条映射：几何与字号/粒度按倍率走，笔宽不随框变
  * @details 取整与 QRect 的包含口径各差一个像素，断言留一格容差；轨迹点与锚点是无损的，
  *          可以按手算的绝对值钉死。
  */
@@ -215,7 +215,8 @@ TEST(ShapeTransformScale, MapsGeometryAndDerivedSizes)
     // 锚点：(30,40) 相对旧中心 (50,40) 的偏移 (-20,0) 翻倍成 (-40,0) → 新中心 (90,60) 往回退
     EXPECT_EQ(scaled.position, QPoint(50, 60)) << "锚点没按同一套系数映射";
 
-    EXPECT_EQ(scaled.lineWidth, 4) << "笔宽没跟着放大";
+    // 笔宽是「这支笔多粗」的属性，跟框的大小无关：拉大一倍，边线还是原来的粗细
+    EXPECT_EQ(scaled.lineWidth, 2) << "笔宽跟着框放大了：拉大框会让边线变粗";
     EXPECT_EQ(scaled.fontSize, 24) << "字号没跟着放大";
     EXPECT_EQ(scaled.mosaicBlockSize, 20) << "马赛克粒度没跟着放大";
 }

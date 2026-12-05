@@ -155,9 +155,11 @@ namespace GyanisScribe::Core
      * @param from 旧的外接框
      * @param to 新的外接框
      * @return 映射后的图形
-     * @details 矩形、采样点与锚点按同一套系数映射（以框中心为不动点，等价于按边映射）；
-     *          笔宽、字号与马赛克粒度按两轴里变化大的那一边缩放——它们没法沿一个方向单独拉长，
+     * @details 矩形、采样点与锚点按同一套系数映射（以框中心为不动点，等价于按边映射）。
+     *          字号与马赛克粒度按两轴里变化大的那一边缩放——它们没法沿一个方向单独拉长，
      *          取大的那一边最贴近「拉多少就长多少」的直觉。
+     *          笔宽不缩放：倍数作用在框上，笔画粗细是「这支笔多粗」的属性，拉大框不该让边线变粗、
+     *          拉小也不该让它细到看不见。箭头头部长度挂在笔宽上，跟着一起保持恒定。
      *          某一轴的旧框长为 0（竖直线、横线）时该轴取纯平移：零长度没有倍数可算，
      *          按中心平移至少让线段跟着走，而不是留在原地跳。
      */
@@ -182,7 +184,7 @@ namespace GyanisScribe::Core
             result.points[index] = mapPoint(shape.points[index]);
         }
         result.position        = mapPoint(shape.position);
-        result.lineWidth       = std::max(1, static_cast<int>(std::lround(shape.lineWidth * scalar)));
+        result.lineWidth       = std::max(1, shape.lineWidth);
         result.fontSize        = std::max(4, static_cast<int>(std::lround(shape.fontSize * scalar)));
         result.mosaicBlockSize = std::clamp(static_cast<int>(std::lround(shape.mosaicBlockSize * scalar)), 1, 64);
         return result;
