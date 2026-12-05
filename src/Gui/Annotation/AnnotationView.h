@@ -329,6 +329,9 @@ namespace GyanisScribe::Gui
 
         /// 标注纹理累计重建次数：纯拖动/缩放不该按节拍重建（只给用例用）
         [[nodiscard]] std::size_t gpuAnnotationsBuildCountForTesting() const noexcept;
+
+        /// 标注纹理此刻的内容：图形、选中框与手柄都画在这张图上，坐标原点是画布左上（只给用例用）
+        [[nodiscard]] QImage gpuAnnotationsForTesting() const;
 #endif
 
         /// 让本轮全屏层跳过 GPU 层、直接走 Qt 阶段路径（只给用例用）
@@ -437,10 +440,11 @@ namespace GyanisScribe::Gui
         /**
          * @brief 旋转手柄在控件坐标里的落点
          * @param frame 引擎给的八枚手柄点（画布逻辑坐标）
+         * @param displayRect 画布在控件里的落点：与这次绘制/命中所用的坐标系必须是同一个
          * @return 控件内的点：上边中点往外挪一个固定偏移；那个位置出画布时翻到下边
          * @details 翻边是因为贴着上边缘的图形，柄按常规摆法会落到窗口外面，根本点不着。
          */
-        [[nodiscard]] QPointF rotateHandlePointWidget(const std::array<QPointF, 8> &frame) const;
+        [[nodiscard]] QPointF rotateHandlePointWidget(const std::array<QPointF, 8> &frame, const QRect &displayRect) const;
 
         /**
          * @brief 这个控件坐标点抓住了哪枚手柄

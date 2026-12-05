@@ -506,6 +506,11 @@ namespace GyanisScribe::Gui
     {
         return m_gpuAnnotationsBuildCount;
     }
+
+    QImage AnnotationView::gpuAnnotationsForTesting() const
+    {
+        return m_gpuAnnotations;
+    }
 #endif
 
     void AnnotationView::setGpuStageFailureForTesting(const bool fail)
@@ -777,7 +782,7 @@ namespace GyanisScribe::Gui
             }
 
             // 旋转手柄：上边中点连一条细线到圆点，形状与缩放手柄分开，一眼认得出是「转」不是「拉」
-            const QPointF rotatePoint = rotateHandlePointWidget(*frame);
+            const QPointF rotatePoint = rotateHandlePointWidget(*frame, canvasRect);
             painter.drawLine(toWidget((*frame)[1]), rotatePoint);
             painter.drawEllipse(rotatePoint, kHandleSizeWidget / 2.0, kHandleSizeWidget / 2.0);
         } else if (const auto bounds = m_engine.selectionBounds(); bounds)
@@ -2375,11 +2380,10 @@ namespace GyanisScribe::Gui
         return QWidget::eventFilter(watched, event);
     }
 
-    QPointF AnnotationView::rotateHandlePointWidget(const std::array<QPointF, 8> &frame) const
+    QPointF AnnotationView::rotateHandlePointWidget(const std::array<QPointF, 8> &frame, const QRect &displayRect) const
     {
-        const auto rect     = canvasDisplayRect();
-        const auto toWidget = [this, &rect](const QPointF &canvasPoint)
-        { return QPointF{toWidgetPoint(QPoint{qRound(canvasPoint.x()), qRound(canvasPoint.y())}, rect, m_engine.canvas().logicalSize)}; };
+        const auto toWidget = [this, &displayRect](const QPointF &canvasPoint)
+        { return QPointF{toWidgetPoint(QPoint{qRound(canvasPoint.x()), qRound(canvasPoint.y())}, displayRect, m_engine.canvas().logicalSize)}; };
 
         // 次序见 Core::SelectionHandle：索引 1 是上边中点、索引 5 是下边中点
         const QPointF topMiddle    = toWidget(frame[1]);
@@ -2389,11 +2393,11 @@ namespace GyanisScribe::Gui
         direction                  = length > 0.0 ? direction / length : QPointF{0.0, -1.0};
 
         const QPointF candidate = topMiddle + direction * kRotateHandleOffsetWidget;
-        if (!QRectF{this->rect()}.contains(candidate))
+        if (!QRectF{displayRect}.contains(candidate))
         {
             // 图形贴着上边缘时柄会跑到窗口外：翻到下边，用户还抓得着
             const QPointF flipped = bottomMiddle - direction * kRotateHandleOffsetWidget;
-            if (QRectF{this->rect()}.contains(flipped))
+            if (QRectF{displayRect}.contains(flipped))
             {
                 return flipped;
             }
@@ -2429,7 +2433,7 @@ namespace GyanisScribe::Gui
             const QPoint widget = toWidgetPoint(QPoint{qRound((*frame)[node].x()), qRound((*frame)[node].y())}, rect, m_engine.canvas().logicalSize);
             consider(QPointF{widget}, static_cast<Core::SelectionHandle>(node + 1));
         }
-        consider(rotateHandlePointWidget(*frame), Core::SelectionHandle::Rotate);
+        consider(rotateHandlePointWidget(*frame, rect), Core::SelectionHandle::Rotate);
         return best;
     }
 

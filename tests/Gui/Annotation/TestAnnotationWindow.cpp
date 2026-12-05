@@ -6065,6 +6065,87 @@ TEST_F(AnnotationWindowFixture, GpuStageShowsLiveStrokePreview)
 }
 
 /**
+ * @brief 全屏 GPU 纹理里的旋转柄必须落在图形正上方
+ * @details 纹理原点是画布左上，控件原点才是窗口左上，两者差一个画布原点偏移。旧实现把柄算在控件坐标里、
+ *          线却按纹理坐标连，连线斜着甩向图形右下，柄本身也跑到视觉位置之外。判据直接量纹理里那段连线。
+ */
+TEST_F(AnnotationWindowFixture, GpuStageRotateHandleStaysAboveShape)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "无可用屏幕";
+    }
+    const QRect screenRect = screen->geometry();
+    if (screenRect.width() < 640 || screenRect.height() < 480)
+    {
+        GTEST_SKIP() << "屏幕太小，放不下全屏旋转柄用例";
+    }
+
+    const QRect selection{QPoint{screenRect.left() + (screenRect.width() - 200) / 2, screenRect.top() + (screenRect.height() - 120) / 2}, QSize{200, 120}};
+    auto        window = makeWindow();
+    ASSERT_NE(window, nullptr);
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    window->startAnnotation(makeFrozenCanvas(screenRect.size(), selection), screenRect, screenRect, selection);
+    settleStagePaints(*window);
+    ASSERT_TRUE(view->gpuStageActiveForTesting()) << "全屏冻屏应改由 GPU 单表面上屏";
+    if (view->canvasDisplayRectForTesting().topLeft().isNull())
+    {
+        window->hide();
+        GTEST_SKIP() << "画布原点落在 (0,0)，量不出控件坐标与纹理坐标的错位";
+    }
+
+    // 画布 200x120：矩形 (40,50)-(160,110)，上边上面留出 24 像素给旋转柄
+    engine().beginStroke({40, 50});
+    engine().moveStroke({160, 110});
+    const auto settled = engine().endStroke();
+    ASSERT_TRUE(settled.has_value()) << settled.error().message;
+    ASSERT_TRUE(engine().select(*settled).has_value());
+    settleStagePaints(*window);
+
+    const auto bounds = engine().selectionBounds();
+    ASSERT_TRUE(bounds.has_value()) << "选中后没有联合包围盒";
+    const QImage texture = view->gpuAnnotationsForTesting();
+    ASSERT_FALSE(texture.isNull()) << "GPU 标注纹理没建起来";
+    const qreal dpr = texture.devicePixelRatio() > 0.0 ? texture.devicePixelRatio() : 1.0;
+
+    // 只扫上边线上方那条带：缩放手柄离上边线不超过 4 像素，不会混进来
+    const int   bandTop         = qMax(0, qRound(4 * dpr));
+    const int   bandBottom      = qMax(bandTop, qRound((bounds->top() - 6) * dpr));
+    const int   bandLeft        = qMax(0, qRound((bounds->left() - 8) * dpr));
+    const int   bandRight       = qMin(texture.width() - 1, qRound((bounds->right() + 8) * dpr));
+    const qreal expectedCenterX = (bounds->left() + bounds->right() + 1) / 2.0 * dpr;
+
+    // 连线与柄都应该贴着上边中点：正常时整条墨迹离中心不超过柄半径加笔宽，斜线会整段甩开
+    int accentCount = 0;
+    int maxDrift    = 0;
+    for (int y = bandTop; y <= bandBottom; ++y)
+    {
+        for (int x = bandLeft; x <= bandRight; ++x)
+        {
+            const QColor pixel = texture.pixelColor(x, y);
+            if (pixel.alpha() <= 128)
+            {
+                continue;
+            }
+            if (qAbs(pixel.red() - GyanisScribe::Gui::kAccentColor.red()) > 8 || qAbs(pixel.green() - GyanisScribe::Gui::kAccentColor.green()) > 8 ||
+                qAbs(pixel.blue() - GyanisScribe::Gui::kAccentColor.blue()) > 8)
+            {
+                continue;
+            }
+            ++accentCount;
+            maxDrift = qMax(maxDrift, qAbs(x - qRound(expectedCenterX)));
+        }
+    }
+
+    EXPECT_GT(accentCount, 0) << "纹理里没画出旋转柄连线：柄跑到画布外或压根没画";
+    EXPECT_LE(maxDrift, qRound(5 * dpr)) << "旋转柄连线斜了：纹理里那段墨偏到中点 " << maxDrift << " 像素之外";
+
+    window->hide();
+}
+
+/**
  * @brief 缩放选框时画布原点钉在起始位置：图形屏幕位置不动，GPU 也不能按节拍重烘纹理
  */
 TEST_F(AnnotationWindowFixture, GpuStageResizeKeepsAnnotationsScreenAnchored)
