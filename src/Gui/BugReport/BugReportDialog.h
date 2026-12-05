@@ -25,11 +25,11 @@
 class QCheckBox;
 class QLabel;
 class QLineEdit;
-class QPushButton;
 class QTextEdit;
 
 namespace GyanisScribe::Gui
 {
+    class Button;
 
     /**
      * @brief Bug 报告对话框
@@ -177,10 +177,10 @@ namespace GyanisScribe::Gui
         QTextEdit   *m_preview         = nullptr; ///< 整份 Markdown 预览，只读
         QCheckBox   *m_systemToggle    = nullptr; ///< 包含「环境」段
         QCheckBox   *m_windowToggle    = nullptr; ///< 包含「窗口」段
-        QPushButton *m_adjustButton    = nullptr; ///< 调整打码
-        QPushButton *m_copyButton      = nullptr; ///< 复制报告文字
-        QPushButton *m_saveButton      = nullptr; ///< 保存报告
-        QPushButton *m_closeButton     = nullptr; ///< 关闭对话框
+        Button *m_adjustButton    = nullptr; ///< 调整打码
+        Button *m_copyButton      = nullptr; ///< 复制报告文字
+        Button *m_saveButton      = nullptr; ///< 保存报告
+        Button *m_closeButton     = nullptr; ///< 关闭对话框
     };
 
 } // namespace GyanisScribe::Gui

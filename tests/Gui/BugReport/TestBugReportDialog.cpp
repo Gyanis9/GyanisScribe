@@ -18,6 +18,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFormLayout>
 #include <QGuiApplication>
 #include <QImage>
 #include <QLabel>
@@ -562,6 +563,43 @@ TEST_F(BugReportDialogFixture, AdjustButtonSitsInTheLeftColumnUnderTheStatus)
     EXPECT_GE(adjust->geometry().top(), redactionStatus->geometry().bottom()) << "调整打码没压在打码状态行下面";
     EXPECT_LT(adjust->geometry().top(), markdownPreview->geometry().top()) << "调整打码落进了底部动作行";
     EXPECT_GT(copy->geometry().top(), markdownPreview->geometry().bottom()) << "复制按钮仍在底部动作行";
+}
+
+/**
+ * @brief 钉住右栏五个字段共用同一条左缘与右缘，标签列统一左对齐
+ * @details 「标题」是行编辑，其余四个是多行文本区，两者由不同自绘类铺底；只要表单的字段增长策略
+ *          一松，标题就会缩成自己 sizeHint 的宽度，右栏看上去就参差了。标签列右对齐时短标签
+ *          贴着字段右缘、左缘随字数参差，整列看着是斜的，所以这里连对齐方式一起钉住。
+ */
+TEST_F(BugReportDialogFixture, FieldsShareOneColumnAndLabelsAlignLeft)
+{
+    auto dialog = makeDialog();
+    dialog->setAttribute(Qt::WA_DontShowOnScreen);
+    dialog->show();
+    QApplication::processEvents();
+    ASSERT_TRUE(dialog->layout()->activate());
+
+    auto *form = dialog->findChild<QFormLayout *>();
+    ASSERT_NE(form, nullptr) << "没找到右栏的表单布局";
+    EXPECT_EQ(form->labelAlignment() & Qt::AlignHorizontal_Mask, Qt::AlignLeft) << "标签列又回到右对齐";
+    EXPECT_EQ(form->fieldGrowthPolicy(), QFormLayout::AllNonFixedFieldsGrow) << "字段不再拉满可用宽度";
+
+    const auto field = [&dialog](const char *name)
+    {
+        QWidget *widget = dialog->findChild<QWidget *>(QString::fromLatin1(name));
+        EXPECT_NE(widget, nullptr) << name;
+        return widget;
+    };
+    const auto *reference = field("bugReportTitle");
+    ASSERT_NE(reference, nullptr);
+    const QRect first = reference->geometry();
+    for (const char *name: {"bugReportSteps", "bugReportExpected", "bugReportActual", "bugReportNotes"})
+    {
+        const auto *other = field(name);
+        ASSERT_NE(other, nullptr);
+        EXPECT_EQ(other->geometry().left(), first.left()) << name << " 左缘没跟标题对齐";
+        EXPECT_EQ(other->geometry().width(), first.width()) << name << " 宽度没跟标题一致";
+    }
 }
 
 /**

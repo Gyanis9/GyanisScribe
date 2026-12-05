@@ -66,8 +66,9 @@ namespace GyanisScribe::Gui
     {
         setWindowTitle(uiText("Bug 报告"));
         setWindowModality(Qt::WindowModal);
-        // 顶层窗口自己铺底：样式表只给具名的根上底色
-        setObjectName(QStringLiteral("appRoot"));
+        // 顶层窗口自铺与清单同一档的 surface：按钮与输入铺的是 controlFill，落在窗口底上只差
+        // 1.03:1、几乎同色，落在 surface 上才有能看出来的底；圆角外也不再露窗口底
+        setObjectName(QStringLiteral("dialogSurface"));
         setAttribute(Qt::WA_StyledBackground, true);
 
         buildUi();
@@ -364,7 +365,9 @@ namespace GyanisScribe::Gui
         form->setContentsMargins(0, 0, 0, 0);
         form->setVerticalSpacing(kSpacingSmall);
         form->setHorizontalSpacing(kSpacingSmall);
-        form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        // 左对齐：标签列宽由最宽的「复现步骤」定死，五个标签同起一条线；
+        // 右对齐时短标签贴着字段右缘、左缘随字数参差，整列看着是斜的
+        form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
         mainRow->addLayout(form, 1);
 
@@ -448,6 +451,13 @@ namespace GyanisScribe::Gui
         m_closeButton->setObjectName(QStringLiteral("bugReportClose"));
         m_closeButton->setAccessibleName(uiText("关闭报告"));
         m_closeButton->setToolTip(uiText("关闭报告对话框；未保存的内容不会保留。"));
+        // 「复制报告」是这一步的主操作：走 :default 的主色填充，与「保存报告…」「关闭」拉开主次；
+        // 三个按钮都补静息描边，否则控制区在浅灰底上只剩三串文字
+        m_copyButton->setDefault(true);
+        for (auto *button: {m_adjustButton, m_copyButton, m_saveButton, m_closeButton})
+        {
+            button->setOutlineVisible(true);
+        }
         buttonRow->addWidget(m_copyButton);
         buttonRow->addWidget(m_saveButton);
         buttonRow->addStretch(1);
