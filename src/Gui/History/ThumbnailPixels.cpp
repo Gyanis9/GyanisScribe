@@ -43,6 +43,12 @@ namespace GyanisScribe::Gui
         return decoded;
     }
 
+    int thumbnailCacheCost(const DecodedThumbnail &decoded) noexcept
+    {
+        // 空档算 0：读失败那条只有兜底图标，按真实占用计价它才留得住
+        return static_cast<int>(decoded.oneX.sizeInBytes() + decoded.twoX.sizeInBytes() + decoded.threeX.sizeInBytes());
+    }
+
     QString thumbnailCacheKey(const QString &displayPath)
     {
         // 修改时间进毫秒：同一路径被新内容覆盖时，键跟着变，旧图自然被当成另一张

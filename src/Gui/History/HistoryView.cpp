@@ -32,6 +32,7 @@
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <algorithm>
 #include <array>
 #include <utility>
 
@@ -42,17 +43,6 @@ namespace
 
     /// 列表项里存成品路径的那个角色
     constexpr int kPathRole = Qt::UserRole + 1;
-
-    /**
-     * @brief 缩略图缓存最多存多少张
-     * @details 一张含 1x/2x/3x 三档，按 3x 计算约 0.5 MiB，128 张的上限约 64 MiB；
-     *          默认保留上限是 200 条，128 覆盖一屏加几屏滚动。按张数算容量是为了淘汰次序可预期——
-     *          三个 DPR 档的像素数差四倍，按字节算会让「同一张图在不同屏幕上占的额度」跟着屏幕走。
-     *          淘汰按最近使用次序：列表按时间倒序装填，一轮解码不查缓存，所以两百条时最先被挤掉的
-     *          是最新的 72 张；下一次刷新会先补解它们，正好是屏幕上最靠前的几张。这个次序是有意的
-     *          取舍，不是漏算：常在眼前滚动的几张重解一遍，换掉离屏的旧图占的额度。
-     */
-    constexpr int kThumbnailCacheCapacity = 128;
 
     // 路径与界面字符串的换算沿用 Base::Paths::toDisplayText / fromDisplayText，这里不再抄一份
 } // namespace
@@ -236,7 +226,10 @@ namespace GyanisScribe::Gui
         m_thumbnailTimer->setSingleShot(true);
         m_thumbnailTimer->setInterval(0);
         QObject::connect(m_thumbnailTimer, &QTimer::timeout, this, &HistoryView::startNextThumbnail);
-        m_thumbnailCache.setMaxCost(kThumbnailCacheCapacity);
+        // 上限按字节算，预算见 kThumbnailCacheBudgetBytes：一条三档位图 504 KiB，32 MiB 放 65 条。
+        // 淘汰按最近使用次序：列表按时间倒序装填，一轮解码不查缓存，所以两百条时最先被挤掉的是最新的那批，
+        // 下一次刷新先补解它们，正好是屏幕上最靠前的几张。常在眼前滚动的几张重解一遍，换掉离屏旧图占的额度。
+        m_thumbnailCache.setMaxCost(kThumbnailCacheBudgetBytes);
     }
 
     void HistoryView::setPolicy(const Core::HistoryRetentionPolicy &policy)
@@ -512,7 +505,8 @@ namespace GyanisScribe::Gui
         item->setIcon(icon);
         // 键取自发起解码前的那份在飞记录：读的这几百毫秒里文件换了名或换了内容，这次结果也不算到新键上。
         // 兜底图标也记在键下：视频与坏图每次刷新都重开一遍，等于每敲一个字就白读一批
-        m_thumbnailCache.insert(pending.cacheKey, new QIcon{icon}, 1);
+        // 按真实字节计价：读失败那条只占兜底图标，按条数算它会和一条 504 KiB 的缩略图同样重
+        m_thumbnailCache.insert(pending.cacheKey, new QIcon{icon}, std::max(1, thumbnailCacheCost(decoded)));
         ++m_thumbnailDecodeCount;
         m_lastDecodeOffGuiThread = decoded.decodedOffGuiThread;
         scheduleThumbnails();

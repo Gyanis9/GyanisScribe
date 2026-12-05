@@ -48,4 +48,18 @@ namespace GyanisScribe::Gui
      */
     [[nodiscard]] QString thumbnailCacheKey(const QString &displayPath);
 
+    /// 这一张缩略图在缓存里占多少字节：三档位图合计，圆角与透明通道都按 ARGB32 四字节算
+    [[nodiscard]] int thumbnailCacheCost(const DecodedThumbnail &decoded) noexcept;
+
+    /**
+     * @brief 两处缩略图缓存共用的字节预算
+     * @details 一条三档合计 504 KiB，32 MiB 放得下 65 条，仍然覆盖一屏加大半屏滚动；
+     *          原来按 128 条算约 63 MiB 一个视图，历史与记忆库同时开着就是 126 MiB 常驻。
+     *          收起来的这半边要重解码的是第一轮被挤掉的离屏图，代价是多跑几轮工作线程。
+     *          按字节而不是按条数计价：三档像素数与源图无关、恒定生成，字节数就是从缓存里
+     *          真实被占走的内存；按条数在条目大小悬殊时（兜底图标几百字节、正常一条 504 KiB）
+     *          会让上限浮动到没法解释。
+     */
+    inline constexpr int kThumbnailCacheBudgetBytes = 32 * 1024 * 1024;
+
 } // namespace GyanisScribe::Gui

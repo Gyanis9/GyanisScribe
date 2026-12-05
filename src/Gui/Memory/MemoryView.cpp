@@ -59,9 +59,6 @@ namespace
     /// 列表项里存重复组号的那个角色；非组头为 -1
     constexpr int kGroupRole = Qt::UserRole + 4;
 
-    /// 一张缩略图含 1x/2x/3x 三档，按 3x 算约 0.5 MiB；128 张约 64 MiB，覆盖一屏加几屏滚动
-    constexpr int kMemoryThumbnailCacheCapacity = 128;
-
     /// 时间下拉的档位，单位天；0 表示不限
     constexpr int kTimeFilterAll   = 0;
     constexpr int kTimeFilterToday = 1;
@@ -143,7 +140,8 @@ namespace GyanisScribe::Gui
     MemoryView::MemoryView(Core::MemoryIndex &index, Gui::IconProvider &icons, QWidget *parent) : QWidget(parent), m_index(index), m_icons(icons)
     {
         setAccessibleName(Base::uiText("记忆库"));
-        m_thumbnailCache.setMaxCost(kMemoryThumbnailCacheCapacity);
+        // 缓存上限按字节算：预算与历史页共用 kThumbnailCacheBudgetBytes（一条三档 504 KiB，32 MiB 放 65 条）
+        m_thumbnailCache.setMaxCost(kThumbnailCacheBudgetBytes);
 
         auto *root = new QVBoxLayout{this};
 
@@ -920,7 +918,8 @@ namespace GyanisScribe::Gui
         }
 
         item->setIcon(icon);
-        m_thumbnailCache.insert(pending.cacheKey, new QIcon{icon}, 1);
+        // 按真实字节计价：读失败那条只占兜底图标，不该和一条 504 KiB 的缩略图算同样重
+        m_thumbnailCache.insert(pending.cacheKey, new QIcon{icon}, std::max(1, thumbnailCacheCost(decoded)));
         scheduleThumbnails();
     }
 

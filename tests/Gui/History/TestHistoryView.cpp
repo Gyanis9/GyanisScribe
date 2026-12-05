@@ -51,10 +51,14 @@ using GyanisScribe::Core::kThumbnailCornerRadius;
 using GyanisScribe::Core::kThumbnailEdge;
 using GyanisScribe::Core::makeThumbnail;
 using GyanisScribe::Core::SettingsStore;
+using GyanisScribe::Gui::decodeThumbnailPixels;
+using GyanisScribe::Gui::DecodedThumbnail;
 using GyanisScribe::Gui::entryCaption;
 using GyanisScribe::Gui::historyFilterLabels;
 using GyanisScribe::Gui::HistoryView;
+using GyanisScribe::Gui::kThumbnailCacheBudgetBytes;
 using GyanisScribe::Gui::IconProvider;
+using GyanisScribe::Gui::thumbnailCacheCost;
 using GyanisScribe::Gui::kindFilterAt;
 using GyanisScribe::Gui::ToastKind;
 
@@ -502,6 +506,24 @@ TEST_F(HistoryViewFixture, ThumbnailsAreCachedAcrossSearch)
 }
 
 /**
+ * @brief 钉住缓存按字节计价：一条三档缩略图 504 KiB，读失败那条只算它自己占的那点
+ * @details 按条数计价时，读失败那条只挂一枚小图标，却和一条 504 KiB 的缩略图占同样额度，
+ *          一屏坏图就能把预算吃到别处；按字节计价后额度等于缓存里真实躺着的内存。
+ */
+TEST_F(HistoryViewFixture, CacheCostCountsTheBytesThePixelsActuallyHold)
+{
+    const auto artifact = writeImageArtifact(m_directory, "cost.png", {640, 480});
+    const auto decoded  = decodeThumbnailPixels(QString::fromStdWString(artifact.wstring()));
+    ASSERT_FALSE(decoded.readFailed) << "刚写下的成品读不出来，用例前提不成立";
+
+    // 三档都是 ARGB32：96² + 192² + 288² = 129024 像素 × 4 字节
+    EXPECT_EQ(thumbnailCacheCost(decoded), 504 * 1024) << "一条缩略图的字节数变了：三档尺寸或像素格式被改过";
+    EXPECT_EQ(kThumbnailCacheBudgetBytes / thumbnailCacheCost(decoded), 65) << "预算不再是 65 条的等价量";
+
+    EXPECT_EQ(thumbnailCacheCost(DecodedThumbnail{}), 0) << "没读出像素的那条按整条缩略图算了额度";
+}
+
+/**
  * @brief 钉住缩略图解码发生在界面线程之外
  * @details 读文件、缩放与圆角搬到工作线程后，界面线程只组装图标与写缓存；
  *          这枚读数由解码函数在它实际运行的线程上当场记录，列表上看不出来。
@@ -930,7 +952,10 @@ TEST_F(HistoryViewFixture, ListUsesTabularFigures)
 TEST_F(HistoryViewFixture, ReportsTheCostOfRefreshingTwoHundredFourKHistoryEntries)
 {
     constexpr int    kEntries       = 200;
-    constexpr int    kCachedEntries = 128; ///< 与实现的缓存上限同值：第二轮补解的正是被挤掉的那一批
+    // 缓存按字节计价：一条三档位图 (96²+192²+288²)×4 = 504 KiB，32 MiB 预算装得下 65 条，
+    // 超过的 135 条被挤掉，第二轮补解的正是这一批
+    constexpr int    kCachedEntries = kThumbnailCacheBudgetBytes / (14 * kThumbnailEdge * kThumbnailEdge * 4);
+    static_assert(kCachedEntries == 65);
     const QSize      kSourceSize{3840, 2160};
     constexpr qint64 kTimeoutMilliseconds       = 60'000;
     constexpr qint64 kMaximumGuiGapMilliseconds = 250;
@@ -991,7 +1016,7 @@ TEST_F(HistoryViewFixture, ReportsTheCostOfRefreshingTwoHundredFourKHistoryEntri
     search->setText(QStringLiteral("slide"));
     const auto searchReturnMilliseconds = searchRefresh.elapsed();
 
-    // 缓存只留 128 张，而列表按时间倒序装填，第一轮先把最新的一批挤掉；第二轮正好补解这 72 张
+    // 缓存只留 65 张，而列表按时间倒序装填，第一轮先把最新的一批挤掉；第二轮正好补解这 135 张
     const auto expectedSecondDrain = kEntries + (kEntries - kCachedEntries);
     if (!waitForDecodeCount(*view, expectedSecondDrain, kTimeoutMilliseconds))
     {
