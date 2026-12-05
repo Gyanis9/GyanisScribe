@@ -137,7 +137,12 @@ namespace GyanisScribe::Plugins
         {
             m_usable << candidate;
         }
-        m_process.reset();
+        // 这里正处在 m_process 自己的 finished 回调栈里：直接 reset 会在信号发射途中析构发信者。
+        // 先拆线再交给事件循环回收：超时那条路可能已经把 finished 排进了队列，
+        // 那一次迟到的回调会拿下一档的进程对象当成这一档来收
+        QObject::disconnect(m_process.get(), nullptr, this, nullptr);
+        m_process->deleteLater();
+        m_process = nullptr;
         probeNext();
     }
 
