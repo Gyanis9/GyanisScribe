@@ -836,10 +836,8 @@ namespace GyanisScribe::Gui
             // 字母键是换工具：引擎才是真源，切成了要回灌按钮态，否则按钮亮着一个、画的却是另一个
             if (const auto tool = toolShortcutFor(event->key(), event->modifiers(), m_settings); tool)
             {
-                if (auto switched = m_engine.setActiveTool(*tool); switched)
-                {
-                    m_toolbar->setActiveTool(*tool);
-                } else
+                // 引擎、按钮态、默认画笔参数由桥一次收齐：只改前两处会让落笔用上一个工具的颜色
+                if (auto switched = m_toolbarBridge->activateTool(*tool); !switched)
                 {
                     Base::Logger::info(std::format("工具没换成：{}", switched.error().message));
                 }

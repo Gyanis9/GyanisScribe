@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include "Base/Types.h"
+#include "Core/Annotation/AnnotationTool.h"
 #include "Core/Annotation/PenParameters.h"
 
 #include <QObject>
@@ -49,6 +51,16 @@ namespace GyanisScribe::Gui
          * @return 初值抄自工具栏，之后随每一次改动更新
          */
         [[nodiscard]] const Core::PenParameters &penParameters() const noexcept;
+
+        /**
+         * @brief 键盘/外部入口切工具：引擎、按钮态与默认画笔参数一次到位
+         * @param toolKind 要切过去的工具
+         * @return 引擎拒绝时带回原因，界面自己记日志
+         * @details 工具栏按钮那条路走 toolChanged，桥会重读参数；键盘换工具不经过 clicked，
+         *          少了这一步就成了「按钮亮着新工具，落笔仍用上一个工具的颜色与线宽」。
+         *          这里不发 toolChanged：按钮态是回灌，再发一次就成回环。
+         */
+        Base::Expected<void> activateTool(Core::ToolKind toolKind);
 
     signals:
         /// 工具栏上的「复制」被点了

@@ -1454,10 +1454,8 @@ namespace GyanisScribe::Gui
         // 字母键切工具：与标注窗读的是同一份键位清册，切完回灌按钮态
         if (const auto tool = Gui::toolShortcutFor(event->key(), event->modifiers(), m_settings); tool)
         {
-            if (auto switched = m_annotateEngine->setActiveTool(*tool); switched)
-            {
-                m_annotateToolbar->setActiveTool(*tool);
-            } else
+            // 引擎、按钮态、默认画笔参数由桥一次收齐：只改前两处会让落笔用上一个工具的颜色
+            if (auto switched = m_annotateBridge->activateTool(*tool); !switched)
             {
                 Base::Logger::info(std::format("工具没换成：{}", switched.error().message));
             }

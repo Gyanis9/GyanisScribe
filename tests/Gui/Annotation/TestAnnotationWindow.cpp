@@ -636,6 +636,68 @@ TEST_F(AnnotationWindowFixture, LetterKeySwitchesToolInEngineAndToolbarTogether)
 }
 
 /**
+ * @brief 钉住按字母换工具时，落笔用的是那一档自己记着的颜色
+ * @details 工具栏按钮那条路会经 toolChanged 把整套参数写回引擎；键盘换工具不点按钮，
+ *          少了这一步就成了「按钮亮着箭头、画出来还是矩形那支红」。判据落在两处：
+ *          工具栏色块显示的色，和真正画下去的像素。
+ */
+TEST_F(AnnotationWindowFixture, KeyboardToolSwitchAdoptsThatToolsRememberedColor)
+{
+    auto window = makeWindow();
+
+    const auto toolButton = [&window](const QString &label) -> QToolButton *
+    {
+        for (auto *candidate: window->toolbar().findChildren<QToolButton *>())
+        {
+            if (candidate->accessibleName() == label)
+            {
+                return candidate;
+            }
+        }
+        return nullptr;
+    };
+    const auto pickColor = [&window](const QString &label)
+    {
+        auto *menu = window->toolbar().findChild<QMenu *>(QStringLiteral("annotationColorMenu"));
+        ASSERT_NE(menu, nullptr) << "工具栏上没有颜色菜单";
+        QMetaObject::invokeMethod(menu, "aboutToShow", Qt::DirectConnection);
+        for (auto *swatch: menu->findChildren<QToolButton *>())
+        {
+            if (swatch->accessibleName() == label)
+            {
+                swatch->click();
+                return;
+            }
+        }
+        ADD_FAILURE() << "颜色菜单里没有「" << label.toStdString() << "」这一格";
+    };
+
+    // 箭头记蓝、矩形记红：各点一次按钮挑色，这两格就各自记下了
+    auto *arrowButton = toolButton(QString::fromUtf8("箭头"));
+    ASSERT_NE(arrowButton, nullptr) << "工具栏上找不到箭头按钮";
+    arrowButton->click();
+    pickColor(QString::fromUtf8("颜色 5"));
+    auto *rectangleButton = toolButton(QString::fromUtf8("矩形"));
+    ASSERT_NE(rectangleButton, nullptr) << "工具栏上找不到矩形按钮";
+    rectangleButton->click();
+    pickColor(QString::fromUtf8("颜色 1"));
+    ASSERT_EQ(window->toolbar().currentColor(), GyanisScribe::Core::kAnnotationPaletteColors[0]);
+
+    // 键盘切回箭头：工具栏该拿回箭头那格蓝
+    pressKeyOn(*window, Qt::Key_A);
+    ASSERT_EQ(engine().activeTool(), ToolKind::Arrow) << "按 A 没换成箭头工具";
+    EXPECT_EQ(window->toolbar().currentColor(), GyanisScribe::Core::kAnnotationPaletteColors[4])
+            << "键盘换工具只换了工具，没沿用箭头那格色";
+
+    // 真画一条：杆身中点在物理 (200,160)，逻辑 (20,80)-(180,80)，画布倍比 2
+    engine().beginStroke(QPoint(20, 80));
+    engine().moveStroke(QPoint(180, 80));
+    ASSERT_TRUE(engine().endStroke().has_value());
+    EXPECT_EQ(engine().exportImage().pixelColor(200, 160), GyanisScribe::Core::kAnnotationPaletteColors[4])
+            << "键盘换工具后箭头仍按矩形那格红落笔：默认画笔参数没跟着下发";
+}
+
+/**
  * @brief 钉住工具按钮的提示里带着那枚字母
  * @details 键位只在登记表写一处，界面提示必须跟着它走：漏了提示等于功能存在但没人找得到。
  *          无障碍名要保持工具本名——读屏报「矩形 (R)」会把键位念成名字的一部分。

@@ -216,6 +216,24 @@ namespace GyanisScribe::Gui
         return m_penParameters;
     }
 
+    Base::Expected<void> AnnotationToolbarBridge::activateTool(const Core::ToolKind toolKind)
+    {
+        if (auto switched = m_engine.setActiveTool(toolKind); !switched)
+        {
+            return switched;
+        }
+        // 回灌按钮态：setActiveTool 顺带把这一档自己记着的颜色换到工具栏上（不发 colorChanged）
+        m_toolbar.setActiveTool(toolKind);
+        // 键盘换工具不经过按钮的 clicked，toolChanged→重读参数那条路不会触发：
+        // 这里补一次，落笔的整套参数才与按钮显示的一致
+        readToolbarParameters();
+        if (auto applied = m_engine.setDefaultPenParameters(m_penParameters); !applied)
+        {
+            Base::Logger::warning(std::format("默认画笔参数没下发：{}", applied.error().message));
+        }
+        return {};
+    }
+
     void AnnotationToolbarBridge::readToolbarParameters()
     {
         m_penParameters = Core::PenParameters{.color                = m_toolbar.currentColor(),

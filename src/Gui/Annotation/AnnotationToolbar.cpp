@@ -864,6 +864,9 @@ namespace GyanisScribe::Gui
             m_toolButtons[index]->setChecked(true);
             // 记下当前工具：不记的话用户之后再点这一个会被上面的守卫吞掉，看起来像「按钮失灵」
             m_activeTool = toolKind;
+            // 颜色也要跟着换回这一档自己记着的那格：键盘换工具不走 clicked，少了这一步就成了
+            // 「按钮亮着新工具、落笔却是上一个工具的颜色」。只换显示，不发 colorChanged
+            adoptColorForTool(toolKind);
             updateContextVisibility();
             return;
         }
