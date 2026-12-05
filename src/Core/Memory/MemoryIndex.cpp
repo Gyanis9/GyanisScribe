@@ -1,5 +1,6 @@
 #include "Core/Memory/MemoryIndex.h"
 
+#include "Base/Logger.h"
 #include "Base/Paths.h"
 #include "Core/Memory/MemoryToken.h"
 
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <expected>
+#include <format>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -515,7 +517,10 @@ namespace GyanisScribe::Core
 
         // UPSERT 的 lastInsertId 在更新分支上不可靠，统一按唯一键回查
         QSqlQuery identifierQuery{database};
-        identifierQuery.prepare(QStringLiteral("SELECT id FROM items WHERE path_key = ?"));
+        if (!identifierQuery.prepare(QStringLiteral("SELECT id FROM items WHERE path_key = ?")))
+        {
+            return std::unexpected(queryError(QStringLiteral("准备回查条目主键失败"), identifierQuery.lastError()));
+        }
         identifierQuery.addBindValue(key);
         if (!identifierQuery.exec() || !identifierQuery.next())
         {
@@ -617,7 +622,10 @@ namespace GyanisScribe::Core
         }
 
         QSqlQuery statement{databaseFor(m_connectionName)};
-        statement.prepare(QStringLiteral("UPDATE items SET ocr_status = 'pending', ocr_error = '' WHERE id = ?"));
+        if (!statement.prepare(QStringLiteral("UPDATE items SET ocr_status = 'pending', ocr_error = '' WHERE id = ?")))
+        {
+            return std::unexpected(queryError(QStringLiteral("准备重置识别状态失败"), statement.lastError()));
+        }
         statement.addBindValue(id);
         if (!statement.exec())
         {
@@ -880,11 +888,12 @@ namespace GyanisScribe::Core
             return std::unexpected(queryError(QStringLiteral("清空索引失败"), deletion.lastError()));
         }
 
-        // secure_delete 已把空闲页内容抹掉，VACUUM 进一步收缩文件
+        // secure_delete 已把空闲页内容抹掉，VACUUM 只是进一步收缩文件：条目已经删干净了，
+        // 这里失败（例如数据库被另一个连接占着）不该报成「清空失败」，让用户以为数据还在
         QSqlQuery vacuum{database};
         if (!vacuum.exec(QStringLiteral("VACUUM")))
         {
-            return std::unexpected(queryError(QStringLiteral("回收数据库空间失败"), vacuum.lastError()));
+            Base::Logger::warning(std::format("索引清空后回收空间没做成：{}", vacuum.lastError().text().toStdString()));
         }
         return {};
     }
