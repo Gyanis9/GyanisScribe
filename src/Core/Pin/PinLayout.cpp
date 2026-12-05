@@ -119,7 +119,8 @@ namespace GyanisScribe::Core
             PinState state;
             state.position        = QPoint(entry[keyText(kKeyPositionX)].toInt(), entry[keyText(kKeyPositionY)].toInt());
             state.logicalSize     = QSizeF(entry[keyText(kKeyWidth)].toDouble(), entry[keyText(kKeyHeight)].toDouble());
-            state.scale           = entry[keyText(kKeyScale)].toDouble();
+            // 手改过的配置可能写着 0、负数或 1e9：缩放没有第二个校验点，夹在这里
+            state.scale           = clampScale(entry[keyText(kKeyScale)].toDouble());
             state.rotationDegrees = entry[keyText(kKeyRotation)].toDouble();
             state.opacity         = entry[keyText(kKeyOpacity)].toDouble();
             state.imageFile       = entry[keyText(kKeyImageFile)].toString();

@@ -127,6 +127,19 @@ TEST_F(PinLayoutFixture, SerializingClampsOutOfRangeScale)
 }
 
 /**
+ * @brief 钉住读入时对越界取值的夹取：手改过的配置写成多少都收进合法区间
+ * @details 写出端夹取只挡得住本程序自己写的那一份；配置被手改成 0 或 1e9 之后，
+ *          缩放没有第二个校验点，读进来就是一个画不出的尺寸。
+ */
+TEST_F(PinLayoutFixture, ParsingClampsOutOfRangeScale)
+{
+    const auto parsed = parseLayout(R"([{"x":1,"y":2,"width":10,"height":10,"scale":0.001,"rotation":0,"opacity":1,"imageFile":"a.png"}])");
+    ASSERT_TRUE(parsed.has_value()) << parsed.error().message;
+    ASSERT_EQ(parsed->size(), 1);
+    EXPECT_NEAR(parsed->front().scale, kMinimumScale, 1e-6) << "读入时不夹取，手改过的缩放会一路传到贴图窗";
+}
+
+/**
  * @brief 钉住解析的拒绝面：形状、字段、取值三档都各点名到哪一项
  */
 TEST_F(PinLayoutFixture, RejectsMalformedEntriesByName)
