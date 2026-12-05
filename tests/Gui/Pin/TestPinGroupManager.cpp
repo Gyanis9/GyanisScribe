@@ -280,6 +280,37 @@ namespace GyanisScribe
     }
 
     /**
+     * @brief 钉住重读表之后当前行还在：选着第二组时贴图数变一下，四个动作不该全灰
+     * @details 重建表会把当前行清掉，refresh 若不按组号找回，用户只是又贴了一张图，
+     *          回来就发现「显示/重命名/关闭/删除」全按不动了。
+     */
+    TEST_F(PinGroupManagerFixture, RefreshingKeepsTheSelectedRowAndItsButtons)
+    {
+        makeTwoGroups();
+        auto &window = makeWindow();
+
+        auto *table    = window.findChild<QTableWidget *>();
+        auto *show     = findButton(QStringLiteral("显示该组"));
+        auto *deletion = findButton(QStringLiteral("删除该组"));
+        ASSERT_NE(table, nullptr);
+        ASSERT_NE(show, nullptr);
+        ASSERT_NE(deletion, nullptr);
+
+        table->setCurrentCell(1, 0);
+        ASSERT_EQ(table->currentRow(), 1) << "前提不对：断在第 1 行";
+
+        // 又贴一张：管理器发 pinCountChanged，窗口跟着把整张表重读一遍
+        pins().addPin(makeImage(), QPoint(600, 20));
+
+        ASSERT_EQ(table->currentRow(), 1) << "重读表之后选中的那一行丢了";
+        const auto rows = window.tableReadout();
+        ASSERT_GT(rows.size(), 1);
+        EXPECT_TRUE(rows[1].startsWith(QStringLiteral("2|"))) << "重读之后第 1 行摆的不是原来那一组：" << rows[1].toStdString();
+        EXPECT_TRUE(show->isEnabled()) << "重读表之后「显示该组」按不动了";
+        EXPECT_TRUE(deletion->isEnabled());
+    }
+
+    /**
      * @brief 钉住点「显示该组」那一下：桌上换人，「摆在桌上」那一列跟着挪行
      * @details 管理器换活动组时不出声，窗上那一列要自己重读；不重读就是上一组还挂着「是」。
      */

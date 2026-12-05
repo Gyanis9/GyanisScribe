@@ -137,6 +137,9 @@ namespace GyanisScribe::Gui
 
     void PinGroupManagerWindow::refresh()
     {
+        // 重建表会把当前行一起清掉：先记住选的是哪一组，建完再按组号找回来，
+        // 否则改个名/关一张贴图回来，四个按钮就全灰了
+        const int previous = selectedGroup();
         const auto summaries = m_pins.groupSummaries();
         m_table->setRowCount(static_cast<int>(summaries.size()));
         for (auto row = 0; row < summaries.size(); ++row)
@@ -154,6 +157,17 @@ namespace GyanisScribe::Gui
         {
             // 一张贴图都没有时桌上没有一组在册，这句要说出来：空表读起来像窗体坏了
             say(GyanisScribe::Base::uiText("当前没有贴图，因此没有分组。先贴出一张贴图，再将另一张贴图通过「移动到分组 → 新建分组」移入新分组，此处才会出现第二行。"));
+        }
+        if (previous > 0)
+        {
+            for (auto row = 0; row < summaries.size(); ++row)
+            {
+                if (summaries[row].group == previous)
+                {
+                    m_table->setCurrentCell(row, kNameColumn);
+                    break;
+                }
+            }
         }
         updateButtonStates();
     }
