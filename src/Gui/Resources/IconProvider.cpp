@@ -94,7 +94,21 @@ namespace GyanisScribe::Gui
 
     void IconProvider::setTintColor(const QColor &tintColor)
     {
-        m_tintColor = tintColor;
+        const bool changed = m_tintColor != tintColor;
+        m_tintColor        = tintColor;
+        if (!changed)
+        {
+            return;
+        }
+
+        // 描边色在缓存键里，换主题之后旧色的条目再也不会被命中，却还占着八档尺寸 × 各缩放比的位图
+        // （一枚图标一次拉起八档，深浅两套就是两份）。换色这一刻整批清掉，下次取用时按新色重渲染。
+        m_pixmapCache.clear();
+    }
+
+    int IconProvider::cachedPixmapCountForTesting() const noexcept
+    {
+        return static_cast<int>(m_pixmapCache.size());
     }
 
     QColor IconProvider::tintColor() const

@@ -316,6 +316,35 @@ TEST_F(IconProviderFixture, CacheKeyCarriesTintSizeAndRatio)
 }
 
 /**
+ * @brief 钉住「换主题那一刻旧色的缓存整批退场」
+ * @details 描边色在缓存键里，所以不清缓存不会立刻画错，但旧色的那些位图再也不会被命中却一直占着：
+ *          一枚图标一次拉起八档尺寸 × 各屏幕缩放比，深浅两套就是两份常驻。同色重设（主题重发信号
+ *          但色没变）不该白清一遍，否则每次重发都要把所有图标重渲染。
+ */
+TEST_F(IconProviderFixture, ChangingTheTintDropsThePixmapsOfTheOldOne)
+{
+    IconProvider icons;
+    icons.setTintColor(QColor(0, 200, 0));
+    ASSERT_FALSE(icons.pixmap("Capture", IconSize::Small).isNull());
+    ASSERT_FALSE(icons.pixmap("Capture", IconSize::Large).isNull());
+    ASSERT_FALSE(icons.icon("Record").isNull());
+    const auto painted = icons.cachedPixmapCountForTesting();
+    ASSERT_GT(painted, 2) << "取了三枚图标缓存里只躺了 " << painted << " 张，缓存根本没生效";
+
+    icons.setTintColor(QColor(0, 200, 0));
+    EXPECT_EQ(icons.cachedPixmapCountForTesting(), painted) << "描边色没变也清了缓存，每次主题信号重发都要把全部图标重渲染一遍";
+
+    icons.setTintColor(QColor(230, 230, 230));
+    EXPECT_EQ(icons.cachedPixmapCountForTesting(), 0) << "换了描边色，旧色那 " << painted << " 张位图还占着缓存";
+
+    // 清完之后按新色重取，拿到的必须是新色
+    const auto refreshed = icons.pixmap("Capture", IconSize::Large);
+    ASSERT_FALSE(refreshed.isNull());
+    EXPECT_TRUE(containsColor(refreshed, QColor(230, 230, 230)));
+    EXPECT_FALSE(containsColor(refreshed, QColor(0, 200, 0)));
+}
+
+/**
  * @brief 钉住高 DPI 副本带着自己的缩放比
  * @details 需求要求矢量图标自动适配 DPI：200% 屏上必须交出一张 48 物理像素、逻辑仍是 24 的位图，
  *          否则系统会把 24 的图硬放大成糊的。

@@ -135,6 +135,13 @@ namespace GyanisScribe::Gui
          */
         [[nodiscard]] static QStringList availableIconNames();
 
+        /**
+         * @brief 缓存里现在躺着的位图张数
+         * @return m_pixmapCache 的条目数
+         * @details 只给测试与自检用：换主题那一刻缓存被整批清掉，这条读数就是当时空没空的证据。
+         */
+        [[nodiscard]] int cachedPixmapCountForTesting() const noexcept;
+
     private:
         /**
          * @brief 读出一枚 SVG 源码并把 currentColor 换成主题色
