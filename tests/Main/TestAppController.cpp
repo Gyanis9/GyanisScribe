@@ -2848,6 +2848,34 @@ namespace GyanisScribe
     }
 
     /**
+     * @brief 钉住「命令行那一轮用完把状态交回去」
+     * @details 命令行这条路不立 captureFlowActive（它等的是抓帧回调，不是框选），收场全靠抓帧那一头。
+     *          漏了收场，四个命令行字段会留到下一轮：下一次手动截图会被当成脚本那次接着走，
+     *          不开标注窗、按上一次的去处静默交付。这一格先跑一次命令行截图，再走一次普通整屏截图，
+     *          判据落在标注窗上——它是这两条路唯一用户看得见的差别。
+     */
+    TEST_F(AppControllerFixture, CommandLineRoundHandsBackTheStateItTook)
+    {
+        m_frameScreenName = m_realScreenName;
+        makeController();
+
+        int delivered = 0;
+        QObject::connect(m_controller.get(), &Main::AppController::commandLineCaptureDelivered, m_controller.get(), [&delivered] { ++delivered; });
+
+        App::CommandLineRequest request;
+        request.action  = App::CommandLineAction::CaptureFullScreen;
+        request.outputs = App::CaptureOutputSet{App::CaptureOutput::File};
+        m_controller->startCommandLineCapture(request);
+        ASSERT_EQ(delivered, 1) << "命令行那一轮没交出来，后面的判据无从判起";
+        EXPECT_FALSE(m_controller->capture().isCaptureFlowActive()) << "命令行那一轮收场之后流程标志还立着";
+
+        auto &capture = m_controller->capture();
+        auto &window  = capture.annotationWindow();
+        capture.startFullScreen(App::CaptureIntent::Annotate);
+        EXPECT_TRUE(window.isVisible()) << "命令行那一轮的状态留到了下一轮：普通截图被当成脚本那次走了";
+    }
+
+    /**
      * @brief 钉住「一次性启动不把上次的贴图摆回桌面，也不把它写没」
      * @details 一次性截图也建完整控制器：恢复旧布局等于让 --capture 把上次的贴图截进图里。
      *          布局是借管理器的公开保存路预置的，不是伪造的读数；最后再用默认档建一次，

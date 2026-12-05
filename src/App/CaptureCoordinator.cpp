@@ -282,6 +282,7 @@ namespace GyanisScribe::App
                 {
                     GyanisScribe::Base::Logger::error(std::format("命令行截窗口没成：{}", window.error().message));
                     emit commandLineActionFailed(QString::fromStdString(window.error().message));
+                    finishCaptureFlow();
                     return;
                 }
                 m_captureKind = GyanisScribe::Core::CaptureKind::Window;
@@ -290,6 +291,7 @@ namespace GyanisScribe::App
             }
             default:
                 emit commandLineActionFailed(GyanisScribe::Base::uiText("该命令行操作不经过截图流程"));
+                finishCaptureFlow();
                 return;
         }
     }
@@ -541,6 +543,9 @@ namespace GyanisScribe::App
         if (m_commandLineActive)
         {
             deliverCommandLineOutputs();
+            // 这条路同样是一轮流程：收场要交回遮罩、撤掉残留的命令行状态，
+            // 否则下一次手动截图会被当成命令行那次继续走（不开标注窗、按旧去处交）
+            finishCaptureFlow();
             return;
         }
 
@@ -571,6 +576,12 @@ namespace GyanisScribe::App
     {
         // 任何收场都要把暂留的遮罩交出去：抓帧失败、找不到标注屏、非标注去向都不会再等首帧
         m_capture->releaseOverlays();
+        // 命令行那条路不立 m_captureFlowActive（它等的是抓帧回调，不是框选），
+        // 收场也必须落在这里：命令行的四个字段只在真正开始时置位，不收就会有下一轮串味
+        m_commandLineActive    = false;
+        m_commandLineOutputs   = {};
+        m_commandLineExec      = QString{};
+        m_commandLineExecGiven = false;
         if (!m_captureFlowActive)
         {
             return;
