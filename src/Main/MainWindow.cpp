@@ -2313,7 +2313,7 @@ namespace GyanisScribe::Main
             }
             if (entry.placement == TrayMenuPlacement::More)
             {
-                // 托盘里收进「更多」的那批，在无托盘的动作条上也落在同一个子菜单
+                // 非 Primary 的那批在动作条上收进「更多」；托盘右键自平铺后不再看这一档
                 auto *item = moreMenu->addAction(entry.label);
                 if (!entry.iconName.empty())
                 {

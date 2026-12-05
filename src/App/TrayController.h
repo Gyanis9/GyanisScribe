@@ -45,12 +45,14 @@ namespace GyanisScribe::App
 {
 
     /**
-     * @brief 菜单项放在托盘右键的哪一层
+     * @brief 菜单项在没有托盘的动作条上摆成按钮，还是收进动作条的「更多」
+     * @details 托盘右键从「更多」子菜单改成了平铺分族以后，这一档只服务动作条：
+     *          托盘菜单不看它，一律按表里的先后整条铺出去。
      */
     enum class TrayMenuPlacement
     {
-        Primary, ///< 顶层直接可见
-        More     ///< 收进「更多」子菜单
+        Primary, ///< 动作条上摆成常设按钮
+        More     ///< 收进动作条的「更多」子菜单
     };
 
     /**
@@ -62,10 +64,10 @@ namespace GyanisScribe::App
         std::string_view          iconName;  ///< 图标名，空表示不放图标
         QString                   label;     ///< 菜单文字
         std::string_view          hotkeyKey; ///< 快捷键文本取自哪个配置键，空表示不带提示
-        TrayMenuPlacement         placement = TrayMenuPlacement::More; ///< 顶层还是「更多」里
+        TrayMenuPlacement         placement = TrayMenuPlacement::More; ///< 动作条上摆按钮还是收进「更多」
     };
 
-    /// 托盘菜单的条目表：Primary 在前、More 在后；顶层新增项必须显式标 Primary
+    /// 托盘菜单的条目表：顺序即菜单顺序，空条目是分组分隔线；动作条上新增常设按钮必须显式标 Primary
     [[nodiscard]] QList<TrayMenuEntry> trayMenuEntries();
 
     /**

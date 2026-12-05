@@ -2714,8 +2714,8 @@ TEST_F(MainWindowFixture, ClearingPathRowShowsTheDefaultDirectory)
 }
 
 /**
- * @brief 钉住多屏时「整屏截图」在托盘「更多」里变成带屏名的子菜单
- * @details 顶层只留六个入口，逐屏入口不能跟着消失；「更多」里的整屏截图子菜单第一项是
+ * @brief 钉住多屏时顶层「整屏截图」变成带屏名的子菜单
+ * @details 平铺菜单里它就在截图族那一格，逐屏入口不能跟着消失；子菜单第一项是
  *          「光标所在屏幕」，后面逐块屏点名，触发后走 screenCaptureRequested。
  */
 TEST_F(MainWindowFixture, MultiScreenFullCaptureIsASubmenuInTheTrayMenu)
@@ -2726,16 +2726,12 @@ TEST_F(MainWindowFixture, MultiScreenFullCaptureIsASubmenuInTheTrayMenu)
     tray.buildMenu(menu, {QStringLiteral("DISPLAY1"), QStringLiteral("DISPLAY2")});
     EXPECT_EQ(menu.font().pointSize(), GyanisScribe::Gui::kMenuTextPointSize) << "菜单字号没有在构建处落地";
     const auto topActions = menu.actions();
-    EXPECT_EQ(topActions.size(), 6) << "顶层多出一项，低频动作又回到第一层了";
-    EXPECT_EQ(std::ranges::find(topActions, GyanisScribe::Base::uiText("整屏截图"), &QAction::text), topActions.end()) << "整屏截图不该出现在顶层";
+    EXPECT_EQ(std::ranges::find(topActions, GyanisScribe::Base::uiText("更多"), &QAction::text), topActions.end()) << "「更多」子菜单已经取消，动作该平铺";
+    // 平铺后顶层是全部动作加四道族间分隔线：截屏与拾取那一族七条在最前
+    EXPECT_GT(topActions.size(), 15) << "顶层条目数太少，又有动作被藏回子菜单了";
 
-    const auto moreEntry = std::ranges::find(topActions, GyanisScribe::Base::uiText("更多"), &QAction::text);
-    ASSERT_NE(moreEntry, topActions.end());
-    ASSERT_NE((*moreEntry)->menu(), nullptr) << "「更多」没有子菜单，低频动作没地方落";
-
-    const auto moreActions = (*moreEntry)->menu()->actions();
-    const auto fullScreen   = std::ranges::find(moreActions, GyanisScribe::Base::uiText("整屏截图"), &QAction::text);
-    ASSERT_NE(fullScreen, moreActions.end());
+    const auto fullScreen = std::ranges::find(topActions, GyanisScribe::Base::uiText("整屏截图"), &QAction::text);
+    ASSERT_NE(fullScreen, topActions.end());
     ASSERT_NE((*fullScreen)->menu(), nullptr) << "多屏时整屏截图还是扁平项，逐屏入口没地方落";
 
     const auto  subActions = (*fullScreen)->menu()->actions();

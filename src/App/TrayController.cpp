@@ -77,15 +77,11 @@ namespace GyanisScribe::App
         using GyanisScribe::App::TrayMenuPlacement;
 
         QList<TrayMenuEntry> entries;
-        // 顶层只摆三个最常用的动作，后接「更多」与窗口自己的出口；其余全收进「更多」
+        // 托盘菜单平铺：表里的先后就是屏幕上的先后，空条目是分组分隔线。
+        // 分组按功能族走——截屏与拾取 / 贴图 / 记录与识别 / 录屏 / 窗口自己的出口；
+        // 常用动作（步骤记录、识别文字）留在看得见的第一屏，不藏进子菜单。
         entries.append(TrayMenuEntry{TrayAction::CaptureRegion, "CaptureRegion", GyanisScribe::Base::uiText("截图"), GyanisScribe::Core::kHotkeyCapture,
                                      TrayMenuPlacement::Primary});
-        entries.append(TrayMenuEntry{TrayAction::PasteClipboard, "PinCopy", GyanisScribe::Base::uiText("贴图"), {}, TrayMenuPlacement::Primary});
-        entries.append(TrayMenuEntry{TrayAction::ToggleRecord, "Record", GyanisScribe::Base::uiText("录屏"), GyanisScribe::Core::kHotkeyRecord,
-                                     TrayMenuPlacement::Primary});
-        entries.append(TrayMenuEntry{TrayAction::OpenSettings, "Settings", GyanisScribe::Base::uiText("设置"), {}, TrayMenuPlacement::Primary});
-        entries.append(TrayMenuEntry{TrayAction::Quit, "Exit", GyanisScribe::Base::uiText("退出"), {}, TrayMenuPlacement::Primary});
-
         entries.append(TrayMenuEntry{TrayAction::CaptureFullScreen, "CaptureFullScreen", GyanisScribe::Base::uiText("整屏截图"), {}});
         entries.append(TrayMenuEntry{TrayAction::CaptureLastRegion, "CaptureLastRegion", GyanisScribe::Base::uiText("重复上次选区"), {}});
         // 图标用 CaptureWindow 那一枚：与「截图」共用同一枚会让两行在菜单里长得一模一样
@@ -93,16 +89,12 @@ namespace GyanisScribe::App
         entries.append(TrayMenuEntry{TrayAction::CaptureLongRegion, "CaptureRegion", GyanisScribe::Base::uiText("滚动长截图"), GyanisScribe::Core::kHotkeyCaptureLong});
         // 与截图共用同一层遮罩，只是铺之前先把桌面让开：入口贴着截图组摆，它有自己的固定热键
         entries.append(TrayMenuEntry{TrayAction::SceneClearCapture, "CaptureRegion", GyanisScribe::Base::uiText("清场截图"), GyanisScribe::Core::kHotkeySceneClear});
-        // 不抓屏，直接摆一张白底画布进标注窗：写字、画框、拼几张截图说明时不必先随便截一块屏当底
-        entries.append(TrayMenuEntry{TrayAction::BlankCanvas, "Annotation", GyanisScribe::Base::uiText("新建空白画布标注"), {}});
         // 与截图共用同一层遮罩，只把悬停目标从矩形细分到界面元素：入口贴着截图组摆
         entries.append(TrayMenuEntry{TrayAction::PickElement, "CursorHighlight", GyanisScribe::Base::uiText("拾取界面元素"), GyanisScribe::Core::kHotkeyPickElement});
         entries.append(TrayMenuEntry{});
-        entries.append(TrayMenuEntry{TrayAction::ToggleSteps, "Number", GyanisScribe::Base::uiText("步骤记录"), GyanisScribe::Core::kHotkeySteps});
-        entries.append(TrayMenuEntry{TrayAction::Recognize, "Ocr", GyanisScribe::Base::uiText("识别文字"), GyanisScribe::Core::kHotkeyOcr});
-        entries.append(TrayMenuEntry{TrayAction::RecognizeFile, "OcrImage", GyanisScribe::Base::uiText("识别图片文件…"), {}});
-        entries.append(TrayMenuEntry{TrayAction::PickColor, "ColorPicker", GyanisScribe::Base::uiText("屏幕取色"), GyanisScribe::Core::kHotkeyPick});
-        entries.append(TrayMenuEntry{});
+        entries.append(TrayMenuEntry{TrayAction::PasteClipboard, "PinCopy", GyanisScribe::Base::uiText("贴图"), {}, TrayMenuPlacement::Primary});
+        // 不抓屏，直接摆一张白底画布进标注窗：写字、画框、拼几张截图说明时不必先随便截一块屏当底
+        entries.append(TrayMenuEntry{TrayAction::BlankCanvas, "Annotation", GyanisScribe::Base::uiText("新建空白画布标注"), {}});
         entries.append(TrayMenuEntry{TrayAction::CloseAllPins, "PinClose", GyanisScribe::Base::uiText("关闭全部贴图"), {}});
         entries.append(TrayMenuEntry{TrayAction::TogglePinsVisible, "Pin", GyanisScribe::Base::uiText("收起 / 显示全部贴图"), GyanisScribe::Core::kHotkeyTogglePins});
         entries.append(TrayMenuEntry{TrayAction::ClearPinsThrough, "PinMouseThrough", GyanisScribe::Base::uiText("取消全部贴图穿透"), {}});
@@ -112,7 +104,17 @@ namespace GyanisScribe::App
         // 图标与「切到下一组贴图」同族（都是分组这一件事），两行的文字各自表意，不会读成同一件事
         entries.append(TrayMenuEntry{TrayAction::ManagePinGroups, "PinGroup", GyanisScribe::Base::uiText("贴图组管理…"), {}});
         entries.append(TrayMenuEntry{});
+        entries.append(TrayMenuEntry{TrayAction::ToggleSteps, "Number", GyanisScribe::Base::uiText("步骤记录"), GyanisScribe::Core::kHotkeySteps});
+        entries.append(TrayMenuEntry{TrayAction::Recognize, "Ocr", GyanisScribe::Base::uiText("识别文字"), GyanisScribe::Core::kHotkeyOcr});
+        entries.append(TrayMenuEntry{TrayAction::RecognizeFile, "OcrImage", GyanisScribe::Base::uiText("识别图片文件…"), {}});
+        entries.append(TrayMenuEntry{TrayAction::PickColor, "ColorPicker", GyanisScribe::Base::uiText("屏幕取色"), GyanisScribe::Core::kHotkeyPick});
+        entries.append(TrayMenuEntry{});
+        entries.append(TrayMenuEntry{TrayAction::ToggleRecord, "Record", GyanisScribe::Base::uiText("录屏"), GyanisScribe::Core::kHotkeyRecord,
+                                     TrayMenuPlacement::Primary});
+        entries.append(TrayMenuEntry{});
+        entries.append(TrayMenuEntry{TrayAction::OpenSettings, "Settings", GyanisScribe::Base::uiText("设置"), {}, TrayMenuPlacement::Primary});
         entries.append(TrayMenuEntry{TrayAction::OpenAbout, "About", GyanisScribe::Base::uiText("关于智录"), {}});
+        entries.append(TrayMenuEntry{TrayAction::Quit, "Exit", GyanisScribe::Base::uiText("退出"), {}, TrayMenuPlacement::Primary});
         return entries;
     }
 
@@ -192,6 +194,13 @@ namespace GyanisScribe::App
         // 菜单图标跟主题重取；托盘本身是固定色品牌图
         m_icons.setTintColor(m_theme.iconTint());
 
+        // clear() 只摘动作，子菜单是 QObject 且挂在 target 上：不先收走，每重跑一次 install()
+        // 就留下一棵没人引用的菜单树（多屏「整屏截图」每次都会新造一个子菜单）
+        const auto staleMenus = m_menu->findChildren<QMenu *>();
+        for (QMenu *stale: staleMenus)
+        {
+            stale->deleteLater();
+        }
         m_menu->clear();
         QStringList screenNames;
         for (const auto *screen: QGuiApplication::screens())
@@ -259,54 +268,19 @@ namespace GyanisScribe::App
             QObject::connect(action, &QAction::triggered, this, [this, trayAction] { emit actionRequested(trayAction); });
         };
 
-        // 「更多」里的条目保持表里的先后与分组；分隔线只在这一层出现
-        QList<TrayMenuEntry> moreEntries;
+        // 平铺到底：表里的先后就是菜单的先后，空条目落成一条分隔线。
+        // 分隔线只在已经摆过东西之后出现，表头那一条不会在顶边留一道空线
         for (const auto &entry: visibleEntries)
         {
-            if (entry.placement == TrayMenuPlacement::More)
+            if (!entry.action)
             {
-                moreEntries.append(entry);
-            }
-        }
-
-        const auto addMoreMenu = [this, &menu, &moreEntries, &addEntry, menuFont]
-        {
-            auto *more = new Gui::Menu{GyanisScribe::Base::uiText("更多"), &menu};
-            more->setFont(menuFont);
-            more->setIcon(m_icons.icon("More"));
-            for (const auto &entry: moreEntries)
-            {
-                if (!entry.action)
+                if (!menu.actions().isEmpty())
                 {
-                    if (!more->actions().isEmpty())
-                    {
-                        more->addSeparator();
-                    }
-                    continue;
+                    menu.addSeparator();
                 }
-                addEntry(*more, entry);
-            }
-            menu.addMenu(more);
-        };
-
-        bool moreAdded = false;
-        for (const auto &entry: visibleEntries)
-        {
-            if (!entry.action || entry.placement == TrayMenuPlacement::More)
-            {
                 continue;
             }
-            // 顶层顺序是截图、贴图、录屏、更多、设置、退出：更多插在设置之前
-            if (!moreAdded && *entry.action == TrayAction::OpenSettings)
-            {
-                addMoreMenu();
-                moreAdded = true;
-            }
             addEntry(menu, entry);
-        }
-        if (!moreAdded)
-        {
-            addMoreMenu();
         }
     }
 

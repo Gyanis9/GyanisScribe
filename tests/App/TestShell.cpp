@@ -97,38 +97,53 @@ TEST(TrayMenuTable, ListsEachActionOnceWithRealIcons)
 }
 
 /**
- * @brief 钉住托盘右键顶层只留六个入口，其余动作全部收进「更多」
- * @details 顶层是截图、贴图、录屏、更多、设置、退出；「更多」由构建器生成，不在表里。
- *          表里只有这五项是 Primary，多摆一项就会把低频动作又推回第一层。
+ * @brief 钉住托盘右键的平铺顺序：按功能族分组，常用动作不藏进子菜单
+ * @details 托盘菜单不再有「更多」：表里的先后就是屏幕上的先后，空条目落成分隔线。
+ *          分组是截屏与拾取 / 贴图 / 记录与识别 / 录屏 / 窗口自己的出口，改顺序会让就地找脚的肌肉记忆失效。
  */
-TEST(TrayMenuTable, TopLevelIsSixEntriesAndTheRestLiveUnderMore)
+TEST(TrayMenuTable, TopLevelFlattensEveryEntryInFamilyOrder)
 {
-    using GyanisScribe::App::TrayMenuPlacement;
-
-    std::vector<TrayAction> primaryActions;
-    QStringList             primaryLabels;
+    std::vector<TrayAction> actions;
+    QStringList             labels;
+    int                     separators = 0;
     for (const auto &entry: trayMenuEntries())
     {
         if (!entry.action)
         {
+            ++separators;
             continue;
         }
-        if (entry.placement == TrayMenuPlacement::Primary)
-        {
-            primaryActions.push_back(*entry.action);
-            primaryLabels.append(entry.label);
-        }
-        else
-        {
-            EXPECT_NE(*entry.action, TrayAction::CaptureRegion) << "截图是顶层动作，不该收进更多";
-        }
+        actions.push_back(*entry.action);
+        labels.append(entry.label);
     }
 
-    const std::vector<TrayAction> expected{TrayAction::CaptureRegion, TrayAction::PasteClipboard, TrayAction::ToggleRecord,
-                                           TrayAction::OpenSettings, TrayAction::Quit};
-    EXPECT_EQ(primaryActions, expected) << "顶层动作的顺序或数量变了：界面上的六项是这五项再加一个「更多」";
-    EXPECT_EQ(primaryLabels, QStringList({GyanisScribe::Base::uiText("截图"), GyanisScribe::Base::uiText("贴图"), GyanisScribe::Base::uiText("录屏"),
-                                          GyanisScribe::Base::uiText("设置"), GyanisScribe::Base::uiText("退出")}));
+    const std::vector<TrayAction> expected{TrayAction::CaptureRegion,
+                                           TrayAction::CaptureFullScreen,
+                                           TrayAction::CaptureLastRegion,
+                                           TrayAction::CaptureWindow,
+                                           TrayAction::CaptureLongRegion,
+                                           TrayAction::SceneClearCapture,
+                                           TrayAction::PickElement,
+                                           TrayAction::PasteClipboard,
+                                           TrayAction::BlankCanvas,
+                                           TrayAction::CloseAllPins,
+                                           TrayAction::TogglePinsVisible,
+                                           TrayAction::ClearPinsThrough,
+                                           TrayAction::RepinClosed,
+                                           TrayAction::NextPinGroup,
+                                           TrayAction::ManagePinGroups,
+                                           TrayAction::ToggleSteps,
+                                           TrayAction::Recognize,
+                                           TrayAction::RecognizeFile,
+                                           TrayAction::PickColor,
+                                           TrayAction::ToggleRecord,
+                                           TrayAction::OpenSettings,
+                                           TrayAction::OpenAbout,
+                                           TrayAction::Quit};
+    EXPECT_EQ(actions, expected) << "托盘菜单的平铺顺序或条目变了";
+    EXPECT_EQ(labels.size(), static_cast<int>(expected.size())) << "文字条数与动作数对不上";
+    // 五族之间是四道分隔线；表头与表尾都不该有分隔线
+    EXPECT_EQ(separators, 4) << "分组数变了：分隔线应当只出现在族与族之间";
 }
 
 /**
