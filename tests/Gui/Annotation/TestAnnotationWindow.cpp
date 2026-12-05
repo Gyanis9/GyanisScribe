@@ -754,9 +754,15 @@ TEST_F(AnnotationWindowFixture, ViewDragsOutARectangleAndSelectsIt)
         QApplication::sendEvent(&view, &event);
     }
 
-    EXPECT_TRUE(engine().selectionBounds().has_value()) << "拖完一条矩形却没有选中项，坐标换算或三拍顺序至少有一段没接对";
+    EXPECT_FALSE(engine().selectionBounds().has_value()) << "画完就自动选中了：新图形一落笔就带上虚线框与手柄";
     EXPECT_TRUE(engine().canUndo()) << "这一笔没进撤销栈";
+
+    // 图形得真落在画布上：手动选中那一条，包围盒该覆盖起笔到收笔
+    const auto hit = engine().selectionAt(QPoint{10, 10});
+    ASSERT_TRUE(hit.has_value()) << "画出来的矩形点不中，坐标换算或三拍顺序至少有一段没接对";
+    ASSERT_TRUE(engine().select(*hit).has_value());
     const auto bounds = engine().selectionBounds();
+    ASSERT_TRUE(bounds.has_value());
     // 控件 (10,10) 与 (60,50) 就是画布上的同一点
     EXPECT_EQ(bounds->topLeft(), QPoint(10, 10));
     EXPECT_GE(bounds->bottomRight().y(), 50);

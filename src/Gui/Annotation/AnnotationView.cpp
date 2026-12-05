@@ -2076,14 +2076,8 @@ namespace GyanisScribe::Gui
             // 文字那一条由输入框收笔，这里收会把还没填内容的图形塞进撤销栈
             if (!m_awaitingText)
             {
-                if (auto settled = m_engine.endStroke(); settled)
-                {
-                    // 刚画完的那条立刻选中：下一步就能直接拖它，不用再对准一次
-                    if (auto selected = m_engine.select(*settled); !selected)
-                    {
-                        Base::Logger::warning(std::format("新画好的图形没能选中：{}", selected.error().message));
-                    }
-                } else
+                // 画完不自动选中：新图形带虚线框和手柄会压在身上，跟用户还没动手时的样子一样
+                if (auto settled = m_engine.endStroke(); !settled)
                 {
                     // 退化图形（点一下没拖动）不是错误，报一条 Info 让用户知道为什么没留下东西
                     Base::Logger::info(std::format("这一笔没有落成图形：{}", settled.error().message));
