@@ -347,6 +347,11 @@ namespace GyanisScribe::Gui
         {
             return;
         }
+        // 删除会让 refresh 清空列表：先在原行上把未落库的编辑写回，不然那一段文字跟着这一行一起没了
+        if (m_editIndex)
+        {
+            applyDescription();
+        }
         if (!m_session.remove(*index))
         {
             return;
@@ -361,6 +366,12 @@ namespace GyanisScribe::Gui
         if (!index)
         {
             return;
+        }
+
+        // 调序同样会走 refresh 清列表：编辑框里那一段先写回它自己那一行
+        if (m_editIndex)
+        {
+            applyDescription();
         }
 
         const bool moved = offset < 0 ? m_session.moveUp(*index) : m_session.moveDown(*index);

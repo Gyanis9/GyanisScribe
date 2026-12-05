@@ -221,6 +221,32 @@ TEST_F(StepReviewWindow, DescriptionEditFollowsTheRowBeingEdited)
     EXPECT_EQ(description->text(), QStringLiteral("第二步")) << "编辑框没有切到新选中项的说明";
 }
 
+/// 调序前先把编辑框里那一段写回它自己那一行：重建列表会清行，顺序反过来就写错了行
+TEST_F(StepReviewWindow, ReorderingWritesBackTheEditBeforeRebuildingTheList)
+{
+    appendStep(QStringLiteral("第一步"));
+    appendStep(QStringLiteral("第二步"));
+    auto window = makeWindow();
+
+    auto *list        = window->findChild<QListWidget *>(QStringLiteral("stepList"));
+    auto *description = window->findChild<QLineEdit *>(QStringLiteral("stepDescription"));
+    auto *moveDown    = window->findChild<QPushButton *>(QStringLiteral("stepMoveDown"));
+    ASSERT_NE(list, nullptr);
+    ASSERT_NE(description, nullptr);
+    ASSERT_NE(moveDown, nullptr);
+    ASSERT_EQ(list->currentRow(), 0);
+
+    description->setCursorPosition(description->text().size());
+    QTest::keyClicks(description, QStringLiteral("X"));
+    ASSERT_EQ(description->text(), QStringLiteral("第一步X")) << "前提没造出来：键盘输入没有进编辑框";
+
+    moveDown->click();
+
+    ASSERT_EQ(m_session->count(), 2u);
+    EXPECT_EQ(m_session->steps()[1].description, QStringLiteral("第一步X")) << "下移时那段没写完的说明丢了";
+    EXPECT_EQ(m_session->steps()[0].description, QStringLiteral("第二步")) << "没写完的说明被写进了换过来的那一行";
+}
+
 /// 删除末行后选中相邻项；删到空列表时编辑与导出都收起来
 TEST_F(StepReviewWindow, DeletingRowsReselectsNeighbourAndHandlesEmptyList)
 {
