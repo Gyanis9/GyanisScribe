@@ -112,7 +112,7 @@ namespace GyanisScribe::Gui
         /**
          * @brief 注入放弃确认回调
          * @param confirmation 收到当前步骤数，返回是否真的放弃；传空函数恢复默认的原生确认框
-         * @details 默认走 QMessageBox；用例可以换成自己的判定，免去在测试里驱动原生弹窗。
+         * @details 默认走 Gui::MessageDialog 的自绘确认框；用例可以换成自己的判定，免去在测试里驱动模态弹窗。
          */
         void setDiscardConfirmation(std::function<bool(int)> confirmation);
 
@@ -168,7 +168,7 @@ namespace GyanisScribe::Gui
         Core::StepSession                      &m_session;              ///< 本次记录的会话
         Core::ISettingsStore                   &m_settings;             ///< 配置存储，默认导出目录走它
         std::function<Base::Expected<QImage>()> m_captureForManualStep; ///< 补一步用的抓屏回调
-        std::function<bool(int)>                m_confirmDiscard;       ///< 放弃确认；空表示用默认的 QMessageBox
+        std::function<bool(int)>                m_confirmDiscard;       ///< 放弃确认；空表示用默认的确认框
 
         std::optional<std::size_t> m_editIndex; ///< 开始编辑说明时所在的行；写回时以它为准，选中项换了也不改投
 

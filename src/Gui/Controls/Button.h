@@ -66,9 +66,26 @@ namespace GyanisScribe::Gui
          */
         [[nodiscard]] bool outlineVisible() const noexcept;
 
+        /**
+         * @brief 让按钮走危险档
+         * @param destructive 为真时整块底铺主题的 danger 色
+         * @details 删除、清空、放弃这类动作在确认框里必须与相邻按钮分得开。buttonColors 只有
+         *          主色与描边两个杠杆，主色又是「推荐你点这个」的意思，拿它标危险动作等于说反话；
+         *          这里改由 ControlPalette::dangerButtonColors 给出 danger 底与对它的反差标签色。
+         * @note 色板按钮优先：setSwatchColor 有效时这条不生效。
+         */
+        void setDestructive(bool destructive);
+
+        /**
+         * @brief 是否走危险档
+         * @return 为真时整块底铺 danger 色
+         */
+        [[nodiscard]] bool destructive() const noexcept;
+
     private:
         QColor m_swatchColor;            ///< 色板底色；无效色表示按主题填充
         bool   m_outlineVisible = false; ///< 浅色与深色档是否也描一圈 borderStrong
+        bool   m_destructive     = false; ///< 是否铺 danger 色
 
     protected:
         /**

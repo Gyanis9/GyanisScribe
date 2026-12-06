@@ -8,6 +8,7 @@
 #include "Gui/Controls/ComboBox.h"
 #include "Gui/Controls/LineEdit.h"
 #include "Gui/Controls/ListWidget.h"
+#include "Gui/Controls/MessageDialog.h"
 #include "Gui/Resources/IconProvider.h"
 #include "Gui/Theme/DesignTokens.h"
 
@@ -23,7 +24,6 @@
 #include <QLineEdit>
 #include <QPixmap>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QListWidgetItem>
 #include <QPushButton>
 #include <QShowEvent>
@@ -209,10 +209,13 @@ namespace GyanisScribe::Gui
                                  return;
                              }
                              // 清空是一下去掉一整批：先问一句，别让人一次点击丢掉整个清单
-                             const auto answer = QMessageBox::question(this, GyanisScribe::Base::uiText("清空历史列表"),
-                                                                       GyanisScribe::Base::uiText("确定清空历史列表中的全部记录吗？输出文件不会被删除，仍保留在原目录中。"),
-                                                                       QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-                             if (answer == QMessageBox::Yes)
+                             const bool confirmed = GyanisScribe::Gui::MessageDialog::confirm(
+                                     this, GyanisScribe::Gui::MessageDialogRequest{.title       = GyanisScribe::Base::uiText("清空历史列表"),
+                                                                                   .body        = GyanisScribe::Base::uiText("确定清空历史列表中的全部记录吗？输出文件不会被删除，仍保留在原目录中。"),
+                                                                                   .confirmText = GyanisScribe::Base::uiText("清空"),
+                                                                                   .cancelText  = GyanisScribe::Base::uiText("取消"),
+                                                                                   .destructive = true});
+                             if (confirmed)
                              {
                                  emit clearAllRequested();
                              }

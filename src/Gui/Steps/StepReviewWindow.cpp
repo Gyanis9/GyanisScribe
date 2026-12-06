@@ -9,6 +9,7 @@
 #include "Gui/Controls/Button.h"
 #include "Gui/Controls/LineEdit.h"
 #include "Gui/Controls/ListWidget.h"
+#include "Gui/Controls/MessageDialog.h"
 #include "Gui/Steps/StepPdfExporter.h"
 #include "Gui/Theme/DesignTokens.h"
 
@@ -24,7 +25,6 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QListWidgetItem>
-#include <QMessageBox>
 #include <QPixmap>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -520,9 +520,11 @@ namespace GyanisScribe::Gui
             return m_confirmDiscard(stepCount);
         }
 
-        const auto answer = QMessageBox::question(this, Base::uiText("放弃步骤记录"), Base::uiText("确定放弃这次记录的 %1 步吗？临时截图会被删除，操作无法撤销。").arg(stepCount),
-                                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-        return answer == QMessageBox::Yes;
+        return MessageDialog::confirm(this, MessageDialogRequest{.title    = Base::uiText("放弃步骤记录"),
+                                                                      .body     = Base::uiText("确定放弃这次记录的 %1 步吗？临时截图会被删除，操作无法撤销。").arg(stepCount),
+                                                                      .confirmText = Base::uiText("放弃记录"),
+                                                                      .cancelText  = Base::uiText("取消"),
+                                                                      .destructive = true});
     }
 
     void StepReviewWindow::setDiscardConfirmation(std::function<bool(int)> confirmation)

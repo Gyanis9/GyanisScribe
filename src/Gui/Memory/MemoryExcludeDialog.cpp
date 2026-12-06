@@ -4,6 +4,7 @@
 #include "Gui/Controls/Button.h"
 #include "Gui/Controls/LineEdit.h"
 #include "Gui/Controls/ListWidget.h"
+#include "Gui/Controls/MessageDialog.h"
 #include "Gui/Theme/DesignTokens.h"
 
 #include <QHBoxLayout>
@@ -11,7 +12,6 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QListWidgetItem>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -185,10 +185,13 @@ namespace GyanisScribe::Gui
         const int deletionCount = pendingDeletionCount(m_apps, m_excluded, m_selected);
         if (deletionCount > 0)
         {
-            const auto answer = QMessageBox::question(this, Base::uiText("排除应用"),
-                                                      Base::uiText("保存后会从记忆库删除新排除应用已有的 %1 条索引，原图与历史记录不会被删除。是否继续？").arg(deletionCount),
-                                                      QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-            if (answer != QMessageBox::Yes)
+            const bool confirmed = MessageDialog::confirm(
+                    this, MessageDialogRequest{.title       = Base::uiText("排除应用"),
+                                               .body        = Base::uiText("保存后会从记忆库删除新排除应用已有的 %1 条索引，原图与历史记录不会被删除。是否继续？").arg(deletionCount),
+                                               .confirmText = Base::uiText("继续"),
+                                               .cancelText  = Base::uiText("取消"),
+                                               .destructive = true});
+            if (!confirmed)
             {
                 return;
             }

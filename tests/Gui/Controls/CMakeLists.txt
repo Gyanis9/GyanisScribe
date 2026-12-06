@@ -24,7 +24,8 @@ gtest_discover_tests(TestGuiControls)
 add_executable(TestControlsChrome
         TestControlsChrome.cpp
         TestFocusRing.cpp
-        TestCheckBox.cpp)
+        TestCheckBox.cpp
+)
 
 target_link_libraries(TestControlsChrome PRIVATE
         Gui
@@ -58,3 +59,20 @@ endif ()
 add_dependencies(TestControlsCorners DeployQtRuntime)
 include(GoogleTest)
 gtest_discover_tests(TestControlsCorners)
+# 确认框要驱动模态框与抓图取色，自己持有一份 QApplication：
+# 与上面三个可执行体分开，同一进程不能再造第二份
+add_executable(TestControlsDialog TestMessageDialog.cpp)
+target_link_libraries(TestControlsDialog PRIVATE
+        Gui
+        Core
+        GTest::gtest
+        GTest::gtest_main
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Widgets)
+if (MSVC)
+    target_compile_options(TestControlsDialog PRIVATE /W4 /WX)
+endif ()
+add_dependencies(TestControlsDialog DeployQtRuntime)
+include(GoogleTest)
+gtest_discover_tests(TestControlsDialog)

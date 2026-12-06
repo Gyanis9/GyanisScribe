@@ -12,6 +12,7 @@
 #include "Gui/Controls/CheckBox.h"
 #include "Gui/Controls/ComboBox.h"
 #include "Gui/Controls/LineEdit.h"
+#include "Gui/Controls/MessageDialog.h"
 #include "Gui/Controls/ScrollBar.h"
 #include "Gui/Controls/Slider.h"
 #include "Gui/Theme/DesignTokens.h"
@@ -34,7 +35,6 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMessageBox>
 #include <QPixmap>
 #include <QPushButton>
 #include <QResizeEvent>
@@ -661,11 +661,13 @@ namespace GyanisScribe::Gui
         QObject::connect(m_deleteTemplate, &QPushButton::clicked, this,
                          [this]
                          {
-                             const auto answer = QMessageBox::question(this, uiText("删除模板"), uiText("确定删除当前选中的自定义模板吗？删除后无法恢复。"));
-                             if (answer != QMessageBox::Yes)
-                             {
-                                 return;
-                             }
+                             const bool confirmed = MessageDialog::confirm(
+                                     this, MessageDialogRequest{.title       = uiText("删除模板"),
+                                                                .body        = uiText("确定删除当前选中的自定义模板吗？删除后无法恢复。"),
+                                                                .confirmText = uiText("删除"),
+                                                                .cancelText  = uiText("取消"),
+                                                                .destructive = true});
+                             if (!confirmed)
                              (void) deleteSelectedTemplate();
                          });
 

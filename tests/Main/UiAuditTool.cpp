@@ -25,6 +25,7 @@
 #include "Core/Record/RecordingSession.h"
 #include "Gui/Capture/CaptureOverlay.h"
 #include "Gui/Controls/ComboBox.h"
+#include "Gui/Controls/MessageDialog.h"
 #include "Gui/Controls/Toast.h"
 #include "Gui/Memory/MemoryExcludeDialog.h"
 #include "Gui/Ocr/OcrResultWindow.h"
@@ -418,6 +419,37 @@ namespace
         shoot(dialog, outputDirectory, (prefix + "color-dialog").c_str());
 
         static_cast<void>(settings.setValue(GyanisScribe::Core::kAnnotationPalette, GyanisScribe::Core::paletteToTokens(GyanisScribe::Core::defaultAnnotationPalette())));
+    }
+
+    /**
+     * @brief 拍确认框：破坏性动作一张、普通动作一张
+     * @param outputDirectory 出图目录
+     * @param prefix 图名前缀（主题档用）
+     * @details 三档主题都要能看出「默认落在取消上、危险按钮铺的是 danger 而不是主色」；
+     *          按钮文案只来自这里，原生 Yes/No 不该再出现在任何一档里。
+     */
+    void shootMessageDialogFaces(const std::filesystem::path &outputDirectory, const std::string &prefix)
+    {
+        {
+            GyanisScribe::Gui::MessageDialog dialog{GyanisScribe::Gui::MessageDialogRequest{
+                    .title       = GyanisScribe::Base::uiText("放弃步骤记录"),
+                    .body        = GyanisScribe::Base::uiText("确定放弃这次记录的 12 步吗？临时截图会被删除，操作无法撤销。"),
+                    .confirmText = GyanisScribe::Base::uiText("放弃记录"),
+                    .cancelText  = GyanisScribe::Base::uiText("取消"),
+                    .destructive = true}};
+            dialog.show();
+            shoot(dialog, outputDirectory, (prefix + "message-dialog-destructive").c_str());
+        }
+        {
+            GyanisScribe::Gui::MessageDialog dialog{GyanisScribe::Gui::MessageDialogRequest{
+                    .title       = GyanisScribe::Base::uiText("启用回溯缓冲"),
+                    .body        = GyanisScribe::Base::uiText("开启后，最近这段时间的屏幕画面会留在内存里，方便回溯。"),
+                    .confirmText = GyanisScribe::Base::uiText("启用"),
+                    .cancelText  = GyanisScribe::Base::uiText("取消"),
+                    .destructive = false}};
+            dialog.show();
+            shoot(dialog, outputDirectory, (prefix + "message-dialog-plain").c_str());
+        }
     }
 
     /**
@@ -924,6 +956,7 @@ int main(int argc, char *argv[])
             }
             theme.applyFromSettings();
             shootColorFaces(settings, outputDirectory, std::format("theme-{}-", name));
+            shootMessageDialogFaces(outputDirectory, std::format("theme-{}-", name));
         }
 
         // 面 8：分享窗——模板预览在明暗两档主题下的观感取证。模板切换入口只有窗内的下拉，四套内置模板逐个切一遍

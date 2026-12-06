@@ -89,6 +89,25 @@ namespace GyanisScribe::Gui
         return colors;
     }
 
+    ControlColors dangerButtonColors(const ThemePalette &palette, const ThemeKind kind, const bool enabled, const bool hover, const bool down, const bool focused,
+                                    const bool inlineFocus)
+    {
+        ControlColors colors;
+        if (!enabled)
+        {
+            colors.fill = palette.mutedFill;
+        } else
+        {
+            // danger 没有悬停与按下两档：按它现算一点明暗，这是本仓唯一一处派生色
+            colors.fill = down ? palette.danger.darker(112) : (hover ? palette.danger.lighter(108) : palette.danger);
+        }
+        const auto border  = focusedBorder(palette, kind, focused, inlineFocus);
+        colors.border      = border.border;
+        colors.borderWidth = border.borderWidth;
+        applyHighContrastBaseBorder(colors, palette, kind);
+        return colors;
+    }
+
     ControlColors toolButtonColors(const ThemePalette &palette, const ThemeKind kind, const bool checked, const bool enabled, const bool hover, const bool down, const bool focused,
                                    const bool inlineFocus)
     {

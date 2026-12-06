@@ -9,6 +9,7 @@
 #include "Gui/Controls/ComboBox.h"
 #include "Gui/Controls/LineEdit.h"
 #include "Gui/Controls/ListWidget.h"
+#include "Gui/Controls/MessageDialog.h"
 #include "Gui/Controls/SurfaceWidget.h"
 #include "Gui/Memory/ImportProgressDialog.h"
 #include "Gui/Memory/MemoryExcludeDialog.h"
@@ -29,7 +30,6 @@
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QLocale>
-#include <QMessageBox>
 #include <QPixmap>
 #include <QPushButton>
 #include <QShowEvent>
@@ -951,9 +951,12 @@ namespace GyanisScribe::Gui
         }
 
         // 清空是一下去掉整批：确认框写明条数，原图与历史记录不在删除范围内
-        const auto answer = QMessageBox::question(this, Base::uiText("清空记忆索引"), Base::uiText("确定删除全部 %1 条索引吗？原图与历史记录不会被删除。").arg(m_totalItems),
-                                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-        if (answer == QMessageBox::Yes)
+        const bool confirmed = MessageDialog::confirm(this, MessageDialogRequest{.title       = Base::uiText("清空记忆索引"),
+                                                                                .body        = Base::uiText("确定删除全部 %1 条索引吗？原图与历史记录不会被删除。").arg(m_totalItems),
+                                                                                .confirmText = Base::uiText("清空"),
+                                                                                .cancelText  = Base::uiText("取消"),
+                                                                                .destructive = true});
+        if (confirmed)
         {
             emit clearIndexRequested();
         }

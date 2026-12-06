@@ -4,6 +4,7 @@
 #include "Core/Memory/MemoryIndex.h"
 #include "Core/Memory/MemoryTypes.h"
 #include "Gui/Controls/ListWidget.h"
+#include "Gui/Controls/MessageDialog.h"
 #include "Gui/Memory/ImportProgressDialog.h"
 #include "Gui/Memory/MemoryExcludeDialog.h"
 #include "Gui/Memory/MemoryView.h"
@@ -26,7 +27,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QSet>
 #include <QTemporaryDir>
@@ -957,15 +957,17 @@ TEST_F(MemoryViewFixture, ExcludeDialogReturnsCheckedProcesses)
     QObject::connect(&driver, &QTimer::timeout, &driver,
                      [&]
                      {
-                         auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-                         if (box == nullptr)
+                         auto *dialog = qobject_cast<GyanisScribe::Gui::MessageDialog *>(QApplication::activeModalWidget());
+                         if (dialog == nullptr)
                          {
                              return;
                          }
-                         confirmText = box->text();
-                         auto *yes   = box->button(QMessageBox::Yes);
-                         ASSERT_NE(yes, nullptr);
-                         yes->click();
+                         auto *body = dialog->findChild<QLabel *>(QStringLiteral("messageDialogBody"));
+                         ASSERT_NE(body, nullptr);
+                         confirmText = body->text();
+                         auto *confirm = dialog->findChild<QPushButton *>(QStringLiteral("messageDialogConfirm"));
+                         ASSERT_NE(confirm, nullptr);
+                         confirm->click();
                          ++confirms;
                          driver.stop();
                      });

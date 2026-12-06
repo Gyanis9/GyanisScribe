@@ -55,6 +55,23 @@ namespace GyanisScribe::Gui
                                              bool down, bool focused, bool inlineFocus, bool outline = false);
 
     /**
+     * @brief 破坏性动作按钮的填充与聚焦描边
+     * @param palette 当前主题的语义色
+     * @param kind 当前主题档
+     * @param enabled 是否启用
+     * @param hover 是否悬停
+     * @param down 是否按下
+     * @param focused 是否持有焦点
+     * @param inlineFocus 是否由控件自绘焦点边
+     * @return 填充为 danger（禁用时回到 mutedFill），描边规则与主按钮一致；
+     *         标签色不在这里给出，由调用方取 palette.onAccent：danger 三档都是深底，白字读得出来
+     * @note 与 buttonColors 分开而不是加一个布尔参数：两者对 fill 的取值来源完全不同，
+     *       混进一个函数就得在里面按布尔分叉，读的人还看不出「危险的底不是主色」这件事
+     */
+    [[nodiscard]] ControlColors dangerButtonColors(const ThemePalette &palette, ThemeKind kind, bool enabled, bool hover, bool down, bool focused,
+                                                   bool inlineFocus);
+
+    /**
      * @brief 工具按钮的填充与聚焦描边
      * @param palette 当前主题的语义色
      * @param kind 当前主题档

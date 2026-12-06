@@ -4756,6 +4756,14 @@
             <translation>Enable rewind buffer (memory only)</translation>
         </message>
         <message>
+            <source>清空</source>
+            <translation>Clear</translation>
+        </message>
+        <message>
+            <source>启用</source>
+            <translation>Turn on</translation>
+        </message>
+        <message>
             <source>启用回溯缓冲</source>
             <translation>Enable rewind buffer</translation>
         </message>

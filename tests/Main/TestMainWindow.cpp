@@ -33,6 +33,7 @@
 #include "Gui/Theme/DesignTokens.h"
 #include "Gui/Controls/HotkeyEdit.h"
 #include "Gui/Controls/ListWidget.h"
+#include "Gui/Controls/MessageDialog.h"
 #include "Gui/Controls/SpinBox.h"
 #include "Gui/Resources/IconProvider.h"
 #include "Gui/Theme/Language.h"
@@ -69,7 +70,6 @@ using GyanisScribe::Main::updateStatusHtml;
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
-#include <QMessageBox>
 #include <QPixmap>
 #include <QPoint>
 #include <QPushButton>
@@ -1771,7 +1771,7 @@ namespace
     /**
      * @brief 钉住回溯开关的隐私确认：否与 Esc 都不写配置，只有「是」才写入 true
      * @details 静默用 setChecked 触发会卡在模态框的嵌套事件循环里，所以先起一枚短定时器，
-     *          等 QMessageBox 真成为活动模态窗时再替用户按键。三档各走一遍：
+     *          等自绘确认框真成为活动模态窗时再替用户按键。三档各走一遍：
      *          否、Esc 之后配置仍是 false，是之后才变 true。
      */
     TEST_F(MainWindowFixture, RewindEnableConfirmationOnlyWritesAfterYes)
@@ -1792,12 +1792,12 @@ namespace
             QObject::connect(&driver, &QTimer::timeout, &driver,
                              [&]
                              {
-                                 auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-                                 if (box == nullptr)
+                                 auto *dialog = qobject_cast<GyanisScribe::Gui::MessageDialog *>(QApplication::activeModalWidget());
+                                 if (dialog == nullptr)
                                  {
                                      return;
                                  }
-                                 answer(*box);
+                                 answer(*dialog);
                                  ++driven;
                                  driver.stop();
                              });
@@ -1809,9 +1809,9 @@ namespace
 
         // 否：勾收回，配置一个字都不动
         toggleWithAnswer(
-                [](QMessageBox &box)
+                [](GyanisScribe::Gui::MessageDialog &dialog)
                 {
-                    auto *button = box.button(QMessageBox::No);
+                    auto *button = dialog.findChild<QPushButton *>(QStringLiteral("messageDialogCancel"));
                     ASSERT_NE(button, nullptr);
                     button->click();
                 });
@@ -1820,19 +1820,19 @@ namespace
 
         // Esc 等同拒绝：同样不许写 true
         toggleWithAnswer(
-                [](QMessageBox &box)
+                [](GyanisScribe::Gui::MessageDialog &dialog)
                 {
                     QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
-                    QApplication::sendEvent(&box, &escape);
+                    QApplication::sendEvent(&dialog, &escape);
                 });
         EXPECT_FALSE(enabled->isChecked()) << "Esc 之后勾没收回去";
         EXPECT_FALSE(m_store->boolValue(GyanisScribe::Core::kRewindEnabled, false)) << "Esc 之后开关被写成了 true";
 
         // 是：这一档才写 true，复选框保持勾上
         toggleWithAnswer(
-                [](QMessageBox &box)
+                [](GyanisScribe::Gui::MessageDialog &dialog)
                 {
-                    auto *button = box.button(QMessageBox::Yes);
+                    auto *button = dialog.findChild<QPushButton *>(QStringLiteral("messageDialogConfirm"));
                     ASSERT_NE(button, nullptr);
                     button->click();
                 });

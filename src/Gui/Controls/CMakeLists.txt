@@ -39,4 +39,6 @@ set_property(GLOBAL APPEND PROPERTY GyanisScribeGuiSources
         ${CMAKE_CURRENT_LIST_DIR}/FocusRing.h
         ${CMAKE_CURRENT_LIST_DIR}/FocusRing.cpp
         ${CMAKE_CURRENT_LIST_DIR}/CheckBox.h
-        ${CMAKE_CURRENT_LIST_DIR}/CheckBox.cpp)
+        ${CMAKE_CURRENT_LIST_DIR}/CheckBox.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/MessageDialog.h
+        ${CMAKE_CURRENT_LIST_DIR}/MessageDialog.cpp)

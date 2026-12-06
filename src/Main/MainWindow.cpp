@@ -34,6 +34,7 @@
 #include "Gui/Controls/ComboBox.h"
 #include "Gui/Controls/LineEdit.h"
 #include "Gui/Controls/ListWidget.h"
+#include "Gui/Controls/MessageDialog.h"
 #include "Gui/Controls/Menu.h"
 #include "Gui/Controls/ScrollBar.h"
 #include "Gui/Controls/SpinBox.h"
@@ -1764,9 +1765,12 @@ namespace
                                                          GyanisScribe::Base::uiText("锁屏或退出程序时清空。") + QLatin1Char('\n') +
                                                          GyanisScribe::Base::uiText("可排除密码管理器等程序。") + QStringLiteral("\n\n") +
                                                          GyanisScribe::Base::uiText("确定启用吗？");
-                                 const auto    answer =
-                                         QMessageBox::question(check, GyanisScribe::Base::uiText("启用回溯缓冲"), privacy, QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-                                 if (answer != QMessageBox::Yes)
+                                 const bool confirmed = GyanisScribe::Gui::MessageDialog::confirm(
+                                         check, GyanisScribe::Gui::MessageDialogRequest{.title       = GyanisScribe::Base::uiText("启用回溯缓冲"),
+                                                                                        .body        = privacy,
+                                                                                        .confirmText = GyanisScribe::Base::uiText("启用"),
+                                                                                        .cancelText  = GyanisScribe::Base::uiText("取消")});
+                                 if (!confirmed)
                                  {
                                      const QSignalBlocker blocker(check);
                                      check->setChecked(false);

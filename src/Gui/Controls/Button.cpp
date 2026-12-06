@@ -75,10 +75,29 @@ namespace GyanisScribe::Gui
         return m_outlineVisible;
     }
 
+    void Button::setDestructive(const bool destructive)
+    {
+        if (m_destructive == destructive)
+        {
+            return;
+        }
+        m_destructive = destructive;
+        update();
+    }
+
+    bool Button::destructive() const noexcept
+    {
+        return m_destructive;
+    }
+
     void Button::paintEvent(QPaintEvent *)
     {
         QPainter   painter{this};
-        const auto colors = buttonColors(activePalette(), activeThemeKind(), isDefault(), isEnabled(), underMouse(), isDown(), hasFocus(), usesInlineFocusBorder(*this), m_outlineVisible);
+        const auto palette = activePalette();
+        // 破坏性动作走危险档：主色是「推荐你点这个」的意思，拿它标删除会把话说反
+        const bool dangerActive = m_destructive && isEnabled() && !m_swatchColor.isValid();
+        const auto colors = dangerActive ? dangerButtonColors(palette, activeThemeKind(), isEnabled(), underMouse(), isDown(), hasFocus(), usesInlineFocusBorder(*this))
+                                         : buttonColors(palette, activeThemeKind(), isDefault(), isEnabled(), underMouse(), isDown(), hasFocus(), usesInlineFocusBorder(*this), m_outlineVisible);
         auto       fill   = fillBrush(colors.fill);
         auto       pen    = colors.borderWidth > 0 ? QPen{colors.border, static_cast<qreal>(colors.borderWidth)} : QPen{Qt::NoPen};
         // 色板按钮整块底就是那支颜色：禁用时回到主题的静默底
@@ -103,6 +122,14 @@ namespace GyanisScribe::Gui
             // 到不了画笔上；禁用态与样式表的禁用色同源，取主题的次要文字色
             painter.setFont(font());
             painter.setPen(swatchActive ? swatchLabelColor(m_swatchColor) : activePalette().secondaryText);
+            painter.drawText(option.rect, Qt::AlignCenter | Qt::TextShowMnemonic, option.text);
+            return;
+        }
+        if (dangerActive)
+        {
+            // 标签按 danger 的反差落笔：样式表的 :default 色规则按主色与底算，标不到这支红上
+            painter.setFont(font());
+            painter.setPen(palette.onAccent);
             painter.drawText(option.rect, Qt::AlignCenter | Qt::TextShowMnemonic, option.text);
             return;
         }
