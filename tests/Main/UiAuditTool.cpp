@@ -51,6 +51,8 @@
 #include <QFontDatabase>
 #include <QFormLayout>
 #include <QAbstractItemView>
+#include <QHBoxLayout>
+#include <QToolButton>
 #include <QImage>
 #include <QLabel>
 #include <QMenu>
@@ -666,8 +668,33 @@ int main(int argc, char *argv[])
                 std::printf("place @%d: failed (%s)\n", screenWidth, placed.error().message.c_str());
                 continue;
             }
-            std::printf("place @%d: frame w=%d; toolbar min w=%d -> %s\n", screenWidth, placed->frame.width(), minimum.width(),
-                        placed->frame.width() < minimum.width() ? "RIGHT SIDE CLIPPED" : "fits");
+            // 判据是右端而不是宽度：溢出时宽度原样保留、左边让位，宽度比最小宽小这件事再也不会发生
+            std::printf("place @%d: frame x=%d w=%d right=%d; available right=%d -> %s\n", screenWidth, placed->frame.left(), placed->frame.width(),
+                        placed->frame.right(), available.right(), placed->frame.right() > available.right() ? "RIGHT SIDE CLIPPED" : "fits");
+        }
+
+        // 分组骨架的读数：按布局里的实际次序把竖线记作 |、按钮记作无障碍名称打出来，
+        // 与同一主题的出图并排看，边界少一道还是错一位不必靠目测数像素
+        if (const auto *toolbarLayout = qobject_cast<QHBoxLayout *>(toolbar.layout()); toolbarLayout != nullptr)
+        {
+            QStringList sequence;
+            for (int index = 0; index < toolbarLayout->count(); ++index)
+            {
+                auto *widget = toolbarLayout->itemAt(index)->widget();
+                if (widget == nullptr)
+                {
+                    sequence << QStringLiteral("stretch");
+                    continue;
+                }
+                if (widget->objectName() == QStringLiteral("toolbarSeparator"))
+                {
+                    sequence << QStringLiteral("|");
+                    continue;
+                }
+                const auto *button = qobject_cast<QToolButton *>(widget);
+                sequence << (button != nullptr && !button->accessibleName().isEmpty() ? button->accessibleName() : widget->objectName());
+            }
+            std::printf("annotation-toolbar layout: %s\n", sequence.join(QStringLiteral(" ")).toStdString().c_str());
         }
 
         // 每种工具收放可见段之后的宽度：台账 B 条「收敛后最宽是哪一档」的读数与对照图

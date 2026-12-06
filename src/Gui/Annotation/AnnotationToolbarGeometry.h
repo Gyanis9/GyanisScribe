@@ -44,7 +44,8 @@ namespace GyanisScribe::Gui
      * @return 摆放结果；尺寸或选区不成立时返回 InvalidArgument，可用区为空返回 ScreenUnavailable
      * @details 优先放选区下方（右手持鼠标时不挡视线），下方放不下翻上方，两侧都放不下就贴着
      *          空隙更大的一侧并把纵坐标夹回可用区——工具栏不许出现「只露出一半」的情况。
-     *          横向永远以选区中心对齐，超出可用区时夹住，宽度按可用区收缩。
+     *          横向以选区中心对齐，超出可用区时夹住；工具栏比可用区还宽时左端溢出、右端贴住
+     *          可用区右边缘（右端那几枚是复制、保存、固定、关闭，没有快捷键可退）。
      */
     [[nodiscard]] Base::Expected<ToolbarPlacement> placeToolbar(const QRect &screenAvailable, const QSize &toolbarSize, const QRect &selection);
 

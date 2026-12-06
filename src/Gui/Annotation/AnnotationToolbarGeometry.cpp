@@ -35,15 +35,19 @@ namespace GyanisScribe::Gui
             }}};
         }
 
-        // 宽度按可用区夹住：比屏幕还宽的工具栏会被裁，界面层拿到这个宽度自己收缩布局
-        const auto width  = std::min(toolbarSize.width(), screenAvailable.width());
+        // 宽度不按可用区夹：夹窄了也没用——Qt 会把小于最小宽的几何静默保回最小宽，
+        // 窗口照样从夹出来的左端往右长，右端那几枚还是出屏。溢出交给下面的横向摆放去让位
+        const auto width  = toolbarSize.width();
         const auto height = toolbarSize.height();
 
         // 横向以选区中心对齐，再夹进可用区：靠右边缘的选区不该把工具栏推出屏幕。
         // 用 left + (选区宽 - 工具栏宽)/2 而不是 QRect::center()：后者的中心点会向低一位取整，
-        // 偶数宽度的选区会整体偏 1 像素，手算的期望值也就对不上
-        auto x = selection.left() + (selection.width() - width) / 2;
-        x      = std::clamp(x, screenAvailable.left(), screenAvailable.right() - width + 1);
+        // 偶数宽度的选区会整体偏 1 像素，手算的期望值也就对不上。
+        // 工具栏比可用区还宽时靠右优先：左侧工具都有快捷键，右端的复制、保存、固定、关闭没有第二条路，
+        // 所以让左边溢出去、右边贴住可用区右边缘。std::clamp 在 lo > hi 时是未定义行为，这一档单独走
+        const auto rightAlignedX = screenAvailable.right() - width + 1;
+        const auto centeredX     = selection.left() + (selection.width() - width) / 2;
+        const auto x             = width > screenAvailable.width() ? rightAlignedX : std::clamp(centeredX, screenAvailable.left(), rightAlignedX);
 
         // QRect 的下边是闭区间（bottom = top + height - 1），所以「放得下」判的是 bottom + 1
         const auto belowTop = selection.bottom() + 1 + kToolbarGap;

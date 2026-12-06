@@ -67,8 +67,15 @@ namespace
     /// 工具按钮该在提示里带上的字母键位，同样是一份独立抄来的期望值：与 Gui/Controls/AppShortcuts.h 那份清册的默认那颗交叉核对
     constexpr std::array<std::string_view, 14> kToolShortcuts = {"V", "R", "E", "A", "P", "H", "M", "T", "N", "L", "B", "X", "G", "F"};
 
-    /// 动作按钮的中文名，同样按需求第六节的排列顺序抄一份
-    constexpr std::array<std::string_view, 8> kActionLabels = {"复制到剪贴板", "保存为文件", "美化分享", "固定到屏幕", "识别文字", "识别二维码", "隐私打码", "Bug 报告"};
+    /// 动作按钮的中文名，按这一排上从左到右的实际次序抄一份：一次性动作组在前，离开界面组在后
+    constexpr std::array<std::string_view, 8> kActionLabels = {"美化分享", "识别文字", "识别二维码", "隐私打码", "Bug 报告",
+                                                              "复制到剪贴板", "保存为文件", "固定到屏幕"};
+
+    /// 一次性动作组：点一下就走完，不改变下一笔画什么
+    constexpr std::array<std::string_view, 5> kOneShotActionLabels = {"美化分享", "识别文字", "识别二维码", "隐私打码", "Bug 报告"};
+
+    /// 离开界面那一组：复制、保存、固定之后就是关闭
+    constexpr std::array<std::string_view, 3> kExitActionLabels = {"复制到剪贴板", "保存为文件", "固定到屏幕"};
 
     /// 全 1920x1080、原点的可用区，几何用例的默认舞台
     constexpr QRect kScreen{0, 0, 1920, 1080};
@@ -926,9 +933,11 @@ TEST(ToolbarGeometry, ClampsHorizontallyAndShrinksToNarrowScreen)
     const QRect smallScreen{0, 0, 100, 600};
     const auto  narrow = placeToolbar(smallScreen, QSize{300, 40}, QRect{10, 100, 60, 40});
     ASSERT_TRUE(narrow.has_value()) << narrow.error().message;
-    EXPECT_EQ(narrow->frame.width(), 100) << "宽度应收到可用区宽";
-    EXPECT_EQ(narrow->frame.left(), 0);
-    EXPECT_TRUE(smallScreen.contains(narrow->frame));
+    // 比可用区还宽时宽度不夹：夹窄了 Qt 也会把几何保回最小宽，只会让左端更糟。
+    // 改成让左边溢出去、右边贴住可用区右边缘——右端是复制、保存、固定、关闭，它们没有快捷键可退
+    EXPECT_EQ(narrow->frame.width(), 300) << "宽度不该被夹：布局不会因为 frame 变窄而收缩";
+    EXPECT_EQ(narrow->frame.right(), smallScreen.right()) << "溢出时右端没贴住可用区右边缘";
+    EXPECT_LT(narrow->frame.left(), smallScreen.left()) << "左边溢出是这条的代价，得让出来";
 }
 
 /**
@@ -1029,15 +1038,6 @@ TEST_F(ToolbarFixture, ExposesEveryRequiredControlWithAccessibleNames)
     {
         EXPECT_NE(buttonByLabel(*toolbar, label), nullptr) << label;
     }
-    // 动作按钮按需求第六节的顺序摆：美化分享紧跟在保存之后。
-    // 按名字找按钮的用例查不出顺序错位，这里按布局里的位置单独钉一次
-    auto *toolbarLayout = qobject_cast<QHBoxLayout *>(toolbar->layout());
-    ASSERT_NE(toolbarLayout, nullptr);
-    auto *saveButton  = buttonByLabel(*toolbar, "保存为文件");
-    auto *shareButton = buttonByLabel(*toolbar, "美化分享");
-    ASSERT_NE(saveButton, nullptr);
-    ASSERT_NE(shareButton, nullptr);
-    EXPECT_EQ(toolbarLayout->indexOf(shareButton), toolbarLayout->indexOf(saveButton) + 1) << "美化分享没紧跟保存：动作顺序与需求第六节不同解";
     EXPECT_NE(buttonByLabel(*toolbar, "撤销（Ctrl+Z）"), nullptr);
     EXPECT_NE(buttonByLabel(*toolbar, "重做（Ctrl+Y）"), nullptr);
 }
@@ -1750,4 +1750,73 @@ TEST_F(ToolbarFixture, BugReportActionSitsAfterPrivacyAndCanBeHidden)
     toolbar->setBugReportAvailable(true);
     EXPECT_FALSE(bugButton->isHidden());
     EXPECT_TRUE(bugButton->isEnabled());
+}
+
+/**
+ * @brief 钉住两组动作各被竖线夹住、离开界面那一组贴在最右
+ * @details 用户报的毛病是整条只有一处分隔线、几十枚按钮平铺：一次性动作与「切换下一笔怎么画」的工具、
+ *          以及收场那几枚混成一片。这里读布局里的实际次序，而不是照抄一份期望顺序——
+ *          抄的顺序改了源码那头还能对上，边界少一道或错一位就会红。
+ * @note 组内节距只有 2px，所以「分组」全靠这几道 5px 的竖线：竖线少了，按钮就退回平铺。
+ */
+TEST_F(ToolbarFixture, OneShotAndExitGroupsAreBracketedBySeparators)
+{
+    SignalLog log;
+    auto      toolbar = makeToolbarLogged(log);
+    auto     *layout  = qobject_cast<QHBoxLayout *>(toolbar->layout());
+    ASSERT_NE(layout, nullptr);
+
+    // 竖线认出它的对象名，而不是类型：ToolbarSeparator 落在匿名命名空间里，测试这一侧看不见
+    const auto isSeparator = [](QWidget *widget) { return widget != nullptr && widget->objectName() == QStringLiteral("toolbarSeparator"); };
+    // 组首前面、组尾后面各是一道竖线，组内不留空档
+    const auto expectBracketed = [&](const auto &labels)
+    {
+        auto *first = buttonByLabel(*toolbar, labels.front());
+        auto *last  = buttonByLabel(*toolbar, labels.back());
+        ASSERT_NE(first, nullptr) << labels.front();
+        ASSERT_NE(last, nullptr) << labels.back();
+        const int firstIndex = layout->indexOf(first);
+        const int lastIndex  = layout->indexOf(last);
+        EXPECT_EQ(lastIndex - firstIndex, static_cast<int>(labels.size()) - 1) << "组内混进了别的控件";
+        ASSERT_GT(firstIndex, 0) << "组首前面什么都没有，等于没有分组";
+        EXPECT_TRUE(isSeparator(layout->itemAt(firstIndex - 1)->widget())) << "组首前面缺竖线";
+        EXPECT_TRUE(isSeparator(layout->itemAt(lastIndex + 1)->widget())) << "组尾后面缺竖线";
+    };
+    expectBracketed(kOneShotActionLabels);
+    expectBracketed(kExitActionLabels);
+
+    // 位置：一次性动作组紧跟工具组（在颜色入口之前），离开界面组贴最右（关闭的前两项就是它的组尾）
+    auto *colorButton = buttonByLabel(*toolbar, "颜色");
+    auto *closeButton = buttonByLabel(*toolbar, "关闭标注");
+    ASSERT_NE(colorButton, nullptr);
+    ASSERT_NE(closeButton, nullptr);
+    EXPECT_LT(layout->indexOf(buttonByLabel(*toolbar, kOneShotActionLabels.front())), layout->indexOf(colorButton))
+            << "一次性动作组没排在颜色入口之前";
+    EXPECT_GT(layout->indexOf(buttonByLabel(*toolbar, kExitActionLabels.front())), layout->indexOf(buttonByLabel(*toolbar, "撤销（Ctrl+Z）")))
+            << "离开界面组没排在撤销/重做之后";
+    EXPECT_EQ(layout->count() - 1, layout->indexOf(closeButton)) << "关闭标注不在最右端";
+
+    // 七段之间一共六道竖线：工具组┃一次性动作组┃颜色┃参数┃撤销重做┃离开界面组┃关闭。
+    // 少一道就有两段并成一段，多一道就凭空切出一段
+    EXPECT_EQ(toolbar->findChildren<QWidget *>(QStringLiteral("toolbarSeparator")).size(), 6) << "分组边界数目不对，某处要么退回平铺、要么被凭空切开";
+}
+
+/**
+ * @brief 钉住宽度不够时工具栏还是一行、不换行
+ * @details 需求第四条：窗口变窄或工具变多时右端分组不许换行、不许被挤出可视区。
+ *          换行会先在这条上露馅——换成会折行的布局，最小高度就不再等于单行高度。
+ * @note 溢出时靠右对齐交给 placeToolbar，那条在 ToolbarGeometry 的用例里钉。
+ */
+TEST_F(ToolbarFixture, KeepsASingleRowWhenSqueezed)
+{
+    SignalLog log;
+    auto      toolbar = makeToolbarLogged(log);
+    toolbar->setAttribute(Qt::WA_DontShowOnScreen);
+    toolbar->resize(toolbar->sizeHint());
+    toolbar->show();
+    QCoreApplication::processEvents();
+
+    const auto rowHeight = toolbar->sizeHint().height();
+    EXPECT_EQ(toolbar->minimumSizeHint().height(), rowHeight) << "最小高度不等于单行高度：布局会折行";
+    EXPECT_EQ(toolbar->height(), rowHeight) << "铺开之后的实际高度与单行高度不同";
 }

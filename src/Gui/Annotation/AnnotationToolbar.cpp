@@ -99,7 +99,7 @@ namespace
     /**
      * @brief 工具栏分组之间的竖线
      * @details 不用 QFrame::VLine：原生线走 QPalette 的 dark/mid，浅色档下是一条黑缝，
-     *          与「工具组 → 颜色 → 线宽/字号 → 撤销/重做 → 动作」的分组语义不符。
+     *          与「工具组 → 动作 → 颜色 → 线宽/字号 → 撤销/重做 → 离开界面」的分组语义不符。
      *          这里在 5px 宽的小控件中间自绘 1px 主题 border 色，两侧各留 2px，
      *          与相邻按钮的 2px 节距合起来是 4px 的组间呼吸。
      */
@@ -122,10 +122,13 @@ namespace
         }
     };
 
-    /// 分组之间的竖线：需求里「工具组 → 颜色 → 线宽/字号 → 撤销/重做 → 动作」的分界靠它
+    /// 分组之间的竖线：「工具组 → 一次性动作 → 颜色 → 线宽/字号 → 撤销/重做 → 离开界面 → 关闭」的分界靠它
     QWidget *makeSeparator()
     {
-        return new ToolbarSeparator;
+        auto *separator = new ToolbarSeparator;
+        // 对象名给用例与排查用：分组边界是这排控件的骨架，按类型找得穿匿名命名空间
+        separator->setObjectName(QStringLiteral("toolbarSeparator"));
+        return separator;
     }
 
     /// 把分组竖线按垂直居中加进工具栏
@@ -195,6 +198,58 @@ namespace GyanisScribe::Gui
                                  refreshToolKeyHints();
                              }
                          });
+        addSeparator(*layout);
+
+        // 一次性动作组：点一下就走完（导出、识别、打码、报告），与左边那些「切换下一笔怎么画」的
+        // 工具是两种东西，所以夹在两道分隔线中间单独成组。组内顺序仍按需求第六节，只换了它所在的位置
+        struct ActionSpec
+        {
+            std::string_view iconName;
+            QString          label;
+            void (AnnotationToolbar::*signal)();
+        };
+
+        // 建一枚动作按钮并接好线。隐私打码、美化分享、Bug 报告还要留指针与对象名：
+        // 没有对应宿主的工具栏（贴图上的直接标注）要靠它们把这几枚整枚收起，留个死控件在那儿就是骗点击
+        const auto addAction = [this, layout](const ActionSpec &action)
+        {
+            auto *button = makeButton(action.iconName, action.label, false);
+            QObject::connect(button, &QToolButton::clicked, this, [this, signal = action.signal] { (this->*signal)(); });
+            layout->addWidget(button);
+            // 隐私打码留着指针：贴图上的直接标注没有审核宿主，要把这一枚单独收起来
+            if (action.signal == &AnnotationToolbar::privacyClicked)
+            {
+                m_privacyButton = button;
+            }
+            // 美化分享留着指针、对象名与展开提示：用例按对象名找它，提示把这一档能调的四样写全
+            if (action.signal == &AnnotationToolbar::shareClicked)
+            {
+                m_shareButton = button;
+                button->setObjectName(QStringLiteral("shareButton"));
+                button->setToolTip(GyanisScribe::Base::uiText("美化分享（背景、圆角、投影、水印）"));
+            }
+            // Bug 报告同样留着指针与对象名；提示写明图不出本机，用户才敢把带界面的截图交出去
+            if (action.signal == &AnnotationToolbar::bugReportClicked)
+            {
+                m_bugReportButton = button;
+                button->setObjectName(QStringLiteral("bugReportButton"));
+                button->setToolTip(GyanisScribe::Base::uiText("Bug 报告（本机生成，自动打码，不上传）"));
+            }
+        };
+
+        const std::array oneShotActions = {
+                ActionSpec{"Export", GyanisScribe::Base::uiText("美化分享"), &AnnotationToolbar::shareClicked},
+                ActionSpec{"Ocr", GyanisScribe::Base::uiText("识别文字"), &AnnotationToolbar::ocrClicked},
+                ActionSpec{"QrCode", GyanisScribe::Base::uiText("识别二维码"), &AnnotationToolbar::scanClicked},
+                // 隐私打码复用马赛克图标：它是「按规则批量打码」，与工具组里手画马赛克是同一件事的两种入口
+                ActionSpec{"Mosaic", GyanisScribe::Base::uiText("隐私打码"), &AnnotationToolbar::privacyClicked},
+                // 报告在本机生成、自动打码、不上传：图标与提示都按这条承诺说话
+                ActionSpec{"Bug", GyanisScribe::Base::uiText("Bug 报告"), &AnnotationToolbar::bugReportClicked},
+        };
+        for (const auto &action: oneShotActions)
+        {
+            addAction(action);
+        }
         addSeparator(*layout);
 
         // 颜色入口：色板、最近使用与自定义取色都收进这一枚按钮弹出的菜单里，工具栏只占一格。
@@ -376,51 +431,16 @@ namespace GyanisScribe::Gui
         layout->addWidget(m_redoButton);
         addSeparator(*layout);
 
-        struct ActionSpec
-        {
-            std::string_view iconName;
-            QString          label;
-            void (AnnotationToolbar::*signal)();
-        };
-
-        const std::array actions = {
+        // 离开当前界面那一组：复制、保存、固定都还在这次标注里，关闭是收场，所以关闭之前再隔一道——
+        // 节距只有 2px，不留这道线，伸手点固定就会点到 ×，那一下丢掉的是没保存的标注
+        const std::array exitActions = {
                 ActionSpec{"Copy", GyanisScribe::Base::uiText("复制到剪贴板"), &AnnotationToolbar::copyClicked},
                 ActionSpec{"Save", GyanisScribe::Base::uiText("保存为文件"), &AnnotationToolbar::saveClicked},
-                ActionSpec{"Export", GyanisScribe::Base::uiText("美化分享"), &AnnotationToolbar::shareClicked},
                 ActionSpec{"Pin", GyanisScribe::Base::uiText("固定到屏幕"), &AnnotationToolbar::pinClicked},
-                ActionSpec{"Ocr", GyanisScribe::Base::uiText("识别文字"), &AnnotationToolbar::ocrClicked},
-                ActionSpec{"QrCode", GyanisScribe::Base::uiText("识别二维码"), &AnnotationToolbar::scanClicked},
-                // 隐私打码复用马赛克图标：它是「按规则批量打码」，与工具组里手画马赛克是同一件事的两种入口
-                ActionSpec{"Mosaic", GyanisScribe::Base::uiText("隐私打码"), &AnnotationToolbar::privacyClicked},
-                // 报告在本机生成、自动打码、不上传：图标与提示都按这条承诺说话
-                ActionSpec{"Bug", GyanisScribe::Base::uiText("Bug 报告"), &AnnotationToolbar::bugReportClicked},
         };
-        for (const auto &action: actions)
+        for (const auto &action: exitActions)
         {
-            auto *button = makeButton(action.iconName, action.label, false);
-            QObject::connect(button, &QToolButton::clicked, this, [this, signal = action.signal] { (this->*signal)(); });
-            layout->addWidget(button);
-            // 隐私打码留着指针：贴图上的直接标注没有审核宿主，要把这一枚单独收起来
-            if (action.signal == &AnnotationToolbar::privacyClicked)
-            {
-                m_privacyButton = button;
-            }
-            // 美化分享留着指针、对象名与展开提示：没有对话框宿主的工具栏要把它单独收起，
-            // 用例按对象名找它，提示把这一档能调的四样写全
-            if (action.signal == &AnnotationToolbar::shareClicked)
-            {
-                m_shareButton = button;
-                button->setObjectName(QStringLiteral("shareButton"));
-                button->setToolTip(GyanisScribe::Base::uiText("美化分享（背景、圆角、投影、水印）"));
-            }
-            // Bug 报告同样留着指针与对象名：没有报告宿主的工具栏要把它单独收起，用例按对象名找它。
-            // 提示写明图不出本机，用户才敢把带界面的截图交出去
-            if (action.signal == &AnnotationToolbar::bugReportClicked)
-            {
-                m_bugReportButton = button;
-                button->setObjectName(QStringLiteral("bugReportButton"));
-                button->setToolTip(GyanisScribe::Base::uiText("Bug 报告（本机生成，自动打码，不上传）"));
-            }
+            addAction(action);
         }
 
         // 最右那枚 X 与 Esc 同一条收场路：免得用户以为只能去托盘退出或再截一张
