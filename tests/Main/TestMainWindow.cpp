@@ -903,6 +903,44 @@ namespace
         EXPECT_GT(hintCount, 0) << "没有会折行的说明，前提没构造出来";
     }
 
+    /**
+     * @brief 钉住标签列不会再长回把整页顶宽的那一档
+     * @details 快捷键页的标签曾每条都带「的全局快捷键」后缀，最长一条 228 宽，把内容列顶到 528，
+     *          其余各页的字段跟着被推远。作用域移进分组标题后最长的一条 143；这里按生产档字号实测，
+     *          超过上限就说明又有人把作用域写回了行标签。
+     */
+    TEST_F(MainWindowFixture, SettingsLabelColumnStaysUnderItsCap)
+    {
+        QFont probeFont = QApplication::font();
+        probeFont.setPointSize(GyanisScribe::Gui::kTextRolePointSizeBody);
+        QApplication::setFont(probeFont);
+        makeWindow();
+        const auto pages = {MainWindowPage::General, MainWindowPage::Capture, MainWindowPage::Annotation, MainWindowPage::Pin,
+                            MainWindowPage::Record,  MainWindowPage::Ocr,     MainWindowPage::Hotkey,     MainWindowPage::Theme};
+        for (const auto page: pages)
+        {
+            m_window->open(page);
+            QCoreApplication::processEvents();
+            auto *scroll = qobject_cast<QScrollArea *>(stack()->currentWidget());
+            ASSERT_NE(scroll, nullptr);
+            auto *card = scroll->widget();
+            ASSERT_NE(card, nullptr);
+            int widest = 0;
+            for (auto *form: card->findChildren<QFormLayout *>())
+            {
+                for (int row = 0; row < form->rowCount(); ++row)
+                {
+                    const auto *label = form->itemAt(row, QFormLayout::LabelRole);
+                    if (label != nullptr && label->widget() != nullptr)
+                    {
+                        widest = std::max(widest, label->widget()->sizeHint().width());
+                    }
+                }
+            }
+            EXPECT_LE(widest, GyanisScribe::Gui::kLabelColumnMaximumWidth) << static_cast<int>(page) << " 这一页的标签列太宽";
+        }
+    }
+
     TEST_F(MainWindowFixture, SettingsContentColumnIsCenteredInTheCard)
     {
         makeWindow();

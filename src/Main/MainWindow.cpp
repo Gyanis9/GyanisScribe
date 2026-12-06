@@ -409,6 +409,8 @@ namespace
                     }
                 }
             }
+            // 上限只在文案再长回去时生效：作用域写回行标签那天，标签列会把整页内容列一起顶宽
+            labelWidth = std::min(labelWidth, GyanisScribe::Gui::kLabelColumnMaximumWidth);
 
             // 字段按类型实测：数字框与下拉各自在本页取统一宽，长文本类才占满 340。
             // 短选项的下拉与三四位数的数字框不再被字段列拉长，右侧的空白随之消失

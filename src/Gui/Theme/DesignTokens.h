@@ -540,6 +540,10 @@ namespace GyanisScribe::Gui
     /// 于是路径行与快捷键行的输入框右缘落在同一处
     inline constexpr int kSettingsRowWidth = kFieldMaximumWidth + kSpacingSmall + kFieldButtonWidth;
 
+    /// 标签列的上限：快捷键页的标签曾带着「的全局快捷键」后缀长到 228，把整页内容列顶宽到 528，
+    /// 其余各页的字段跟着被推远。作用域收进分组标题后最长的一条是 143；这条上限只在文案再长回去时报警
+    inline constexpr int kLabelColumnMaximumWidth = 160;
+
     /// 下拉字段的宽度区间：按最长选项实测后夹在这一档，短选项不拉长、长选项不撑破
     inline constexpr int kComboFieldMinimumWidth = 140;
     inline constexpr int kComboFieldMaximumWidth = 260;
