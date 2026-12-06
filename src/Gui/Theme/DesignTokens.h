@@ -532,6 +532,14 @@ namespace GyanisScribe::Gui
     /// 一行设置项里长文本字段的最大宽度：路径与模板拉到整窗宽时，「这一格填什么」就看不出来了
     inline constexpr int kFieldMaximumWidth = 340;
 
+    /// 设置行内并排按钮的宽度：浏览、取消绑定、恢复默认各按文字长短量出来是 84 到 115，
+    /// 排在同一列的按钮就参差了；统一按最长那句量出来的一档，右缘对齐，点起来也不用每次重新找
+    inline constexpr int kFieldButtonWidth = 116;
+
+    /// 一行里「控件 + 行内按钮」整行的宽度：文本字段仍有 340，按钮格固定一档，
+    /// 于是路径行与快捷键行的输入框右缘落在同一处
+    inline constexpr int kSettingsRowWidth = kFieldMaximumWidth + kSpacingSmall + kFieldButtonWidth;
+
     /// 下拉字段的宽度区间：按最长选项实测后夹在这一档，短选项不拉长、长选项不撑破
     inline constexpr int kComboFieldMinimumWidth = 140;
     inline constexpr int kComboFieldMaximumWidth = 260;

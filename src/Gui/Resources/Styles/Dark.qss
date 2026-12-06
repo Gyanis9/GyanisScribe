@@ -26,7 +26,9 @@ QWidget#hudRoot, QWidget#AnnotationToolbar {
 }
 
 /* ---- 文字颜色层级（字号见 applyTextRole） ---- */
-QLabel#pageHint {
+QLabel#pageHint,
+QLabel#nameTemplatePreview,
+QLabel#rewindPrivacyNote {
     color: #B0B0AA;
 }
 
@@ -298,6 +300,12 @@ QListWidget#settingsNav::item {
 QLabel#settingsSectionTitle {
     color: #B0B0AA;
     font-weight: 600;
+}
+
+/* 分组里再分的族名：同一档次要色，字重回落到正文，比上面那层弱一档 */
+QLabel#settingsSubsectionTitle {
+    color: #B0B0AA;
+    font-weight: 400;
 }
 
 /* ---- 设置页的滚动层 ---- */

@@ -870,6 +870,17 @@ int main(int argc, char *argv[])
             theme.applyFromSettings();
             window.open(GyanisScribe::Main::MainWindowPage::General);
             shoot(window, outputDirectory, std::format("theme-{}-general", name).c_str());
+            // 截图页与快捷键页也要三档对照：说明文字的次要色、分组标题的层级只在这两页上看得出来
+            window.open(GyanisScribe::Main::MainWindowPage::Capture);
+            shoot(window, outputDirectory, std::format("theme-{}-capture", name).c_str());
+            window.open(GyanisScribe::Main::MainWindowPage::Hotkey);
+            if (auto *stack = window.findChild<QStackedWidget *>(); stack != nullptr)
+            {
+                if (auto *scroll = qobject_cast<QScrollArea *>(stack->currentWidget()); scroll != nullptr && scroll->widget() != nullptr)
+                {
+                    shoot(*scroll->widget(), outputDirectory, std::format("theme-{}-hotkey-full", name).c_str());
+                }
+            }
             GyanisScribe::Gui::AnnotationToolbar toolbar{settings, icons, nullptr};
             toolbar.show();
             shoot(toolbar, outputDirectory, std::format("theme-{}-toolbar", name).c_str());

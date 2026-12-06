@@ -5368,6 +5368,10 @@
             <translation>This platform has no way to register global hotkeys, so changing the %1 boxes above has no effect. The last section lists the in-window keys, which ignore that capability and keep working.</translation>
         </message>
         <message>
+            <source>全局快捷键</source>
+            <translation>Global shortcuts</translation>
+        </message>
+        <message>
             <source>快捷键一览</source>
             <translation>Shortcut overview</translation>
         </message>

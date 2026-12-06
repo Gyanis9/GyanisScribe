@@ -141,7 +141,7 @@ namespace
     /**
      * @brief 一行设置字段该收到多宽
      * @param widget 表单右侧的字段控件
-     * @return 数字框 140、下拉框 260、单行文本 340；其余行容器与勾选框按自身 sizeHint，最大不超过 340
+     * @return 数字框 120、下拉框 260、单行文本 340；其余行容器与勾选框按自身 sizeHint，最大不超过 340
      * @details 所有字段一律 340 会让「截图延时」这类三四个数字的格子占掉半条表单，右侧看上去就是一片空白。
      */
     int settingsFieldMaximumWidth(const QWidget &widget)
@@ -365,14 +365,17 @@ namespace
             QWidget             *page         = nullptr; ///< 这一页的卡片
             QWidget             *content      = nullptr; ///< 居中内容列；视图页没有
             int                  labelWidth   = 0;       ///< 本页标签列宽
-            int                  numericWidth = 0;       ///< 本页数字框统一宽；没有该类时为 0
-            int                  comboWidth   = 0;       ///< 本页下拉框统一宽；没有该类时为 0
+            bool                 hasWideField = false;   ///< 本页有占满字段列的宽字段
+            bool                 hasRowField  = false;   ///< 本页有落整行宽度的那一档字段（热键框、带行内按钮的行）
             QList<QFormLayout *> forms;                  ///< 本页表单，通常一张
         };
 
         // 第一趟先量：所有表单页共用一个内容列宽，翻页时标题与说明不会左右跳
         std::vector<PageMetrics> pages;
         int                      maxContentWidth = GyanisScribe::Gui::kComboFieldMaximumWidth;
+        // 字段宽度按整窗取一档：同一类控件在不同页里一页一个宽，翻页时就对不上
+        int                      numericHint     = 0;
+        int                      comboHint       = 0;
         for (int index = 0; index < stack.count(); ++index)
         {
             auto *scroll = qobject_cast<QScrollArea *>(stack.widget(index));
@@ -409,9 +412,8 @@ namespace
 
             // 字段按类型实测：数字框与下拉各自在本页取统一宽，长文本类才占满 340。
             // 短选项的下拉与三四位数的数字框不再被字段列拉长，右侧的空白随之消失
-            int  numericHint  = 0;
-            int  comboHint    = 0;
             bool hasWideField = false;
+            bool hasRowField  = false;
             for (auto *form: forms)
             {
                 for (int row = 0; row < form->rowCount(); ++row)
@@ -434,13 +436,29 @@ namespace
                     {
                         hasWideField = true;
                     }
+                    // 自己带布局的字段落整行那一档：热键框按文字宽收成 99 到 103，带按钮的行窄到 33，
+                    // 一页里二十来行三种宽度。整行同宽之后按键框右缘齐平，行内按钮贴在同一条竖线上
+                    if (widget->layout() != nullptr)
+                    {
+                        hasRowField = true;
+                    }
                 }
             }
-            const int numericWidth = numericHint > 0 ? std::clamp(numericHint, GyanisScribe::Gui::kNumericFieldMinimumWidth, GyanisScribe::Gui::kNumericFieldMaximumWidth) : 0;
-            const int comboWidth   = comboHint > 0 ? std::clamp(comboHint, GyanisScribe::Gui::kComboFieldMinimumWidth, GyanisScribe::Gui::kComboFieldMaximumWidth) : 0;
-            const int fieldWidth   = std::max({numericWidth, comboWidth, hasWideField ? GyanisScribe::Gui::kFieldMaximumWidth : 0});
-            maxContentWidth = std::max(maxContentWidth, labelWidth + GyanisScribe::Gui::kSpacingSmall + fieldWidth);
-            pages.push_back(PageMetrics{.page = page, .content = content, .labelWidth = labelWidth, .numericWidth = numericWidth, .comboWidth = comboWidth, .forms = forms});
+            pages.push_back(PageMetrics{.page = page, .content = content, .labelWidth = labelWidth, .hasWideField = hasWideField, .hasRowField = hasRowField, .forms = forms});
+        }
+
+        // 四档宽度全部按整窗取：数字框一档、下拉框一档、长文本一档、带行内按钮的整行一档。
+        // 一页一个宽的时候，通用页的下拉与主题页的下拉是两种宽度，翻页就成了两种界面
+        const int numericWidth   = numericHint > 0 ? std::clamp(numericHint, GyanisScribe::Gui::kNumericFieldMinimumWidth, GyanisScribe::Gui::kNumericFieldMaximumWidth) : 0;
+        const int comboWidth     = comboHint > 0 ? std::clamp(comboHint, GyanisScribe::Gui::kComboFieldMinimumWidth, GyanisScribe::Gui::kComboFieldMaximumWidth) : 0;
+        const int wideFieldWidth = std::max({numericWidth, comboWidth, GyanisScribe::Gui::kFieldMaximumWidth});
+        const int rowFieldWidth  = std::max({numericWidth, comboWidth, GyanisScribe::Gui::kSettingsRowWidth});
+        for (const auto &metrics: pages)
+        {
+            const int fieldWidth = metrics.hasRowField ? rowFieldWidth : (metrics.hasWideField ? wideFieldWidth : std::max(numericWidth, comboWidth));
+            // 两环的留白也算进来：分组卡左右各让 kSpacingMedium，漏掉这 24px 时表单宁可把
+            // 字段折到标签下一行，也不再共线——快捷键页标签列最宽，先撞上这条
+            maxContentWidth = std::max(maxContentWidth, metrics.labelWidth + GyanisScribe::Gui::kSpacingSmall + fieldWidth + 2 * GyanisScribe::Gui::kSpacingMedium);
         }
 
         // 第二趟统一落：内容列同宽并居中；表单字段各自收窄；说明行跟着内容列宽换行
@@ -462,13 +480,29 @@ namespace
                         continue;
                     }
                     // 同类控件在本页统一宽度：固定宽之后表单不会再把它们拉满字段列
-                    if (qobject_cast<QAbstractSpinBox *>(widget) != nullptr && metrics.numericWidth > 0)
+                    if (qobject_cast<QAbstractSpinBox *>(widget) != nullptr && numericWidth > 0)
                     {
-                        widget->setFixedWidth(metrics.numericWidth);
+                        widget->setFixedWidth(numericWidth);
                     }
-                    else if (qobject_cast<QComboBox *>(widget) != nullptr && metrics.comboWidth > 0)
+                    else if (qobject_cast<QComboBox *>(widget) != nullptr && comboWidth > 0)
                     {
-                        widget->setFixedWidth(metrics.comboWidth);
+                        widget->setFixedWidth(comboWidth);
+                    }
+                    else if (widget->layout() != nullptr)
+                    {
+                        // 整行的那一档：行宽固定，行内按钮补到同一宽度，于是热键框、路径框、按钮
+                        // 右缘都落在同一条竖线上；按钮窄于 88 的补到 88，宽于它的按文字宽，不裁字
+                        widget->setFixedWidth(rowFieldWidth);
+                        for (auto *button: widget->findChildren<QPushButton *>())
+                        {
+                            button->setFixedWidth(std::max(GyanisScribe::Gui::kFieldButtonWidth, button->sizeHint().width()));
+                        }
+                    }
+                    else if (auto *label = qobject_cast<QLabel *>(widget); label != nullptr && label->wordWrap())
+                    {
+                        // 会折行的说明按内容列宽给上限：按 sizeHint 收窄等于按最长那一句收窄，
+                        // 折出来的第二行没地方放，直接压在下一行上
+                        label->setMaximumWidth(std::min(maxContentWidth, GyanisScribe::Gui::kIntroMaximumWidth));
                     }
                     else
                     {
@@ -3058,14 +3092,16 @@ namespace GyanisScribe::Main
                         : GyanisScribe::Base::uiText("当前平台不提供全局快捷键注册接口，上方 %1 项修改后不会生效。"
                                                      "底部一栏为应用内快捷键，不受此能力限制，照常生效。")
                                   .arg(static_cast<int>(rows.size() + GyanisScribe::App::bindableActions().size()));
-        auto *form = makePageForm(page, intro, GyanisScribe::Base::uiText("快捷键一览"));
+        // 作用域写进分组标题：二十来行都带「的全局快捷键」时，标签列被这五个字顶到 228，
+        // 而它们在每一行里说的是同一件事
+        auto *form = makePageForm(page, intro, GyanisScribe::Base::uiText("全局快捷键"));
         for (const auto &[key, action, defaultText]: rows)
         {
             const auto title = GyanisScribe::App::hotkeyActionLabel(action);
             auto      *edit  = new GyanisScribe::Gui::HotkeyEdit{m_settings, page};
             edit->bindTo(key, title, defaultText, GyanisScribe::Gui::HotkeyEditScope::Global);
             edit->setEnabled(m_capabilities.globalHotkeys);
-            form->addRow(GyanisScribe::Base::uiText("%1 的全局热键").arg(title), edit);
+            form->addRow(title, edit);
         }
 
         // 固定这几行之外的功能：一格一签，可绑可不绑，「取消绑定」把那一项从配置里删掉
@@ -3075,6 +3111,7 @@ namespace GyanisScribe::Main
             auto      *row    = new QWidget{page};
             auto      *layout = new QHBoxLayout{row};
             layout->setContentsMargins(0, 0, 0, 0);
+            layout->setSpacing(GyanisScribe::Gui::kSpacingSmall);
 
             auto *edit = new GyanisScribe::Gui::HotkeyEdit{m_settings, row};
             edit->bindTo(GyanisScribe::App::customHotkeyKey(entry.token).toStdString(), label, QString{}, GyanisScribe::Gui::HotkeyEditScope::Global);
@@ -3089,7 +3126,7 @@ namespace GyanisScribe::Main
 
             layout->addWidget(edit, 1);
             layout->addWidget(clear);
-            form->addRow(GyanisScribe::Base::uiText("「%1」的全局快捷键").arg(label), row);
+            form->addRow(label, row);
         }
 
         // 单键那一档单独一行，摆在全局热键段的末尾：它放开的是上面那些行的校验，
@@ -3109,15 +3146,15 @@ namespace GyanisScribe::Main
         auto *simpleHint = new QLabel{GyanisScribe::Base::uiText("允许将字母、数字、标点、方向键以及 Esc、Enter 等单键用作全局快捷键"), simpleRow};
         simpleHint->setObjectName(QStringLiteral("pageHint"));
         simpleHint->setWordWrap(true);
-        simpleHint->setMaximumWidth(GyanisScribe::Gui::kIntroMaximumWidth);
-        // 表单行高按 sizeHint 给：不带这一档时窄窗下只分到一行，折行后的第二行被裁掉
-        simpleHint->setMinimumHeight(simpleHint->fontMetrics().lineSpacing() * 2);
         simpleLayout->addWidget(simpleHint);
-        form->addRow(GyanisScribe::Base::uiText("单键全局快捷键"), simpleRow);
+        // 说明跨列整行：塞在字段位里只有字段宽（原来 158），一句话折成三行还被行高裁掉一截
+        form->addRow(simpleRow);
         // 界面里的按键：这一批不吃平台能力位——没有全局登记口也照样在自己的窗口里认，
         // 所以它们既不灰也不进上面那句「改了也不会生效」的计数里
         auto *inAppTitle = new QLabel{GyanisScribe::Base::uiText("应用内快捷键"), page};
-        inAppTitle->setObjectName(QStringLiteral("pageHint"));
+        // 这是分组的标题，不是说明文字：跟别的分组标题同一档字号与字重
+        inAppTitle->setObjectName(QStringLiteral("settingsSectionTitle"));
+        GyanisScribe::Gui::applyTextRole(*inAppTitle, GyanisScribe::Gui::TextRole::Body);
         inAppTitle->setAccessibleName(GyanisScribe::Base::uiText("应用内快捷键分组的标题"));
         form->addRow(inAppTitle);
         std::string_view lastFamily;
@@ -3129,6 +3166,8 @@ namespace GyanisScribe::Main
             {
                 lastFamily    = family;
                 auto *heading = new QLabel{GyanisScribe::Base::uiText(family), page};
+                // 族名是第三层：比分组标题弱一档字重，仍用次要色，读的人从字号与颜色两条线分层
+                heading->setObjectName(QStringLiteral("settingsSubsectionTitle"));
                 heading->setAccessibleName(GyanisScribe::Base::uiText("应用内快捷键的分组标题"));
                 form->addRow(heading);
             }
@@ -3137,6 +3176,7 @@ namespace GyanisScribe::Main
             auto      *row    = new QWidget{page};
             auto      *layout = new QHBoxLayout{row};
             layout->setContentsMargins(0, 0, 0, 0);
+            layout->setSpacing(GyanisScribe::Gui::kSpacingSmall);
 
             const auto defaultKey = QString::fromUtf8(entry.defaultKey.data(), static_cast<int>(entry.defaultKey.size()));
 
@@ -3151,7 +3191,7 @@ namespace GyanisScribe::Main
 
             layout->addWidget(edit, 1);
             layout->addWidget(reset);
-            form->addRow(GyanisScribe::Base::uiText("「%1」的应用内快捷键").arg(label), row);
+            form->addRow(label, row);
         }
         return page;
     }

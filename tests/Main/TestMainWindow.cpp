@@ -606,7 +606,11 @@ namespace
     {
         ASSERT_TRUE(static_cast<bool>(m_store->setValue(GyanisScribe::Core::kMainWindowGeometry, QStringLiteral("AAAA"))));
         makeWindow();
-        EXPECT_EQ(m_window->size(), QSize(840, 620)) << "坏几何没回落默认尺寸";
+        // 宽度下限由最宽一页的内容顶出来，所以这里比的是构造时算出的那一档，
+        // 硬写 840 会在内容变宽时先红——判据要的是「回落」这个行为，不是某个数字
+        const QSize fallback{std::max(GyanisScribe::Gui::kSettingsWindowDefaultWidth, m_window->minimumWidth()),
+                             GyanisScribe::Gui::kSettingsWindowDefaultHeight};
+        EXPECT_EQ(m_window->size(), fallback) << "坏几何没回落默认尺寸";
     }
 
     /**
@@ -821,6 +825,84 @@ namespace
      * @brief 钉住设置页的内容列在卡片里居中
      * @details 表单全部左靠会让宽窗右侧空出一大片；内容列与卡片左右留白应当基本相等。
      */
+    /**
+     * @brief 钉住带行内按钮的设置行同宽、行内按钮也同宽
+     * @details 热键框与路径输入框此前各按文字收宽：不拉伸的那一列量出来 33 到 103 不等，
+     *          同一行右侧的按钮跟着 84 到 115 参差。行宽落一档后，输入框右缘与按钮右缘都共线。
+     */
+    TEST_F(MainWindowFixture, SettingsRowsAndInlineButtonsShareOneWidth)
+    {
+        makeWindow();
+        const auto pages = {MainWindowPage::General, MainWindowPage::Capture, MainWindowPage::Annotation, MainWindowPage::Pin,
+                           MainWindowPage::Record,  MainWindowPage::Ocr,     MainWindowPage::Hotkey,     MainWindowPage::Theme};
+        int rowCount = 0;
+        for (const auto page: pages)
+        {
+            m_window->open(page);
+            QCoreApplication::processEvents();
+            auto *scroll = qobject_cast<QScrollArea *>(stack()->currentWidget());
+            ASSERT_NE(scroll, nullptr);
+            auto *card = scroll->widget();
+            ASSERT_NE(card, nullptr);
+            for (auto *form: card->findChildren<QFormLayout *>())
+            {
+                for (int row = 0; row < form->rowCount(); ++row)
+                {
+                    const auto *fieldItem = form->itemAt(row, QFormLayout::FieldRole);
+                    if (fieldItem == nullptr || fieldItem->widget() == nullptr || fieldItem->widget()->layout() == nullptr)
+                    {
+                        continue;
+                    }
+                    auto *rowWidget = fieldItem->widget();
+                    EXPECT_EQ(rowWidget->width(), GyanisScribe::Gui::kSettingsRowWidth) << "带按钮的设置行没落同一档宽";
+                    for (auto *button: rowWidget->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly))
+                    {
+                        EXPECT_EQ(button->width(), GyanisScribe::Gui::kFieldButtonWidth) << "行内按钮宽度跟前一颗不齐";
+                    }
+                    ++rowCount;
+                }
+            }
+        }
+        EXPECT_GT(rowCount, 30) << "带按钮的设置行没找到，前提没构造出来";
+    }
+
+    /**
+     * @brief 钉住会折行的说明拿到它折完需要的高度
+     * @details 表单行按 sizeHint 给高：说明被收窄到字段宽时折成三行，行高却只留一行，
+     *          多出来的两行直接压在下一行上。按内容列宽给上限后，折行与行高才对得上。
+     */
+    TEST_F(MainWindowFixture, SettingsWordWrappedHintsGetTheirFullHeight)
+    {
+        makeWindow();
+        const auto pages = {MainWindowPage::General, MainWindowPage::Capture, MainWindowPage::Annotation, MainWindowPage::Pin,
+                           MainWindowPage::Record,  MainWindowPage::Ocr,     MainWindowPage::Hotkey,     MainWindowPage::Theme};
+        int hintCount = 0;
+        for (const auto page: pages)
+        {
+            m_window->open(page);
+            QCoreApplication::processEvents();
+            auto *scroll = qobject_cast<QScrollArea *>(stack()->currentWidget());
+            ASSERT_NE(scroll, nullptr);
+            auto *card = scroll->widget();
+            ASSERT_NE(card, nullptr);
+            for (auto *label: card->findChildren<QLabel *>())
+            {
+                if (!label->wordWrap() || label->text().isEmpty() || label->width() <= 0)
+                {
+                    continue;
+                }
+                const int needed = label->heightForWidth(label->width());
+                if (needed <= 0)
+                {
+                    continue;
+                }
+                EXPECT_GE(label->height(), needed) << "说明折行后没拿到足够高度：" << label->text().toStdString();
+                ++hintCount;
+            }
+        }
+        EXPECT_GT(hintCount, 0) << "没有会折行的说明，前提没构造出来";
+    }
+
     TEST_F(MainWindowFixture, SettingsContentColumnIsCenteredInTheCard)
     {
         makeWindow();
