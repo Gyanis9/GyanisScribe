@@ -422,11 +422,12 @@ namespace
     }
 
     /**
-     * @brief 拍确认框：破坏性动作一张、普通动作一张
+     * @brief 拍确认框：破坏性动作一张、普通动作一张、记忆授权一张、告知一张
      * @param outputDirectory 出图目录
      * @param prefix 图名前缀（主题档用）
      * @details 三档主题都要能看出「默认落在取消上、危险按钮铺的是 danger 而不是主色」；
      *          按钮文案只来自这里，原生 Yes/No 不该再出现在任何一档里。
+     *          告知那张只有一枚「知道了」：它对应 QMessageBox::information / warning 的位置。
      */
     void shootMessageDialogFaces(const std::filesystem::path &outputDirectory, const std::string &prefix)
     {
@@ -449,6 +450,26 @@ namespace
                     .destructive = false}};
             dialog.show();
             shoot(dialog, outputDirectory, (prefix + "message-dialog-plain").c_str());
+        }
+        {
+            GyanisScribe::Gui::MessageDialog dialog{GyanisScribe::Gui::MessageDialogRequest{
+                    .title       = GyanisScribe::Base::uiText("开启截图记忆？"),
+                    .body        = QStringList{GyanisScribe::Base::uiText("仅索引主动截取的图像"), GyanisScribe::Base::uiText("只在本机"),
+                                                GyanisScribe::Base::uiText("不上传、不录屏"), GyanisScribe::Base::uiText("可随时关闭并清空")}
+                                       .join(QChar{u'\n'}),
+                    .confirmText = GyanisScribe::Base::uiText("开启记忆"),
+                    .cancelText  = GyanisScribe::Base::uiText("暂不")}};
+            dialog.show();
+            shoot(dialog, outputDirectory, (prefix + "message-dialog-consent").c_str());
+        }
+        {
+            GyanisScribe::Gui::MessageDialog dialog{GyanisScribe::Gui::MessageDialogRequest{
+                    .title = GyanisScribe::Base::uiText("自定义贴图尺寸"),
+                    .body  = GyanisScribe::Base::uiText(
+                        "无法读取该尺寸：请按「宽x高」格式输入（例如 640x360），或输入倍率（例如 2x、50%）。"),
+                    .confirmText = GyanisScribe::Base::uiText("知道了")}};
+            dialog.show();
+            shoot(dialog, outputDirectory, (prefix + "message-dialog-inform").c_str());
         }
     }
 

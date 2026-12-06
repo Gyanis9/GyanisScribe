@@ -56,7 +56,7 @@ QLabel:disabled {
 
 /* ---- 按钮：这一档按钮的 2px 边与白底由 Gui::Button 自绘（不透明是它的可辨识特征）；
         这里只留同宽透明边框、内边距与文字色，控件总高不变。
-        选择器限定到带 squircle 属性的自绘类：QMessageBox、QInputDialog、QColorDialog
+        选择器限定到带 squircle 属性的自绘类：QInputDialog、QColorDialog、QPrintDialog
         里的原生 QPushButton 保留系统外观，不能落成只剩文字与图标的透明按钮 ---- */
 QPushButton[squircle="true"] {
     color: #000000;

@@ -1,4 +1,4 @@
-// 确认框的用例：默认动作必须是取消、Esc 与取消同解、破坏性动作铺 danger 色。
+// 确认框的用例：默认动作必须是取消、Esc 与取消同解、破坏性动作铺 danger 色、告知形态只有一枚按钮。
 
 #include "Gui/Controls/Button.h"
 #include "Gui/Controls/MessageDialog.h"
@@ -124,4 +124,55 @@ TEST(MessageDialog, DestructiveButtonPaintsDangerInsteadOfAccent)
     EXPECT_EQ(image.pixelColor(20, 59), GyanisScribe::Gui::activePalette().danger) << "破坏性档没有铺 danger";
     EXPECT_TRUE(danger->destructive());
     EXPECT_FALSE(plain->destructive());
+}
+
+/**
+ * @brief 告知形态（cancelText 留空）只有一枚按钮，且它自己就是默认
+ * @details QMessageBox::information 对应用例：解析失败、名单写错这类事只能让用户知道。
+ *          给两枚按钮等于逼他先做一次没有意义的选择，取消键留着还会让 Esc 落空。
+ */
+TEST(MessageDialog, InformFormHasASingleDefaultButton)
+{
+    GyanisScribe::Gui::MessageDialog dialog{GyanisScribe::Gui::MessageDialogRequest{
+        .title = QStringLiteral("排除名单无效"), .body = QStringLiteral("第 2 行不是可执行文件名"), .confirmText = QStringLiteral("知道了")}};
+
+    auto *confirm = dialog.findChild<QPushButton *>(QStringLiteral("messageDialogConfirm"));
+    ASSERT_NE(confirm, nullptr) << "告知框也要以 messageDialogConfirm 命名供用例核对";
+    EXPECT_EQ(confirm->text(), QStringLiteral("知道了"));
+    EXPECT_EQ(dialog.findChild<QPushButton *>(QStringLiteral("messageDialogCancel")), nullptr) << "告知框不该有取消键";
+    EXPECT_TRUE(confirm->isDefault()) << "单键时它就是默认，回车与 Esc 都该收场";
+}
+
+/**
+ * @brief inform 会真的起模态循环，点那枚按钮就返回
+ * @details 只测构造函数不够：inform 自己 exec，卡住了调用方的栈。用定时器在嵌套循环里替用户按。
+ */
+TEST(MessageDialog, InformClosesOnItsOnlyButton)
+{
+    QTimer driver;
+    driver.setInterval(1);
+    bool clicked = false;
+    QObject::connect(&driver, &QTimer::timeout, &driver,
+                     [&clicked]
+                     {
+                         auto *dialog = qobject_cast<GyanisScribe::Gui::MessageDialog *>(QApplication::activeModalWidget());
+                         if (dialog == nullptr)
+                         {
+                             return;
+                         }
+                         auto *confirm = dialog->findChild<QPushButton *>(QStringLiteral("messageDialogConfirm"));
+                         EXPECT_NE(confirm, nullptr);
+                         if (confirm != nullptr)
+                         {
+                             clicked = true;
+                             confirm->click();
+                         }
+                     });
+    driver.start();
+    GyanisScribe::Gui::MessageDialog::inform(
+        nullptr, GyanisScribe::Gui::MessageDialogRequest{
+                     .title = QStringLiteral("自定义贴图尺寸"), .body = QStringLiteral("无法读取该尺寸"), .confirmText = QStringLiteral("知道了")});
+    driver.stop();
+
+    EXPECT_TRUE(clicked) << "inform 没等到按钮就返回了，弹窗可能没起来";
 }

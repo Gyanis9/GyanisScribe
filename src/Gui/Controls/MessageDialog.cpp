@@ -18,6 +18,12 @@ namespace GyanisScribe::Gui
         return dialog.exec() == QDialog::Accepted;
     }
 
+    void MessageDialog::inform(QWidget *parent, const MessageDialogRequest &request)
+    {
+        MessageDialog dialog{request, parent};
+        dialog.exec();
+    }
+
     MessageDialog::MessageDialog(const MessageDialogRequest &request, QWidget *parent) : QDialog(parent)
     {
         setWindowTitle(request.title);
@@ -62,21 +68,26 @@ namespace GyanisScribe::Gui
         root->addLayout(buttons);
         buttons->addStretch(1);
 
-        auto *cancel = new Button{request.cancelText, panel};
-        cancel->setObjectName(QStringLiteral("messageDialogCancel"));
-        // 默认动作是取消：这些框都在问「要不要丢掉东西」，误按回车不该直接确认
-        cancel->setDefault(true);
-        buttons->addWidget(cancel);
+        // 取消键留空就是「只告知」：单枚按钮自己当默认，回车与 Esc 都收场
+        const bool twoButtons = !request.cancelText.isEmpty();
+        if (twoButtons)
+        {
+            auto *cancel = new Button{request.cancelText, panel};
+            cancel->setObjectName(QStringLiteral("messageDialogCancel"));
+            // 默认动作是取消：这些框都在问「要不要丢掉东西」，误按回车不该直接确认
+            cancel->setDefault(true);
+            buttons->addWidget(cancel);
+            QObject::connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+        }
 
         auto *accept = new Button{request.confirmText, panel};
         accept->setObjectName(QStringLiteral("messageDialogConfirm"));
         // 铺在对话框底上的 controlFill 与底只差一点：不补描边就只剩一串文字
         accept->setOutlineVisible(true);
-        accept->setDefault(false);
+        accept->setDefault(!twoButtons);
         accept->setDestructive(request.destructive);
         buttons->addWidget(accept);
 
-        QObject::connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
         QObject::connect(accept, &QPushButton::clicked, this, &QDialog::accept);
     }
 

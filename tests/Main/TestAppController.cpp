@@ -19,6 +19,7 @@
 #include "Gui/Annotation/AnnotationView.h"
 #include "Gui/BugReport/BugReportDialog.h"
 #include "Gui/Capture/CaptureOverlay.h"
+#include "Gui/Controls/MessageDialog.h"
 #include "Gui/Share/ShareDialog.h"
 #include "Gui/Steps/StepRecorderHud.h"
 #include "Gui/Steps/StepReviewWindow.h"
@@ -68,7 +69,6 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QRect>
@@ -780,24 +780,16 @@ namespace GyanisScribe
                 QObject::connect(driver.get(), &QTimer::timeout, driver.get(),
                                  [&answered]
                                  {
-                                     auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-                                     if (box == nullptr)
+                                     auto *dialog = qobject_cast<GyanisScribe::Gui::MessageDialog *>(QApplication::activeModalWidget());
+                                     if (dialog == nullptr)
                                      {
                                          return;
                                      }
-                                     QAbstractButton *decline = nullptr;
-                                     for (auto *button: box->findChildren<QAbstractButton *>())
-                                     {
-                                         if (button->text() == Base::uiText("暂不"))
-                                         {
-                                             decline = button;
-                                             break;
-                                         }
-                                     }
+                                     auto *decline = dialog->findChild<QPushButton *>(QStringLiteral("messageDialogCancel"));
                                      EXPECT_NE(decline, nullptr) << "记忆授权弹窗里没有「暂不」";
                                      if (decline == nullptr)
                                      {
-                                         box->reject();
+                                         dialog->reject();
                                      } else
                                      {
                                          decline->click();

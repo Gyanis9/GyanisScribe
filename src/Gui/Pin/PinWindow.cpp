@@ -23,6 +23,7 @@
 #include "Gui/Resources/IconProvider.h"
 #include "Gui/Controls/KeyStep.h"
 #include "Gui/Controls/Menu.h"
+#include "Gui/Controls/MessageDialog.h"
 #include "Platform/IPlatformIntegration.h"
 #include "Core/Settings/ISettingsStore.h"
 #include "Core/Settings/NamingRules.h"
@@ -45,7 +46,6 @@
 #include <QMovie>
 #include <QImageReader>
 #include <QInputDialog>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -2380,8 +2380,11 @@ namespace GyanisScribe::Gui
                                 setExactSize(scaled);
                                 return;
                             }
-                            QMessageBox::information(this, GyanisScribe::Base::uiText("自定义贴图尺寸"),
-                                                     GyanisScribe::Base::uiText("无法读取该尺寸：请按「宽x高」格式输入（例如 640x360），或输入倍率（例如 2x、50%）。"));
+                            GyanisScribe::Gui::MessageDialog::inform(
+                                this, {.title = GyanisScribe::Base::uiText("自定义贴图尺寸"),
+                                       .body  = GyanisScribe::Base::uiText(
+                                           "无法读取该尺寸：请按「宽x高」格式输入（例如 640x360），或输入倍率（例如 2x、50%）。"),
+                                       .confirmText = GyanisScribe::Base::uiText("知道了")});
                         });
 
         // 保存与「在文件夹中查看」是同一条路：后者在存下之后再打开那个目录，

@@ -55,6 +55,7 @@
 #include "Gui/Theme/Language.h"
 #include "Gui/Theme/ThemeManager.h"
 #include "Gui/Controls/FocusRing.h"
+#include "Gui/Controls/MessageDialog.h"
 #include "Gui/Controls/Toast.h"
 
 #include <QApplication>
@@ -66,7 +67,6 @@
 #include <QFileInfo>
 #include <QCursor>
 #include <QGuiApplication>
-#include <QMessageBox>
 #include <QMimeData>
 #include <QPageLayout>
 #include <QPainter>
@@ -1040,25 +1040,19 @@ namespace GyanisScribe::Main
 
     void AppController::showMemoryConsent()
     {
-        QMessageBox box{m_mainWindow.get()};
-        box.setWindowTitle(GyanisScribe::Base::uiText("开启截图记忆？"));
-        box.setIcon(QMessageBox::Question);
         // 四条分行的承诺：挤成一段长句时，读的人只会扫到第一行
         QStringList lines;
         lines << GyanisScribe::Base::uiText("仅索引主动截取的图像");
         lines << GyanisScribe::Base::uiText("只在本机");
         lines << GyanisScribe::Base::uiText("不上传、不录屏");
         lines << GyanisScribe::Base::uiText("可随时关闭并清空");
-        box.setText(lines.join(QChar{u'\n'}));
 
-        auto *enableButton  = box.addButton(GyanisScribe::Base::uiText("开启记忆"), QMessageBox::AcceptRole);
-        auto *declineButton = box.addButton(GyanisScribe::Base::uiText("暂不"), QMessageBox::RejectRole);
-        // 默认与 Esc 都落在「暂不」：顺手回车或按 Esc 不该替用户打开一个索引本机屏幕内容的库
-        box.setDefaultButton(declineButton);
-        box.setEscapeButton(declineButton);
-        box.exec();
+        // 默认与 Esc 都落在「暂不」，这是 MessageDialog 的固定规矩：顺手回车或按 Esc
+        // 不该替用户打开一个索引本机屏幕内容的库
+        const bool enabled = GyanisScribe::Gui::MessageDialog::confirm(
+            m_mainWindow.get(), {GyanisScribe::Base::uiText("开启截图记忆？"), lines.join(QChar{u'\n'}),
+                                 GyanisScribe::Base::uiText("开启记忆"), GyanisScribe::Base::uiText("暂不")});
 
-        const bool enabled = box.clickedButton() == enableButton;
         m_memory->resolveConsent(enabled);
         m_mainWindow->setMemoryEnabled(enabled);
     }

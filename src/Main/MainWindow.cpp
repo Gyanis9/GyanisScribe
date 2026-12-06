@@ -64,7 +64,6 @@
 #include <QLineEdit>
 #include <QList>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -1864,7 +1863,10 @@ namespace
                              const auto parsed = Core::parseRewindExclusions(edit->text());
                              if (!parsed)
                              {
-                                 QMessageBox::warning(edit, GyanisScribe::Base::uiText("排除名单无效"), QString::fromStdString(parsed.error().message));
+                                 GyanisScribe::Gui::MessageDialog::inform(
+                                    edit, {.title = GyanisScribe::Base::uiText("排除名单无效"),
+                                           .body = QString::fromStdString(parsed.error().message),
+                                           .confirmText = GyanisScribe::Base::uiText("知道了")});
                                  return;
                              }
                              if (auto written = settings.setValue(Core::kRewindExcludeProcesses, edit->text()); !written)

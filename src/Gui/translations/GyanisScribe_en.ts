@@ -2728,6 +2728,10 @@
             <translation>Close</translation>
         </message>
         <message>
+            <source>知道了</source>
+            <translation>Got it</translation>
+        </message>
+        <message>
             <source>关闭报告</source>
             <translation>Close report</translation>
         </message>
