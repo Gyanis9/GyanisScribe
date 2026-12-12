@@ -38,8 +38,9 @@ namespace GyanisScribe::Platform
 
         /**
          * @brief 取 Windows 能力表，见 IPlatformIntegration::capabilities()
-         * @return 全局热键、鼠标穿透、取前台窗口、枚举可见窗口与界面元素检测五项均为真；
-         *         会话通知按构造时 WTS 登记的实际结果填
+         * @return 除会话通知外的九项（全局热键、鼠标穿透、取前台窗口、枚举可见窗口、界面元素、开机自启动、步骤记录、
+         * 清场截图、捕获排除）
+         *         在 Windows 上恒为真；会话通知按构造时 WTS 登记的实际结果填，登记失败即为假
          */
         [[nodiscard]] PlatformCapabilities capabilities() const noexcept override;
 

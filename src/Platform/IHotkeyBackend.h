@@ -54,7 +54,9 @@ namespace GyanisScribe::Platform
         [[nodiscard]] virtual Base::Expected<void> unregisterHotkey(int identifier) = 0;
 
         /**
-         * @brief 注销本后端登记的全部热键，退出与重载配置前调用
+         * @brief 注销本后端登记的全部热键
+         * @note 幂等：重复调用与从未登记过都算成功。退出与重载配置之前必须调用一次，
+         *       否则已摘掉的组合键会一直被本进程占着，用户在其他程序里按不出来。
          */
         virtual void unregisterAll() = 0;
 

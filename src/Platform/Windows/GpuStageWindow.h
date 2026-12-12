@@ -47,10 +47,15 @@ namespace GyanisScribe::Platform::Windows
     /**
      * @brief D3D11 + DXGI flip-discard + D2D 的顶层 stage 窗
      * @details 只负责建窗、建设备/交换链、收帧上屏与显隐；不吃鼠标、不抢焦点、不设 owner。
+     *          构造只摆好一个尚未建窗的占位，窗口与设备要等 create() 成功才在：
+     *          因此建窗之前的 show()/setFrame() 一律返回 false，而不是抛异常。
      */
     class GpuStageWindow final
     {
     public:
+        /**
+         * @brief 建一个尚未建窗的对象：此时 isAvailable() 为 false，上屏之前要先调 create()
+         */
         GpuStageWindow();
 
         /// 析构：销毁窗口并释放设备，重复调用 destroy() 也安全
