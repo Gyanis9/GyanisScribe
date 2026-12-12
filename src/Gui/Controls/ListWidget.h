@@ -47,6 +47,14 @@ namespace GyanisScribe::Gui
         /// 容器底的可见描边这一档开没开（只给用例用）
         [[nodiscard]] bool outlineVisible() const noexcept;
 
+        /**
+         * @brief 设选中项左侧要不要补一条主色竖条
+         * @param visible true 表示选中项除了淡底再加一条左标识
+         * @details 设置导航这类只靠底色分层的列表需要它；直接转给本类自带的委托，
+         *          下拉弹层与其他列表不调就不受影响
+         */
+        void setSelectionBarVisible(bool visible);
+
     protected:
         /**
          * @brief 在控件自己的绘制事件里铺容器底

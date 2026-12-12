@@ -2046,6 +2046,9 @@ namespace GyanisScribe::Main
         m_nav->setFixedWidth(kNavColumnWidth);
         m_nav->setAccessibleName(GyanisScribe::Base::uiText("设置导航"));
         m_nav->setFrameShape(QFrame::NoFrame);
+        // 导航的选中项跟悬停项在浅深档只差一档明度，加一条左标识才能一眼看出现在哪一页；
+        // 下拉弹层与历史、记忆库的列表不跟着变，那些地方靠底色就够
+        nav->setSelectionBarVisible(true);
 
         // 导航行与页容器都在这一趟循环里生成：一处顺序，标签、图标与页内容不可能各自漂移
         for (const auto &choice: kPages)

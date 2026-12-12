@@ -56,6 +56,18 @@ namespace GyanisScribe::Gui
         return m_outlineVisible;
     }
 
+    void ListWidget::setSelectionBarVisible(const bool visible)
+    {
+        auto *delegate = qobject_cast<ItemDelegate *>(itemDelegate());
+        if (delegate == nullptr)
+        {
+            return;
+        }
+        delegate->setSelectionBarVisible(visible);
+        // 选中项的条子由委托画：开关变了得把已经缓存的项重画一道
+        viewport()->update();
+    }
+
     bool ListWidget::event(QEvent *event)
     {
         if (event->type() == QEvent::Paint)

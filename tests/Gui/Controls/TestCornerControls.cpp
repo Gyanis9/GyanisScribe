@@ -942,6 +942,54 @@ TEST_F(CornerControlsFixture, HighContrastSelectedItemKeepsTheAccentOutline)
 }
 
 /**
+ * @brief 钉住「选中项左侧补一条主色竖条」这个开关
+ * @details 设置导航的选中底是 accentSoft、悬停底是 hover，浅深档两者只差一档明度，
+ *          所以导航另配一条左竖条。开着的列表里，选中项靠左的十几个像素内必须出现主色，
+ *          未选中的那一项不许有；关掉之后同一块区域必须退回 accentSoft，
+ *          说明条子只跟着这个开关走，不是底色本身带出来的。
+ */
+TEST_F(CornerControlsFixture, ListWidgetSelectionBarMarksTheCurrentItem)
+{
+    const auto &palette = GyanisScribe::Gui::activePalette();
+
+    GyanisScribe::Gui::ListWidget list;
+    list.resize(200, 120);
+    list.addItem(QStringLiteral("第一项"));
+    list.addItem(QStringLiteral("第二项"));
+    list.setSelectionBarVisible(true);
+    list.setCurrentRow(0);
+    list.show();
+    QCoreApplication::processEvents();
+
+    // 条子画在项内左侧留白里：只在项的左沿到左沿加十来像素之间找，别扫到文字上
+    const auto hasBar = [&palette](const QImage &image, const QRect &item)
+    {
+        for (int x = item.left(); x <= item.left() + 10; ++x)
+        {
+            if (image.pixelColor(x, item.center().y()) == palette.accent)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const QRect selected = list.visualItemRect(list.item(0));
+    const QRect plain    = list.visualItemRect(list.item(1));
+    ASSERT_FALSE(selected.isEmpty());
+    ASSERT_FALSE(plain.isEmpty());
+
+    QImage image = list.viewport()->grab().toImage();
+    EXPECT_TRUE(hasBar(image, selected)) << "选中项左侧没有主色竖条";
+    EXPECT_FALSE(hasBar(image, plain)) << "未选中的项也画了竖条";
+
+    list.setSelectionBarVisible(false);
+    QCoreApplication::processEvents();
+    image = list.viewport()->grab().toImage();
+    EXPECT_FALSE(hasBar(image, selected)) << "关掉开关后选中项还留着竖条";
+}
+
+/**
  * @brief 钉住输入类控件的连续曲率填充
  * @details 宿主铺红底：控件中心必须是 controlFill，左上角必须露出宿主色，
  *          后者说明方角没有填满——圆角路径画在控件自己的矩形里。

@@ -31,6 +31,16 @@ namespace GyanisScribe::Gui
             painter->setRenderHint(QPainter::Antialiasing, true);
             Core::paintContinuousCorner(*painter, QRectF{opt.rect}, Core::cornerShapeFor(Core::CornerRole::Compact), selected ? activePalette().accentSoft : activePalette().hover,
                                         border);
+            // 导航的选中项在底上再压一条左竖条：这一案例里淡底与悬停底只差一档，靠色阶分不出「现在在哪一页」。
+            // 画在文字之前：条子压在图标上就成了遮挡
+            if (m_selectionBarVisible && selected && activeThemeKind() != ThemeKind::HighContrast)
+            {
+                const QRectF bar{static_cast<qreal>(opt.rect.left() + kSpacingTiny), static_cast<qreal>(opt.rect.top() + kSpacingTiny), static_cast<qreal>(kSpacingHairline),
+                                 static_cast<qreal>(opt.rect.height() - 2 * kSpacingTiny)};
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(activePalette().accent);
+                painter->drawRoundedRect(bar, kSpacingHairline / 2.0, kSpacingHairline / 2.0);
+            }
             painter->restore();
         }
         // 样式表不在时基类按 HighlightedText 画选中项文字，那一支是压在主色上的浅色，落到 accentSoft 上读不出
@@ -38,6 +48,15 @@ namespace GyanisScribe::Gui
         // 选中底已经画过：把 Highlight 画刷清空，基类才不会在圆角底上再补一块方角
         opt.palette.setBrush(QPalette::Highlight, Qt::NoBrush);
         QStyledItemDelegate::paint(painter, opt, index);
+    }
+
+    void ItemDelegate::setSelectionBarVisible(const bool visible)
+    {
+        if (m_selectionBarVisible == visible)
+        {
+            return;
+        }
+        m_selectionBarVisible = visible;
     }
 
     void ItemDelegate::prepareOption(QStyleOptionViewItem &option, const QModelIndex &index) const

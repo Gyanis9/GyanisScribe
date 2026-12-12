@@ -43,6 +43,14 @@ namespace GyanisScribe::Gui
          */
         void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override;
 
+        /**
+         * @brief 设选中项左侧要不要补一条主色竖条
+         * @param visible true 表示选中项除了淡底再加一条左标识
+         * @details 设置导航只靠 accentSoft 底分不出选中与悬停，两者在浅深档只差一档明度；
+         *          默认关着：下拉弹层与其他列表的选中项靠底色就够，加条只会多一层噪声
+         */
+        void setSelectionBarVisible(bool visible);
+
     protected:
         /**
          * @brief 在画高亮与文字之前调整绘制参数
@@ -52,5 +60,8 @@ namespace GyanisScribe::Gui
          * @param index 项在模型里的下标
          */
         virtual void prepareOption(QStyleOptionViewItem &option, const QModelIndex &index) const;
+
+    private:
+        bool m_selectionBarVisible = false; ///< 选中项左侧是否补一条主色竖条
     };
 } // namespace GyanisScribe::Gui
