@@ -217,11 +217,14 @@ namespace
      * @param parent 内容列
      * @param title 分组标题；空表示这一张不摆标题
      * @return 卡体与其中的表单
-     * @details 分组用比页面卡浅一档的 mutedFill 区分层级，不额外描边：深色档那圈边会显脏
+     * @details 分组用比页面卡浅一档的 mutedFill 区分层级，再收一圈随主题的描边：浅色与深色档下
+     *          mutedFill 与页卡的明度差只有 1.05:1 上下，仅靠底色分不出卡片边界，高对比度档下两者
+     *          更是同一个纯白，不描边分组整块消失。
      */
     SettingsSection makeSettingsSection(QWidget *parent, const QString &title)
     {
         auto *card   = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Panel, GyanisScribe::Gui::SurfaceFillRole::MutedFill, parent};
+        card->setOutlineVisible(true);
         auto *layout = new QVBoxLayout{card};
         layout->setContentsMargins(GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium,
                                    GyanisScribe::Gui::kSpacingMedium);
