@@ -144,6 +144,8 @@ namespace GyanisScribe::Gui
         m_thumbnailCache.setMaxCost(kThumbnailCacheBudgetBytes);
 
         auto *root = new QVBoxLayout{this};
+        // 行距跟着设置页走：默认的 6px 让这一页的两排控件彼此贴得更紧，看着比同一窗口里的其他页密
+        root->setSpacing(kSpacingSmall);
 
         // 顶部横幅：功能未开启、识别不可用与数据库错误都挤在这一条里，正常时整条收起
         auto *bannerSurface = new SurfaceWidget{Core::CornerRole::Panel, SurfaceFillRole::Surface, this};
@@ -291,12 +293,15 @@ namespace GyanisScribe::Gui
         m_icons.applyIcon(*m_excludeButton, "Block");
         footer->addWidget(m_excludeButton);
 
-        m_clearButton = new Button{Base::uiText("清空索引"), this};
-        m_clearButton->setObjectName(QStringLiteral("memoryClear"));
-        m_clearButton->setToolTip(m_clearButton->text());
-        m_clearButton->setAccessibleName(m_clearButton->text());
-        m_icons.applyIcon(*m_clearButton, "Eraser");
-        footer->addWidget(m_clearButton);
+        auto *clear   = new Button{Base::uiText("清空索引"), this};
+        m_clearButton = clear;
+        clear->setObjectName(QStringLiteral("memoryClear"));
+        clear->setToolTip(clear->text());
+        clear->setAccessibleName(clear->text());
+        m_icons.applyIcon(*clear, "Eraser");
+        // 清空索引是整个记忆库唯一会丢东西的动作：走危险档，与页脚另外三枚分开
+        clear->setDestructive(true);
+        footer->addWidget(clear);
 
         m_searchTimer = new QTimer{this};
         m_searchTimer->setSingleShot(true);

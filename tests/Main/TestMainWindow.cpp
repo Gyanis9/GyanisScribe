@@ -2704,6 +2704,44 @@ TEST_F(MainWindowFixture, CompactSettingsLayoutHasANarrowerFloor)
 }
 
 /**
+ * @brief 钉住只有一两行的页不会把卡片拉满视口
+ * @details 滚动区会把自己的子件拉到视口高，主题页只有一张单选卡、文字识别页只有两张，
+ *          卡片被拉满就是几百像素的空白底，看着像内容没加载出来。判据分开两头：
+ *          稀疏页的卡片必须矮于视口，快捷键页四十来行仍旧撑满并可滚动。
+ */
+TEST_F(MainWindowFixture, SparsePagesDoNotStretchTheirCardToTheViewport)
+{
+    makeWindow();
+    m_window->setTrayMenuAvailable(true);
+
+    struct Case
+    {
+        MainWindowPage page;
+        bool           sparse;
+        const char    *label;
+    };
+    const Case cases[] = {{MainWindowPage::Theme, true, "主题"}, {MainWindowPage::Ocr, true, "文字识别"}, {MainWindowPage::Hotkey, false, "快捷键"}};
+
+    for (const auto &one: cases)
+    {
+        m_window->open(one.page);
+        QCoreApplication::processEvents();
+        auto *scroll = qobject_cast<QScrollArea *>(m_window->findChild<QStackedWidget *>()->currentWidget());
+        ASSERT_NE(scroll, nullptr) << one.label << " 没有滚动区";
+        auto *card = scroll->widget();
+        ASSERT_NE(card, nullptr) << one.label << " 没有卡片";
+        if (one.sparse)
+        {
+            EXPECT_LT(card->height(), scroll->viewport()->height()) << one.label << " 的卡片被拉到了视口高，底下留着一片空白底";
+        }
+        else
+        {
+            EXPECT_GE(card->height(), scroll->viewport()->height()) << one.label << " 的内容比视口高，卡片不该被收矮";
+        }
+    }
+}
+
+/**
  * @brief 钉住设置窗不会被缩到内容宽以下
  * @details 横向滚动条是关着的：窗口一旦窄于表单内容，右侧字段会被直接裁掉且没有任何提示。
  *          这条先把窗口压到 320×240，确认几何被最小尺寸钳住；再逐页量每个字段的右缘，

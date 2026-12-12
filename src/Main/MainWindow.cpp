@@ -276,6 +276,9 @@ namespace
 
         layout->addWidget(content, 0, Qt::AlignLeft);
         layout->addStretch();
+        // 页面卡按内容收高：滚动区会把卡片拉到视口高，主题、文字识别这类只有一两行的页就剩几百像素的空白底，
+        // 空白落在卡片外由窗口底承担，卡片边界才跟着内容走
+        page->setSizePolicy(QSizePolicy::Policy::Preferred, QSizePolicy::Policy::Maximum);
         return first.form;
     }
 
@@ -3304,6 +3307,8 @@ namespace GyanisScribe::Main
         auto *page = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Card, GyanisScribe::Gui::SurfaceFillRole::Surface, this};
         page->setHighContrastBorder(true);
         auto *inner = new QVBoxLayout{page};
+        // 与表单页同一条内距：默认的 9px 会让这一页的工具条比导航旁边的正文多贴出去
+        inner->setContentsMargins(GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium);
         m_memory    = new GyanisScribe::Gui::MemoryView{m_memoryIndex, m_icons, page};
         inner->addWidget(m_memory);
 
@@ -3481,6 +3486,8 @@ namespace GyanisScribe::Main
         contentLayout->addWidget(status);
         layout->addWidget(content, 0, Qt::AlignLeft);
         layout->addStretch();
+        // 与表单页同一条：这一页内容也不高，卡片不该被滚动区拉到满屏
+        page->setSizePolicy(QSizePolicy::Policy::Preferred, QSizePolicy::Policy::Maximum);
         return page;
     }
 

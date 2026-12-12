@@ -3,6 +3,7 @@
 #include "Core/Memory/DuplicateHash.h"
 #include "Core/Memory/MemoryIndex.h"
 #include "Core/Memory/MemoryTypes.h"
+#include "Gui/Controls/Button.h"
 #include "Gui/Controls/ListWidget.h"
 #include "Gui/Controls/MessageDialog.h"
 #include "Gui/Memory/ImportProgressDialog.h"
@@ -781,6 +782,28 @@ TEST_F(MemoryViewFixture, EmptyIndexExposesImportAndClearExits)
     clear->click();
     EXPECT_EQ(clears, 0) << "空索引还去弹确认框";
     EXPECT_NE(message.indexOf(QStringLiteral("空")), -1) << message.toStdString();
+}
+
+/**
+ * @brief 钉住「清空索引」落在危险档，页脚另外两枚留在普通档
+ * @details 清空索引是整个记忆库唯一会丢东西的动作，页脚四枚按钮又挨在一排：
+ *          不靠危险档分开，它就和「导入」「排除应用」同一副面孔。
+ */
+TEST_F(MemoryViewFixture, ClearIndexStandsInTheDangerFamily)
+{
+    auto view = makeView();
+    view.refresh();
+
+    const auto destructiveOf = [&view](const char *objectName)
+    {
+        const auto *button = dynamic_cast<const GyanisScribe::Gui::Button *>(buttonOf(view, QString::fromLatin1(objectName)));
+        return button != nullptr && button->destructive();
+    };
+
+    ASSERT_NE(dynamic_cast<const GyanisScribe::Gui::Button *>(buttonOf(view, QStringLiteral("memoryClear"))), nullptr) << "页脚没有清空索引入口";
+    EXPECT_TRUE(destructiveOf("memoryClear")) << "清空索引没走危险档";
+    EXPECT_FALSE(destructiveOf("memoryExclude")) << "排除应用跟着清空一起变红";
+    EXPECT_FALSE(destructiveOf("memoryImport")) << "导入跟着清空一起变红";
 }
 
 /**
