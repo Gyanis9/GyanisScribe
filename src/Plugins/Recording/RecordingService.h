@@ -220,7 +220,7 @@ namespace GyanisScribe::Plugins
         /**
          * @brief 把这一帧序列交给工作线程编码
          * @param config 本轮参数的快照：期间重新开一轮会覆盖成员那份，编码要用的是这一次的格式与码率
-         * @param frameDirectory 这一轮的帧目录，同上按快照带过去
+         * @param frameDirectory 这一轮的帧目录：与 config 一样按快照带过去，编码期间重开一轮也不会指到新目录
          * @param frames 帧数，估编码超时与算达成帧率用
          * @param recordedDurationMs 这一轮录了多久，毫秒（暂停不计）：与帧数一起决定成品按什么帧率铺开
          * @param audioWav 中间 wav，空表示本轮没取声

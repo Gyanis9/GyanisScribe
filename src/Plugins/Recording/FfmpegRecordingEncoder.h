@@ -57,7 +57,8 @@ namespace GyanisScribe::Plugins
         [[nodiscard]] static int encodeTimeoutMs(int frameRate, int frameCount);
 
         /**
-         * @brief 帧序列 → 成品，见 Core::IRecordingEncoder::encode()
+         * @brief 起 ffmpeg 进程把帧序列压成成品文件，MP4 走一遍、GIF 走两遍，并核成品非空；
+         * 接口语义见 Core::IRecordingEncoder::encode()
          * @details 重写 Core::IRecordingEncoder::encode()：起一次 ffmpeg，先探编码器再按达成帧率铺开画面；
          *          GIF 走两遍（调色板与编码），MP4 走一遍。
          * @param config 录屏参数

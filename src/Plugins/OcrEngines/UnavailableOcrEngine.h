@@ -36,31 +36,31 @@ namespace GyanisScribe::Plugins
         ~UnavailableOcrEngine() override;
 
         /**
-         * @brief 后端显示名，见 Core::IOcrEngine::name()
+         * @brief 固定交回显示名「无可用识别后端」，让人一眼看出本机缺后端；接口语义见 Core::IOcrEngine::name()
          * @return 「无可用识别后端」
          */
         [[nodiscard]] QString name() const override;
 
         /**
-         * @brief 可用性，见 Core::IOcrEngine::isAvailable()
+         * @brief 恒交回假：这份桩本身的存在就是「本机没有后端」；接口语义见 Core::IOcrEngine::isAvailable()
          * @return 恒为 false
          */
         [[nodiscard]] bool isAvailable() const override;
 
         /**
-         * @brief 不可用原因，见 Core::IOcrEngine::unavailableReason()
+         * @brief 原样交回构造时传进来的那句话，不做改写；接口语义见 Core::IOcrEngine::unavailableReason()
          * @return 构造时给的那句话
          */
         [[nodiscard]] QString unavailableReason() const override;
 
         /**
-         * @brief 可选语言，见 Core::IOcrEngine::supportedLanguages()
+         * @brief 恒交回空表：没有后端就没有可声明的语言；接口语义见 Core::IOcrEngine::supportedLanguages()
          * @return 空列表：没有后端就没有语言可言
          */
         [[nodiscard]] QStringList supportedLanguages() const override;
 
         /**
-         * @brief 识别，见 Core::IOcrEngine::recognize()
+         * @brief 不碰入参，直接按构造时给的原因回 DependencyMissing；接口语义见 Core::IOcrEngine::recognize()
          * @param image 待识别图，本实现不使用
          * @param language 语言标签，本实现不使用
          * @return 恒为失败：DependencyMissing + 构造时给的原因

@@ -57,32 +57,32 @@ namespace GyanisScribe::Plugins
         ~PpOcrOnnxEngine() override;
 
         /**
-         * @brief 后端显示名，见 Core::IOcrEngine::name()
+         * @brief 固定交回显示名「PaddleOCR」，不随模型目录或运行库状态变；接口语义见 Core::IOcrEngine::name()
          * @return 「PaddleOCR」
          */
         [[nodiscard]] QString name() const override;
 
         /**
-         * @brief 可用性，见 Core::IOcrEngine::isAvailable()
+         * @brief 读构造期查出的可用位，三个模型文件与运行库都在位才为真；接口语义见 Core::IOcrEngine::isAvailable()
          * @return true 表示三个模型文件都在、非空，且运行库与接口表都取到了
          */
         [[nodiscard]] bool isAvailable() const override;
 
         /**
-         * @brief 不可用原因，见 Core::IOcrEngine::unavailableReason()
+         * @brief 交回构造期记下的那句原因，不在这里重新检查模型；接口契约见 Core::IOcrEngine::unavailableReason()
          * @return 中文「原因 + 替代做法」；可用时为空串
          */
         [[nodiscard]] QString unavailableReason() const override;
 
         /**
-         * @brief 可选语言，见 Core::IOcrEngine::supportedLanguages()
+         * @brief 可用时交回 zh-Hans 与 en 两种标签，不可用时交空表；接口语义见 Core::IOcrEngine::supportedLanguages()
          * @return 模型在位时返回 zh-Hans 与 en；不在位时为空表
          * @note 只有识别模型吃这份中英混合字表（检测模型不用字表），两种语言标签走同一条识别路径
          */
         [[nodiscard]] QStringList supportedLanguages() const override;
 
         /**
-         * @brief 识别，见 Core::IOcrEngine::recognize()
+         * @brief 先判图尺寸、后端可用性与语言标签，再进 ONNX 会话做检测与识别；接口语义见 Core::IOcrEngine::recognize()
          * @param image 待识别图（物理像素），返回的方框就在这一张图的坐标系里
          * @param language 语言标签，空串按默认语言
          * @return 成功返回结果（一行都没认出来也算成功）

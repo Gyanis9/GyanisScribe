@@ -63,14 +63,16 @@ namespace GyanisScribe::Plugins
         [[nodiscard]] int framesFromDxgi() const noexcept;
 
         /**
-         * @brief 抓一块屏幕，见 Core::IScreenCaptureSource::grabScreen()
+         * @brief 按屏名或光标所在屏从桌面重复取一帧，等不到新帧就交回上一张，抓不到时回落 Qt；
+         * 接口语义见 Core::IScreenCaptureSource::grabScreen()
          * @param screenName 目标屏幕名；空串表示光标所在那块
          * @return 成功返回整帧；拿不到 DXGI 帧时回落 Qt 那一份并把原因记进日志
          */
         [[nodiscard]] Base::Expected<Base::CapturedImage> grabScreen(const QString &screenName) const override;
 
         /**
-         * @brief 抓一帧，不等新的画面变化，见 Core::IScreenCaptureSource::tryGrabScreen()
+         * @brief 以 0 超时取这一格已就绪的帧，静态画面直接交缓存，抓不到时仍回落 Qt；
+         * 接口语义见 Core::IScreenCaptureSource::tryGrabScreen()
          * @param screenName 目标屏幕名；空串表示光标所在那块
          * @return 成功返回当前或最近一帧；首帧未就绪或抓不到时返回原因
          * @details 以 0 超时取帧，静态画面直接交回缓存帧；DXGI 不可用时回落 Qt，那一次仍会阻塞。
@@ -79,13 +81,15 @@ namespace GyanisScribe::Plugins
         [[nodiscard]] Base::Expected<Base::CapturedImage> tryGrabScreen(const QString &screenName) const override;
 
         /**
-         * @brief 0 超时抓帧不阻塞，见 Core::IScreenCaptureSource::supportsNonBlockingGrab()
+         * @brief 声明实时取景那条入口不会阻塞，因为那条入口从不回落 Qt；
+         * 接口语义见 Core::IScreenCaptureSource::supportsNonBlockingGrab()
          * @return 恒真：主路径走 DXGI 的 0 超时取帧，静态画面直接交缓存
          */
         [[nodiscard]] bool supportsNonBlockingGrab() const noexcept override;
 
         /**
-         * @brief 实时取景用的一帧，见 Core::IScreenCaptureSource::tryGrabScreenNonBlocking()
+         * @brief 实时取景只走 DXGI 的 0 超时取帧，拿不到就交回原因而不回落 Qt；
+         * 接口语义见 Core::IScreenCaptureSource::tryGrabScreenNonBlocking()
          * @param screenName 目标屏幕名；空串表示「光标所在那块」
          * @return 成功返回当前或最近一帧；DXGI 拿不到时交回原因，不回落 Qt
          * @details 回落 Qt 的那一次抓帧会阻塞界面线程，正好毁掉实时取景要保的流畅；
@@ -94,14 +98,16 @@ namespace GyanisScribe::Plugins
         [[nodiscard]] Base::Expected<Base::CapturedImage> tryGrabScreenNonBlocking(const QString &screenName) const override;
 
         /**
-         * @brief 抓一个窗口，见 Core::IScreenCaptureSource::grabWindow()
+         * @brief 把窗口句柄原样转给内置的 Qt 抓帧来源，本类不参与取窗口像素；
+         * 接口语义见 Core::IScreenCaptureSource::grabWindow()
          * @param windowHandle 平台窗口句柄
          * @return 转发给 Qt 那一份的结果
          */
         [[nodiscard]] Base::Expected<Base::CapturedImage> grabWindow(quintptr windowHandle) const override;
 
         /**
-         * @brief 取鼠标指针形状，见 Core::IScreenCaptureSource::grabCursor()
+         * @brief 把屏名转给内置的 Qt 抓帧来源取指针形状与落点，本类不参与；
+         * 接口语义见 Core::IScreenCaptureSource::grabCursor()
          * @param screenName 与同一次抓屏传的同一个屏名
          * @return 转发给 Qt 那一份的结果
          */
