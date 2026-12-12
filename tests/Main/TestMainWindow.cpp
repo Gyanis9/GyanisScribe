@@ -936,7 +936,12 @@ namespace
         }
     }
 
-    TEST_F(MainWindowFixture, SettingsContentColumnIsCenteredInTheCard)
+    /**
+     * @brief 钉住内容列从卡片的内边距起排
+     * @details 宽窗下居中会在内容列两侧各留出八十来像素，页卡看着瘦、正文看着漂；
+     *          这条量通用页内容列的左缘，它应当落在卡片内边距上，而不是两侧等宽的居中留白上
+     */
+    TEST_F(MainWindowFixture, SettingsContentColumnStartsAtTheCardsPadding)
     {
         makeWindow();
         m_window->open(MainWindowPage::General);
@@ -950,18 +955,19 @@ namespace
 
         const int leftMargin  = content->mapTo(card, QPoint{0, 0}).x();
         const int rightMargin = card->width() - content->mapTo(card, QPoint{content->width(), 0}).x();
-        EXPECT_NEAR(leftMargin, rightMargin, 2) << "内容列没有在卡片里居中：" << leftMargin << " vs " << rightMargin;
+        EXPECT_NEAR(leftMargin, GyanisScribe::Gui::kSpacingLarge, 2) << "内容列没有贴着卡片的左内边距：" << leftMargin;
+        EXPECT_GT(rightMargin, leftMargin) << "内容列又被居中了：两侧留白 " << leftMargin << " vs " << rightMargin;
     }
 
     /**
      * @brief 钉住关于页与表单页共用同一列内容网格
      * @details 关于页此前用自己的默认边距（内容左缘比表单页小一圈），翻页时正文左跳 7px；
-     *          这条量「关于页第一个正文控件的左缘」与「通用页标签控件的左缘」相等。
+     *          两页如今都从卡片的内边距起排，这条量两页内容列的左缘都落在同一条并且等于边距。
      */
     TEST_F(MainWindowFixture, AboutPageSharesTheFormsContentGrid)
     {
         makeWindow();
-        const auto contentCenteredInCard = [this](const MainWindowPage page)
+        const auto contentStartsAtThePadding = [this](const MainWindowPage page)
         {
             m_window->open(page);
             QCoreApplication::processEvents();
@@ -977,12 +983,13 @@ namespace
             }
             const int leftMargin  = content->mapTo(card, QPoint{0, 0}).x();
             const int rightMargin = card->width() - content->mapTo(card, QPoint{content->width(), 0}).x();
-            EXPECT_NEAR(leftMargin, rightMargin, 2) << static_cast<int>(page) << " 的内容列没有在卡片里居中";
+            EXPECT_NEAR(leftMargin, GyanisScribe::Gui::kSpacingLarge, 2) << static_cast<int>(page) << " 的内容列没有贴着卡片的左内边距";
+            EXPECT_GT(rightMargin, leftMargin) << static_cast<int>(page) << " 的内容列又被居中了";
         };
 
-        // 关于页与表单页共用同一条居中内容列：两页的正文都从这一列起步，翻页时不横向跳
-        contentCenteredInCard(MainWindowPage::General);
-        contentCenteredInCard(MainWindowPage::About);
+        // 关于页与表单页共用同一条内容列：两页的正文都从卡片左边起排，翻页时不横向跳
+        contentStartsAtThePadding(MainWindowPage::General);
+        contentStartsAtThePadding(MainWindowPage::About);
     }
 
     /**

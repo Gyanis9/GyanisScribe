@@ -254,7 +254,8 @@ namespace
         layout->setContentsMargins(GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge);
         layout->setSpacing(0);
 
-        // 标题、说明与表单共用一条内容列，整列在卡片里居中：宽窗下不会全部挤在左边、右侧空一大片
+        // 标题、说明与表单共用一条内容列，从卡片左边起排：宽窗下居中会在内容列两侧各留出八十来像素，
+        // 页卡看着瘦、正文看着飘，翻页时整块正文还会跟着各页内容列宽左右挪
         auto *content = new QWidget{page};
         content->setObjectName(QStringLiteral("settingsPageContent"));
         auto *contentLayout = new QVBoxLayout{content};
@@ -273,7 +274,7 @@ namespace
         contentLayout->addWidget(first.card);
         first.form->setProperty(kSettingsContentProperty, QVariant::fromValue(static_cast<QObject *>(content)));
 
-        layout->addWidget(content, 0, Qt::AlignHCenter);
+        layout->addWidget(content, 0, Qt::AlignLeft);
         layout->addStretch();
         return first.form;
     }
@@ -3399,8 +3400,8 @@ namespace GyanisScribe::Main
         auto *page = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Card, GyanisScribe::Gui::SurfaceFillRole::Surface, this};
         page->setHighContrastBorder(true);
         auto *layout = new QVBoxLayout{page};
-        // 与表单页同一条内容网格：同样的居中内容列，翻到这一页正文不左跳
-        layout->setContentsMargins(GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium);
+        // 与表单页同一条内容网格：同样的边距、同样从卡片左边起排，翻到这一页正文不左跳
+        layout->setContentsMargins(GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge);
         layout->setSpacing(0);
 
         auto *content = new QWidget{page};
@@ -3475,7 +3476,7 @@ namespace GyanisScribe::Main
         // 左对齐到正文左缘：整宽按钮会把标签居中，看着像一条悬空的字
         contentLayout->addWidget(checkButton, 0, Qt::AlignLeft);
         contentLayout->addWidget(status);
-        layout->addWidget(content, 0, Qt::AlignHCenter);
+        layout->addWidget(content, 0, Qt::AlignLeft);
         layout->addStretch();
         return page;
     }
