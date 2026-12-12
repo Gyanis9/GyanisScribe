@@ -59,7 +59,9 @@ VC++ 运行库随包分发。可执行体导入 `MSVCP140.dll` 与 `VCRUNTIME140
 
 入口按全机建：`InstallDir` 在 `$PROGRAMFILES64` 下，`SetShellVarContext` 默认却是 `current`，只给执行安装的那个用户建快捷方式，同一台机器换个用户登录就找不到入口。安装段因此用 `SetShellVarContext all`，`$SMPROGRAMS` 与 `$DESKTOP` 解析到 `ProgramData` 与 `Public`；卸载段先按全机删一遍，再切回 `current` 删一遍——0.1.0 把入口建在用户目录里，少了这一步会留下指向空目录的入口。安装段同样先按 `current` 清一遍，从那一版升级上来桌面与开始菜单才各只有一个「智录」。
 
-上述测量针对更换 OCR 载荷之前的版本。当前 `scripts/WindowsPackage.ps1` 部署的是 `ppocr/` 三件模型与 `onnxruntime.dll`（随包清单以该脚本为准）；该版载荷的安装后自检尚未重新执行，待补测。
+上述测量早先针对更换 OCR 载荷之前的版本；换载荷之后按同一路数复测过：把安装器静默装到 `C:\Program Files\GyanisScribe`（全机入口），装完 60 个文件，把 `PATH` 收窄到只剩 `System32` 后跑 `--selftest`，退出码 0，日志里是「智录 0.1.1 启动」与「文字识别后端 PaddleOCR 就绪」；`ffmpeg.exe -version` 退出码同样 0。随后 `Uninstaller.exe /S` 退出码 0，安装目录、两条注册表键与四条快捷方式全清。
+
+当前 `scripts/WindowsPackage.ps1` 部署的是 `ppocr/` 三件模型与 `onnxruntime.dll`（随包清单以该脚本为准）。
 
 ## 验证与质量门禁
 
