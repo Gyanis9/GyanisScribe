@@ -711,13 +711,16 @@ namespace
     }
 
     /**
-     * @brief 钉住每一页的字段列都紧挨本页最长标签的右缘
-     * @details 列宽按页实测：短页不替长页背留白，同一页内所有字段仍然同线。
-     *          跨页不要求同一个 x——各页标签长度本来就不同，强行统一会把短页的字段推远。
+     * @brief 钉住所有表单页共用一列标签宽，字段列跨页同一条左缘
+     * @details 标签列宽按整窗取一次：逐页各收本页最长时，各页标签列能从 324 差到 410，
+     *          翻页时字段列跟着横向跳一截。代价是短页的字段离标签更远，换来翻页不横移。
      */
-    TEST_F(MainWindowFixture, SettingsFieldsFollowEachPagesLongestLabel)
+    TEST_F(MainWindowFixture, SettingsFieldsShareOneLabelColumnAcrossPages)
     {
         makeWindow();
+        // 全窗一列标签的基准：第一个非空标签宽，之后每页每张表单都拿它比
+        int sharedLabelWidth = -1;
+        int sharedFieldLeft  = -1;
         const auto pages = {MainWindowPage::General, MainWindowPage::Capture, MainWindowPage::Annotation, MainWindowPage::Pin,
                             MainWindowPage::Record,  MainWindowPage::Ocr,     MainWindowPage::Hotkey,     MainWindowPage::Theme};
         for (const auto page: pages)
@@ -728,26 +731,15 @@ namespace
             ASSERT_NE(scroll, nullptr);
             auto *card = scroll->widget();
             ASSERT_NE(card, nullptr);
-            // 标签列宽按整页实测：分组卡不改变同一页字段共线这一条
+            // 量的是内容列里的坐标：页卡宽度逐页不同，内容列又在页卡里居中，
+            // 按页卡算会把居中的那几像素算成「字段列漂移」
+            auto *content = card->findChild<QWidget *>(QStringLiteral("settingsPageContent"));
+            ASSERT_NE(content, nullptr) << static_cast<int>(page) << " 这一页没有内容列";
+            // 分组卡不改变「全窗一列标签」这一条：本页所有表单都得落同一档
             const auto forms = card->findChildren<QFormLayout *>();
             ASSERT_FALSE(forms.isEmpty());
 
-            int pageLabelWidth = 0;
-            for (auto *form: forms)
-            {
-                for (int row = 0; row < form->rowCount(); ++row)
-                {
-                    const auto *labelItem = form->itemAt(row, QFormLayout::LabelRole);
-                    if (labelItem != nullptr && labelItem->widget() != nullptr)
-                    {
-                        pageLabelWidth = std::max(pageLabelWidth, labelItem->widget()->sizeHint().width());
-                    }
-                }
-            }
-            ASSERT_GT(pageLabelWidth, 0) << "这一页没有标签列";
-
-            int firstFieldLeft = -1;
-            int pageRows       = 0;
+            int pageRows = 0;
             for (auto *form: forms)
             {
                 for (int row = 0; row < form->rowCount(); ++row)
@@ -759,15 +751,18 @@ namespace
                         continue;
                     }
                     const auto *label = labelItem->widget();
-                    EXPECT_EQ(label->width(), pageLabelWidth) << "第 " << row << " 行的标签没有收到本页最长一档";
-                    const int labelLeft = label->mapTo(card, QPoint{0, 0}).x();
-                    const int fieldLeft = fieldItem->widget()->mapTo(card, QPoint{0, 0}).x();
-                    EXPECT_EQ(fieldLeft, labelLeft + pageLabelWidth + form->horizontalSpacing()) << "第 " << row << " 行的字段没有紧接标签列右缘";
-                    if (firstFieldLeft < 0)
+                    if (sharedLabelWidth < 0)
                     {
-                        firstFieldLeft = fieldLeft;
+                        sharedLabelWidth = label->width();
+                        ASSERT_GT(sharedLabelWidth, 0) << "标签列没收到宽度";
                     }
-                    EXPECT_EQ(fieldLeft, firstFieldLeft) << "同一页里字段列左右跳了";
+                    EXPECT_EQ(label->width(), sharedLabelWidth) << static_cast<int>(page) << " 第 " << row << " 行的标签没跟全窗那一档对齐";
+                    const int fieldLeft = fieldItem->widget()->mapTo(content, QPoint{0, 0}).x();
+                    if (sharedFieldLeft < 0)
+                    {
+                        sharedFieldLeft = fieldLeft;
+                    }
+                    EXPECT_EQ(fieldLeft, sharedFieldLeft) << static_cast<int>(page) << " 第 " << row << " 行的字段没落在全窗同一条左缘";
                     ++pageRows;
                 }
             }

@@ -355,11 +355,12 @@ namespace
     }
 
     /**
-     * @brief 每页按本页最长的标签收标签列，并给字段列落上限
+     * @brief 全窗收一列标签宽，并给字段列落上限
      * @param stack 页容器，每一页是包着卡片的滚动区
      * @return 收好之后最宽一页的内容宽度
-     * @details 短页不替长页背留白：字段列紧挨本页最长标签的右缘，翻页时各页字段可以不在同一 x，
-     *          但同一页内必须同线。字段先设上限再量页宽，最宽的那一页决定窗口最小宽。
+     * @details 标签列取所有页里最长的一档：逐页各收本页最长时，各页标签列宽能从 324 差到 410，
+     *          翻页时字段列跟着横向跳一截。代价是短页的字段离标签更远，换来翻页不横移。
+     *          字段先设上限再量页宽，最宽的那一页决定窗口最小宽。
      */
     int applySettingsFormMetrics(QStackedWidget &stack)
     {
@@ -367,7 +368,7 @@ namespace
         {
             QWidget             *page         = nullptr; ///< 这一页的卡片
             QWidget             *content      = nullptr; ///< 居中内容列；视图页没有
-            int                  labelWidth   = 0;       ///< 本页标签列宽
+            int                  labelWidth   = 0;       ///< 标签列宽，合完之后全窗同宽
             bool                 hasWideField = false;   ///< 本页有占满字段列的宽字段
             bool                 hasRowField  = false;   ///< 本页有落整行宽度的那一档字段（热键框、带行内按钮的行）
             QList<QFormLayout *> forms;                  ///< 本页表单，通常一张
@@ -399,7 +400,7 @@ namespace
                 continue;
             }
 
-            // 每页各按本页最长的一条标签收列：短页不替长页背那块留白，字段紧挨标签列的右缘
+            // 先按本页最长的一条标签量，全窗取一档的合并在这一趟之后
             int labelWidth = 0;
             for (auto *form: forms)
             {
@@ -412,8 +413,6 @@ namespace
                     }
                 }
             }
-            // 上限只在文案再长回去时生效：作用域写回行标签那天，标签列会把整页内容列一起顶宽
-            labelWidth = std::min(labelWidth, GyanisScribe::Gui::kLabelColumnMaximumWidth);
 
             // 字段按类型实测：数字框与下拉各自在本页取统一宽，长文本类才占满 340。
             // 短选项的下拉与三四位数的数字框不再被字段列拉长，右侧的空白随之消失
@@ -450,6 +449,19 @@ namespace
                 }
             }
             pages.push_back(PageMetrics{.page = page, .content = content, .labelWidth = labelWidth, .hasWideField = hasWideField, .hasRowField = hasRowField, .forms = forms});
+        }
+
+        // 标签列也按整窗取一档：各页跟着最宽的那一页对齐，字段列因此跨页同一条左缘
+        int labelWidth = 0;
+        for (const auto &metrics: pages)
+        {
+            labelWidth = std::max(labelWidth, metrics.labelWidth);
+        }
+        // 上限只在文案再长回去时生效：作用域写回行标签那天，标签列会把整页内容列一起顶宽
+        labelWidth = std::min(labelWidth, GyanisScribe::Gui::kLabelColumnMaximumWidth);
+        for (auto &metrics: pages)
+        {
+            metrics.labelWidth = labelWidth;
         }
 
         // 四档宽度全部按整窗取：数字框一档、下拉框一档、长文本一档、带行内按钮的整行一档。
@@ -3222,6 +3234,8 @@ namespace GyanisScribe::Main
         auto *page = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Card, GyanisScribe::Gui::SurfaceFillRole::Surface, this};
         page->setHighContrastBorder(true);
         auto *inner = new QVBoxLayout{page};
+        // 视图页与表单页同一条内距：默认的 9px 让这一页的工具条比表单页的正文多贴出去
+        inner->setContentsMargins(GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium);
         m_history   = new GyanisScribe::Gui::HistoryView{m_historyStore, GyanisScribe::Core::policyFromSettings(m_settings), m_icons, page};
         inner->addWidget(m_history);
 
