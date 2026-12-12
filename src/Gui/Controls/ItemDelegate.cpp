@@ -37,9 +37,8 @@ namespace GyanisScribe::Gui
             {
                 const QRectF bar{static_cast<qreal>(opt.rect.left() + kSpacingTiny), static_cast<qreal>(opt.rect.top() + kSpacingTiny), static_cast<qreal>(kSpacingHairline),
                                  static_cast<qreal>(opt.rect.height() - 2 * kSpacingTiny)};
-                painter->setPen(Qt::NoPen);
-                painter->setBrush(activePalette().accent);
-                painter->drawRoundedRect(bar, kSpacingHairline / 2.0, kSpacingHairline / 2.0);
+                // 竖条是 2px 宽的胶囊：圆角与仓内其他自绘件同走连续曲率，不在调用点写圆角半径
+                Core::paintContinuousCorner(*painter, bar, Core::cornerShapeFor(Core::CornerRole::Handle, bar.size()), activePalette().accent, QPen{Qt::NoPen});
             }
             painter->restore();
         }
