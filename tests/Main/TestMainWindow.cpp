@@ -2794,6 +2794,12 @@ TEST_F(MainWindowFixture, PathEditorsShareTheFormFieldLeftEdge)
         ASSERT_NE(path, nullptr) << one.pathAccessibleName;
         ASSERT_NE(reference, nullptr) << one.referenceAccessibleName;
         EXPECT_EQ(path->mapTo(card, QPoint(0, 0)).x(), reference->mapTo(card, QPoint(0, 0)).x()) << one.pathAccessibleName << " 没和上下字段列对齐";
+        // 字段窄到装不下整条路径，末尾又不给省略号：完整路径只在提示里，提示还得跟着改写刷新
+        const QString probe = QStringLiteral("C:/audit/probe-path");
+        path->setText(probe);
+        EXPECT_NE(path->toolTip().indexOf(probe), -1) << one.pathAccessibleName << " 的提示里没有完整路径";
+        path->setText(probe + QStringLiteral("x"));
+        EXPECT_NE(path->toolTip().indexOf(path->text()), -1) << one.pathAccessibleName << " 的提示没跟着路径改写刷新";
     }
 }
 
@@ -2927,7 +2933,10 @@ TEST_F(MainWindowFixture, ActionBarLandsEveryVisibleTrayEntrySomewhere)
     // 总数也要同解：多出来的按钮或菜单项意味着表和条散开了
     EXPECT_EQ(primaryCount, 3) << "顶层只留截图、贴图、录屏三个动作";
     EXPECT_EQ(static_cast<int>(buttons.size()), primaryCount) << "动作条上的按钮数与表里顶层条目数不一致";
-    EXPECT_EQ(static_cast<int>(menuActions.size()), secondaryCount) << "「更多」里的条目数与表里其余条目数不一致";
+    // 分隔线是表里空条目的落点，不算条目；数它们会把「行为对不对」和「有几条线」混成一件事
+    const auto labeled = std::count_if(menuActions.begin(), menuActions.end(), [](const QAction *action) { return !action->isSeparator(); });
+    EXPECT_EQ(static_cast<int>(labeled), secondaryCount) << "「更多」里的条目数与表里其余条目数不一致";
+    EXPECT_GE(static_cast<int>(menuActions.size()), secondaryCount) << "分隔线把条目盖掉了";
     ASSERT_FALSE(firstPrimaryLabel.isEmpty()) << "表里一条顶层主操作都没有，这条用例就什么都没判";
 
     // 按下去要出来的就是它那一个动作：接错一格就是「点了截图却开始录屏」

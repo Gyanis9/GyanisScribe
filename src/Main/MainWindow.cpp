@@ -588,7 +588,14 @@ namespace
         editor->setCursorPosition(0);
         editor->setClearButtonEnabled(false);
         editor->setAccessibleName(title);
-        editor->setToolTip(GyanisScribe::Base::uiText("%1。留空表示使用默认目录。").arg(title));
+        // 字段宽按字段列定死，长路径在 340px 里只露出前小半截且不带省略号；提示里带完整路径，
+        // 改一个字就跟着刷新，免得提示停在打开这一页时的那一条
+        const auto refreshPathToolTip = [editor, title]
+        {
+            editor->setToolTip(GyanisScribe::Base::uiText("%1。留空表示使用默认目录。当前：%2").arg(title, editor->text().isEmpty() ? GyanisScribe::Base::uiText("(默认)") : editor->text()));
+        };
+        refreshPathToolTip();
+        QObject::connect(editor, &QLineEdit::textChanged, editor, [refreshPathToolTip] { refreshPathToolTip(); });
 
         auto *browse = new GyanisScribe::Gui::Button{GyanisScribe::Base::uiText("浏览…"), row};
         // 分组卡底是 mutedFill，浅深档的 controlFill 铺在上面只差 1.05:1，不补边就只剩一串字
@@ -2372,7 +2379,12 @@ namespace GyanisScribe::Main
             const auto action = entry.action;
             if (!action)
             {
-                // 表里的分隔线在这一条上没有对应物：分格由行距自己管
+                // 表里的空条目是族与族之间的分界，托盘菜单照它摆分隔线，收进「更多」的十几条也一样。
+                // 只在菜单里已经有条目时插：开头的空条目只会让第一项与窗口边距之间多出一条线
+                if (!moreMenu->actions().isEmpty())
+                {
+                    moreMenu->addSeparator();
+                }
                 continue;
             }
             if (*action == GyanisScribe::App::TrayAction::OpenSettings || *action == GyanisScribe::App::TrayAction::OpenAbout || *action == GyanisScribe::App::TrayAction::Quit)
@@ -2417,6 +2429,14 @@ namespace GyanisScribe::Main
                 auto          *item = moreMenu->addAction(screenLabels[index]);
                 QObject::connect(item, &QAction::triggered, this, [this, name] { emit captureScreenRequested(name); });
             }
+        }
+
+        // 表里最后那一格空条目落在「退出」前，而退出不进这条菜单：不收回来的话，
+        // 「更多」的底边会吊着一条后面什么都没有的线
+        const auto trailingSeparator = !moreMenu->actions().isEmpty() && moreMenu->actions().constLast()->isSeparator();
+        if (trailingSeparator)
+        {
+            moreMenu->removeAction(moreMenu->actions().constLast());
         }
 
         auto *more = new GyanisScribe::Gui::ToolButton{bar};
