@@ -30,6 +30,8 @@ namespace GyanisScribe::Core
         /**
          * @brief 显示名，见 AnnotationTool::displayName()
          * @return 「画笔」
+         * @details 重写基类纯虚接口：名字只在本类给出，工具栏与工具提示都按这一份显示；高亮共用同一条折线绘制入口，
+         * 但名字各占一格。
          */
         [[nodiscard]] QString displayName() const override;
 
@@ -76,8 +78,10 @@ namespace GyanisScribe::Core
 
         /**
          * @brief 落定判据，见 AnnotationTool::shapeIsUsable()
-         * @param shape 在途图形
-         * @return true 至少两个采样点
+         * @param shape 在途图形，本判据只看 points 的个数
+         * @return true 至少两个采样点；只有一个点（点了一下没划动）或没有点时为假
+         * @details 重写基类接口：基类按外接框判，原地一点外接框为零也一样落不下；
+         *          但两个相邻采样点会被 update() 滤掉重合，所以「点数够」就等于「划出过一段路」。
          */
         [[nodiscard]] bool shapeIsUsable(const AnnotationShape &shape) const override;
 

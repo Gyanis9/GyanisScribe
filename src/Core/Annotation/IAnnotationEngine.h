@@ -34,6 +34,9 @@ namespace GyanisScribe::Core
 
     /**
      * @brief 一条被选中的图形
+     * @details 选中只记「哪一档工具的哪一条」，不持有图形副本：图形被撤销、改样式或旋转之后，
+     *          同一对下标仍指向同一块内容，界面不必逐次换指针。shapeIndex 为 -1 表示「这一档没有选中」，
+     *          空选择因此不会与「选中了第 0 条」混淆。
      */
     struct AnnotationSelection
     {

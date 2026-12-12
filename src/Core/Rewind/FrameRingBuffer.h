@@ -68,8 +68,11 @@ namespace GyanisScribe::Core
         void reconfigure(int bufferSeconds, int frameRate, int memoryBudgetMb);
 
     private:
+        /// 按数据指针去重后的编码像素总字节：未变帧与上一帧共用同一份数据，不去重会把占用算成两倍
         [[nodiscard]] qint64 uniquePixelBytes() const;
+        /// 全部缩略图占的字节；缩略图各自持有一份，不与像素共用
         [[nodiscard]] qint64 thumbnailBytes() const;
+        /// 按时间上限与内存预算从旧到新淘汰；至少留一帧，留不下由追加方撤回并报错
         void                 evictUntilWithinLimits();
 
         std::deque<RewindFrameSample> m_samples;

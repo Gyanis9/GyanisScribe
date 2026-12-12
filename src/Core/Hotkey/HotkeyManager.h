@@ -124,6 +124,8 @@ namespace GyanisScribe::Core
         [[nodiscard]] std::optional<std::size_t> customIndexForIdentifier(int identifier) const;
 
         /// 一项目前真正登记在册的记录
+        /// @details 表里的每一条都必须是后端此刻真收下的组合：登记失败的那条不入表，
+        ///          否则下一轮恢复会拿一个从未生效过的组合去往回装。
         struct ActiveBinding
         {
             std::optional<QString> token;       ///< 自定义绑定的功能标识；固定动作没有这一格
@@ -131,6 +133,9 @@ namespace GyanisScribe::Core
         };
 
         /// 恢复旧组合的结果
+        /// @details 三档对应三种后续处理：NoPrevious 不入册、Restored 写进新表并回写配置、
+        ///          Failed 只记日志。Failed 与 NoPrevious 不能合并——前者说明用户刚改的这一格被拒，
+        ///          该提示；后者说明这一项本来就不存在，提示了反而是噪音。
         enum class RestoreOutcome
         {
             NoPrevious, ///< 上一轮没有这一条，或这个编号上已经换成别的功能
@@ -139,6 +144,8 @@ namespace GyanisScribe::Core
         };
 
         /// 恢复旧组合时交回的结果
+        /// @details 与 RestoreOutcome 分开携带旧组合，是因为「恢复了什么」与「恢复成没成」
+        ///          要分别用：失败时也要能说出原本那一颗键是什么，写日志与提示都得靠它。
         struct RestoreResult
         {
             RestoreOutcome    outcome = RestoreOutcome::NoPrevious; ///< 恢复结果

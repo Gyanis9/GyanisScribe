@@ -236,7 +236,19 @@ namespace GyanisScribe::Core
          * @details 重写基类接口：界面只拿到矩形，不需要认识工具与图形记录。
          */
         [[nodiscard]] std::optional<QRect> selectionBounds() const override;
+        /**
+         * @brief 全部落定图形的包围盒并集，见 IAnnotationEngine::contentBounds()
+         * @return 各图形外框的并集；一条图形都没有时返回空
+         * @details 重写基类接口：逐工具遍历，外框仍由各工具按自己那一档判据算，引擎只负责合并；
+         *          在途图形不在其中——那一只走 pendingStrokeBounds()，两者分开界面才能只刷新笔迹扫过的一块。
+         */
         [[nodiscard]] std::optional<QRect> contentBounds() const override;
+        /**
+         * @brief 在途图形占住的那一块，见 IAnnotationEngine::pendingStrokeBounds()
+         * @return 当前工具在途笔迹的外框再按笔宽外扩；没有在途图形或当前工具取不到时返回空
+         * @details 重写基类接口：外扩这一圈由引擎补——工具给的只是按点与矩形算的包围盒，
+         *          线宽、箭头笔头、高亮加宽都画在框外，不外扩的话界面按这里刷新会切出一条残影。
+         */
         [[nodiscard]] std::optional<QRect> pendingStrokeBounds() const override;
 
         /**

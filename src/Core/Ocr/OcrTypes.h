@@ -20,6 +20,9 @@ namespace GyanisScribe::Core
 
     /**
      * @brief 一个被认出的词
+     * @details 方框与传给后端的那张图同一坐标系（物理像素）：本层不认识 DPI，换算成画布逻辑坐标
+     *          由调用方按截图倍比做。text 保留后端原样，不在这里做空白折叠或去噪，
+     *          后处理一改，调用方就没法区分「识别错了」与「被清洗过」。
      */
     struct OcrWord
     {
@@ -29,6 +32,9 @@ namespace GyanisScribe::Core
 
     /**
      * @brief 一行识别结果
+     * @details words 保持后端给出的从左到右顺序，本层不重排：行内顺序一旦被改，
+     *          下游按词框排版（Markdown 的缩进与列表）就失去了原始依据。
+     *          boundingBox 是整行的外接框，含行内空白，与各词的框不是简单相加关系。
      */
     struct OcrLine
     {
@@ -46,6 +52,9 @@ namespace GyanisScribe::Core
 
     /**
      * @brief 一次识别的完整结果
+     * @details 一行都没认出来也是成功结果（isEmpty() 为真），与「识别失败」是两件事：
+     *          失败走的是 Base::Expected 的错误通道，界面据「空结果」说「没找到文字」、
+     *          据错误说「识别没跑成」，两种提示不能混。
      */
     struct OcrResult
     {

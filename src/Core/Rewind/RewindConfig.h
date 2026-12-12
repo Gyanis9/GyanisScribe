@@ -43,6 +43,9 @@ namespace GyanisScribe::Core
     inline constexpr int kRewindMaximumExclusionTextLength = 2048;
 
     /// 回溯配置；字节预算目前固定，不暴露设置项
+    /// @details 时长与帧率都有上下限（见本文件的几个 kMinimum/kMaximum），越界值在读取时就退回缺省，
+    ///          不夹取：夹取会让「我明明填了 60 秒」显示成 30 秒而没有任何说明。
+    ///          excludedProcesses 在读取时已转小写去重，使用方可以按原样比对。
     struct RewindConfig
     {
         bool        enabled       = false;                       ///< 是否开启

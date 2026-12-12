@@ -53,6 +53,7 @@ namespace GyanisScribe::Core
         [[nodiscard]] int frameRate() const noexcept;
 
     private:
+        /// 第 index 帧的理论到期毫秒：按起点加 n×1000/帧率现算，不累加，长跑也不攒舍入误差
         [[nodiscard]] qint64 dueMsFor(int index) const noexcept;
 
         int    m_frameRate;   ///< 目标帧率

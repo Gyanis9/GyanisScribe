@@ -23,6 +23,8 @@ namespace GyanisScribe::Core::Privacy
 
     /**
      * @brief 一次静态图打码的产物
+     * @details image 是独立副本，与入参不共享像素：调用方可以把它挂到任何地方，不会回头改掉原图。
+     *          appliedCount 只数真正画上去的框，被夹掉或退化的不计，界面据此说明「打了几处」。
      */
     struct RedactedImage
     {

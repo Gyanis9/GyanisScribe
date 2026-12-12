@@ -32,6 +32,8 @@ namespace GyanisScribe::Core
         /**
          * @brief 显示名，见 AnnotationTool::displayName()
          * @return 「放大镜」
+         * @details 重写基类纯虚接口：名字只在本类给出，工具栏与工具提示都按这一份显示；插图是展示件，
+         * 名字里也不带「源框」这类实现说法。
          */
         [[nodiscard]] QString displayName() const override;
 

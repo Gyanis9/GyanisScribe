@@ -75,6 +75,11 @@ namespace GyanisScribe::Core
     class AnnotationTool
     {
     public:
+        /**
+         * @brief 构造工具并记下它管哪一类图形
+         * @param kind 工具种类：之后本工具只在这一档里建图形、做命中，别的种类由引擎分给对应工具
+         * @details 只记种类，不建图形：颜色、线宽、字号先取这里的默认值，等第一次落笔才生成第一条。
+         */
         explicit AnnotationTool(ToolKind kind);
         virtual ~AnnotationTool() = default;
 

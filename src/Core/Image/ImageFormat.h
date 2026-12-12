@@ -32,7 +32,12 @@ namespace GyanisScribe::Core
         Webp, ///< 有损，同画质比 JPG 更小，且支持透明
     };
 
-    /// 一档保存格式：存进配置的 token、设置页标签，与文件名后缀（三者必须同解）
+    /**
+     * @brief 一档保存格式：存进配置的 token、设置页标签，与文件名后缀（三者必须同解）
+     * @details 三者同解是这一格唯一的约束：token 是配置里的真源，label 是设置页显示，
+     *          extension 既是文件名后缀也是交给 Qt 的格式名。任一处单独改动，
+     *          都会出现「设置页选的是 JPG、落盘却是 .png」这类事后才发现的分叉。
+     */
     struct ImageFormatChoice
     {
         ImageFormat      format;    ///< 这一档

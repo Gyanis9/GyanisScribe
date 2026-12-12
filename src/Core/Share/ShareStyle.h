@@ -105,6 +105,8 @@ namespace GyanisScribe::Core
 
     /**
      * @brief 一套命名的样式，内置与自定义共用这一形状
+     * @details 内置与自定义只差 id 的来历：内置是写死的短 id，自定义带 custom- 前缀，于是删了再加也不会撞上旧记录；
+     * 排序与选中都认 id，name 只用于显示。
      */
     struct ShareTemplate
     {

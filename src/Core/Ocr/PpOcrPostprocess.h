@@ -19,6 +19,9 @@ namespace GyanisScribe::Core
 
     /**
      * @brief 一个检测文本框
+     * @details rect 已按 unclipRatio 外扩并夹回图像范围：外扩给紧贴文字的框留出边距，
+     *          夹回保证下游裁图不越界。score 取连通域内的概率均值，只用来按置信度过滤，不参与排序——
+     *          阅读顺序由位置决定，拿分数排会把同一行里的词打乱。
      */
     struct PpOcrTextBox
     {
@@ -28,6 +31,9 @@ namespace GyanisScribe::Core
 
     /**
      * @brief 识别网络的解码结果
+     * @details text 已按 CTC 规则合并重复步并去掉 blank，长度短于 timeSteps 是正常的；
+     *          confidence 只统计真正输出的字符步，没有字符时留 0——它表示「这次没认到字」，
+     *          而不是「认得很差」，调用方不要拿它与阈值比。
      */
     struct PpOcrDecodedText
     {

@@ -38,6 +38,10 @@ namespace GyanisScribe::Core
         [[nodiscard]] QByteArray finish() const;
 
     private:
+        /// 一个待写出的条目：本地头与中央目录两处都要用这几格
+        /// @details crc 在 addFile 阶段就算好，本地头与中央目录两处靠它写出同一个值；
+        ///          偏移不记在这里：finish() 边写边用一个局部表累出每条的真实偏移，本字段因此始终是 0。
+        /// @note offset 目前没有读写方，是收口逻辑搬家时留下的一格；删它要等下一次动这一处。
         struct Entry
         {
             QByteArray name;       ///< 包内路径

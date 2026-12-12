@@ -44,6 +44,8 @@ namespace GyanisScribe::Core
     [[nodiscard]] QRect captureRegionFor(CaptureKind kind, const Base::CapturedImage &image, const QRect &screenGeometry);
 
     /// 刷新截图这一按的结论
+    /// @details 四种结论各自对应一句用户提示，判定次序固定为「长图 → 缺区域 → 尺寸不符」：
+    ///          先判长图是因为长图的尺寸往往恰好对上，而它根本没法按区域重抓。
     enum class RefreshDisposition
     {
         Allowed,       ///< 可以按记账的区域重抓

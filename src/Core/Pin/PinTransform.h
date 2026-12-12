@@ -250,6 +250,8 @@ namespace GyanisScribe::Core
 
     /**
      * @brief 贴边换算的结果
+     * @details 两个字段是一起算出来的：矩形已经夹进可用区并吸好边，调用方不必再夹一次；边记的是「实际贴上的那条」，
+     * None 表示没够近任何一条，此时矩形就是夹回来的结果。
      */
     struct EdgeSnap
     {

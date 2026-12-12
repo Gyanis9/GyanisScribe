@@ -16,6 +16,9 @@ namespace GyanisScribe::Core
 
     /**
      * @brief 从起点指向终点的箭头；shape.doubleHeaded 为真时两端各有一个箭头，shape.arrowReversed 为真时终点那头不再画头（箭头指回起点）
+     * @details 只取前两个点，两点定一支箭。头长是线宽乘图形自己的档位，再按杆长折半封顶，免得短箭头上长出比杆还长的头；
+     *          两翼顶点给尖角，斜切会把 60° 的翼尖削掉一块；杆只画到头底边，否则杆端会从三角中间冒出来。
+     *          两个开关同时打开时双向优先，反向那一档被盖住。命中只量到杆那一段的距离，两翼张开的三角不额外放宽。
      */
     class ArrowTool : public AnnotationTool
     {

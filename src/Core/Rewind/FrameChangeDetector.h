@@ -17,6 +17,9 @@
 namespace GyanisScribe::Core
 {
     /// 一帧的轻量指纹
+    /// @details 只留 64×36 灰度缩略：判「变没变」看的是版面动静，细枝末节放大到缩略图上就看不出来，
+    ///          而按原尺寸存一帧要多占几百倍内存。cacheKey 直接取 QImage 的数据键，
+    ///          同一块像素重复送进来时据此短路，不必再算一次缩略。
     struct FrameFingerprint
     {
         QSize      size;            ///< 原图尺寸

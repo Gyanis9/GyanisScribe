@@ -16,6 +16,8 @@ namespace GyanisScribe::Core
 
     /**
      * @brief 椭圆（框住的区域是外接矩形）
+     * @details 拖出来的外接矩形定形状，只描边不填充：框住的内容要能看清，填充会把它盖掉。
+     *          命中判据按轮廓那一圈算，外接框的四个空心角不算命中。
      */
     class EllipseTool : public AnnotationTool
     {
@@ -28,6 +30,8 @@ namespace GyanisScribe::Core
         /**
          * @brief 显示名，见 AnnotationTool::displayName()
          * @return 「椭圆」
+         * @details 重写基类纯虚接口：名字只在本类给出，工具栏与工具提示都按这一份显示；没有可省的分支，
+         * 直接交回固定中文名。
          */
         [[nodiscard]] QString displayName() const override;
 

@@ -45,6 +45,8 @@ namespace GyanisScribe::Core
         /**
          * @brief 从文本解析组合
          * @param text 形如 Ctrl+Alt+A 的文本，大小写与首尾空格不影响解析
+         * @param allowBareKeys 「允许单键当全局热键」那一格开着时传真：放行的只有「必须带修饰键」这一条，
+         * 按键本身仍须落在下面的固定词表里
          * @return 成功返回组合本体
          * @return 失败返回 InvalidArgument，文案点名是哪一段读不出来、以及支持的写法
          * @note 修饰键与按键都只认固定词表：字母取 A-Z、数字取 0-9、功能键取 F1-F24、再加 Space。

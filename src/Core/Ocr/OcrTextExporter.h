@@ -29,6 +29,7 @@ namespace GyanisScribe::Core
     /**
      * @brief 导出成 JSON
      * @param result 识别结果
+     * @param imageSize 原图尺寸，原样写进 imageSize 字段：方框坐标只在原图坐标系里对得上号
      * @return 缩进 JSON 文本：language、averageConfidence、lines[words[text,boundingBox]]
      * @note averageConfidence 在后端给不出这一路读数时是 null，不是 0
      * @note 方框按 x/y/width/height 四个整数存，坐标是原图那一个坐标系：

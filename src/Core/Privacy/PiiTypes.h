@@ -17,6 +17,9 @@ namespace GyanisScribe::Core::Privacy
 
     /**
      * @brief 可识别的敏感信息类型
+     * @details 每一档对应一条独立的匹配规则（号码格式、邮箱、IP 或条码检测）。种类只用来向用户
+     *          解释「哪一类信息被检出」，不参与打码本身：打码一律按命中的物理框整块盖掉，
+     *          因此新增一档只需补规则与中文名，不必碰打码路径。
      */
     enum class PiiKind
     {

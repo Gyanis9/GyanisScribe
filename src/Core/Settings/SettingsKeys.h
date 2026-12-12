@@ -1,4 +1,12 @@
-// 键名常量表：设置里的键只在「有真实消费方」时才登记在这一处，调用点不许写字面量
+/**
+ * @file SettingsKeys.h
+ * @brief 设置键名的常量表：每个键只在有真实消费方时才登记在这里
+ * @author Gyanis
+ * @date 2026-10-09
+ * @version 0.0.1
+ * @copyright Copyright (c) . All rights reserved.
+ */
+
 #pragma once
 
 #include <string_view>
@@ -286,7 +294,8 @@ namespace GyanisScribe::Core
     inline constexpr std::string_view kRecordAudioMicrophoneEnabled        = "Record/AudioMicrophoneEnabled";
     inline constexpr bool             kDefaultRecordAudioMicrophoneEnabled = true;
 
-    /// 录屏是否取系统声音这一路（默认开）；语义同上一项
+    /// 录屏是否取系统声音这一路（默认开）；关掉只是本轮不带这一路，动不了下面的设备选择；
+    /// 读端在 RecordingCoordinator::makeConfig，写端在设置的录屏页与录屏工具栏
     inline constexpr std::string_view kRecordAudioSystemSoundEnabled        = "Record/AudioSystemSoundEnabled";
     inline constexpr bool             kDefaultRecordAudioSystemSoundEnabled = true;
 

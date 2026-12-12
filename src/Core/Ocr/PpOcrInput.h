@@ -30,6 +30,8 @@ namespace GyanisScribe::Core
 
     /**
      * @brief 一张可以直接喂给 ONNX 模型的输入张量
+     * @details 宽高与两个缩放比一起带回来，是因为检测网络的输出要按比例换算回原图：补边把宽高撑大了，
+     * 直接用张量尺寸除会算偏。
      * @note 数值按通道平面排开：先是 B 通道整幅，再 G，再 R，与 PaddleOCR 训练时的内存布局一致
      */
     struct PpOcrTensor

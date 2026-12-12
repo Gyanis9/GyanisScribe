@@ -24,7 +24,12 @@ namespace GyanisScribe::Core
     /// 一轮录屏的最长时长缺省值，秒：十分钟够录一段操作说明，也远不到把磁盘写满
     inline constexpr int kDefaultMaximumDurationSeconds = 600;
 
-    /// 录什么：整屏、选区还是一个窗口
+    /**
+     * @brief 录什么：整屏、选区还是一个窗口
+     * @details 三种取帧来源不同：整屏按屏几何、选区按屏幕内的逻辑矩形、窗口按平台句柄，
+     *          各自的必填参数也不一样（见 RecorderConfig 的各格）。校验时分档判，
+     *          不做「缺哪个补哪个」的推断——补出来的区域会录到用户没框的地方。
+     */
     enum class RecordMode
     {
         FullScreen, ///< 整块屏幕
@@ -32,7 +37,12 @@ namespace GyanisScribe::Core
         Window,     ///< 一个平台窗口
     };
 
-    /// 输出容器：MP4 走 H.264，GIF 走两遍调色板
+    /**
+     * @brief 输出容器：MP4 走 H.264，GIF 走两遍调色板
+     * @details 两条编码路线没有共用参数：GIF 不带音轨（见 outputFormatCarriesAudio）、
+     *          帧率上限更低、也不认码率档。因此格式定不下来就不能开录，
+     *          猜错的那一种会把已经抓完的帧按错的容器压出去且无从还原。
+     */
     enum class OutputFormat
     {
         Mp4, ///< 适合长片段，体积小
@@ -142,7 +152,12 @@ namespace GyanisScribe::Core
      */
     [[nodiscard]] Base::Expected<int> parseMaximumDurationSetting(int stored);
 
-    /// 一档录制范围：存进配置的 token，与设置页显示的中文标签
+    /**
+     * @brief 一档录制范围：存进配置的 token，与设置页显示的中文标签
+     * @details token 是配置里的真源，label 是设置页显示，iconName 供下拉格子取图标；
+     *          三者与 RecordMode 一一对应，顺序即下拉顺序。新增一档要同时补三处，
+     *          只补 token 会让那一档在界面上没有名字与图标。
+     */
     struct RecordScopeChoice
     {
         RecordMode       mode;     ///< 这一档对应的录法
@@ -174,7 +189,11 @@ namespace GyanisScribe::Core
      */
     [[nodiscard]] Base::Expected<RecordMode> parseRecordScope(const QString &stored);
 
-    /// 一档输出格式：存进配置的 token，与设置页显示的中文标签
+    /**
+     * @brief 一档输出格式：存进配置的 token，与设置页显示的中文标签
+     * @details 与 RecordScopeChoice 同一套约定：token 是配置真源，label 是界面显示，
+     *          顺序即下拉顺序。格式词表只有这一处，解析、显示与编码路线都按它对齐。
+     */
     struct RecordFormatChoice
     {
         OutputFormat     format; ///< 这一档存成什么容器
