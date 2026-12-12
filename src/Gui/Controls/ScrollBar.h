@@ -64,6 +64,8 @@ namespace GyanisScribe::Gui
         /**
          * @brief 滚动条的建议尺寸
          * @return 竖直方向 10x120，水平方向 120x10 逻辑像素
+         * @details 重写 QScrollBar::sizeHint()：原生尺寸由样式表按平台算出，厚薄不一；
+         *          本类自绘轨道与手柄，粗细与长度都取固定值，布局按它留位才不会随样式表跳动。
          */
         [[nodiscard]] QSize sizeHint() const override;
 

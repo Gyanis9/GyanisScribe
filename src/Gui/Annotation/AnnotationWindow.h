@@ -340,6 +340,10 @@ namespace GyanisScribe::Gui
         /**
          * @brief 键盘事件：查 shortcutActionFor 并执行
          * @param event 按键事件
+         * @details 重写 QWidget::keyPressEvent()，按三步分派：空格且无修饰键是临时抓手，
+         *          只认按下的第一下，自动重复的不算；序号工具下 +/-/= 改下一个编号、0 重置；
+         *          其余先查快捷键表，没命中再按工具快捷键换工具，都换不掉才交回 QWidget。
+         *          换工具与执行动作失败只记日志不中断，一次按键失败不该让整个界面卡住。
          */
         void keyPressEvent(QKeyEvent *event) override;
 

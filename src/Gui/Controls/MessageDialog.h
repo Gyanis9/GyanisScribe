@@ -16,6 +16,9 @@ namespace GyanisScribe::Gui
 {
     /**
      * @brief 一个确认框要说的全部内容
+     * @details 与 MessageDialog 的两个静态入口一一对应：confirm 要两枚按钮（cancelText 必须非空），
+     *          inform 只给一枚（cancelText 留空）。destructive 只换确认键的危险档配色，
+     *          不改文案语义，也不改按钮次序——取消仍在左、仍是默认。
      */
     struct MessageDialogRequest
     {
@@ -68,6 +71,8 @@ namespace GyanisScribe::Gui
 
         /**
          * @brief 析构确认弹窗
+         * @details 本类没有要在关闭前主动做的事：子控件与成员按声明逆序释放即可，因此定义处不写函数体，
+         *          只写成 `= default`；真需要收尾（例如主动关窗、落盘）时改这里，而不是让调用方去补。
          */
         ~MessageDialog() override;
 

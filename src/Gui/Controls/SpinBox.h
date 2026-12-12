@@ -44,6 +44,8 @@ namespace GyanisScribe::Gui
         /**
          * @brief 窗口尺寸变化时把两枚按钮重新贴到右缘
          * @param event 尺寸事件
+         * @details 重写 QSpinBox::resizeEvent()：基类只摆原生箭头，而箭头已被隐藏且在布局之外，
+         *          这里按 kStepperWidth 把两枚自绘按钮贴到右缘、上下各占一半，高度一变就得重摆。
          */
         void resizeEvent(QResizeEvent *event) override;
 

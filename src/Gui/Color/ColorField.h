@@ -59,7 +59,12 @@ namespace GyanisScribe::Gui
          */
         void setColor(const QColor &color);
 
-        /// 色域的首选尺寸：方块按宽度铺满，色相条固定占右边一条
+        /**
+         * @brief 色域的首选尺寸：方块按宽度铺满，色相条固定占右边一条
+         * @details 重写 QWidget::sizeHint()：宽度撑到常量 232，色相条占右边固定的一条，
+         *          方块吃掉剩下的宽度——高度不随内容变，免得窗口拉伸时方块被压成扁条。
+         * @return 宽 232、高 160 的建议尺寸，与绘制时的取景框同一组常量
+         */
         [[nodiscard]] QSize sizeHint() const override;
 
     signals:
@@ -70,40 +75,82 @@ namespace GyanisScribe::Gui
         void colorChanged(const QColor &color);
 
     protected:
-        /// 画方块、色条与两个手柄
+        /**
+         * @brief 画方块、色条与两个手柄
+         * @param event 绘制事件，本实现不使用其载荷
+         * @details 重写 QWidget::paintEvent()：整块现画，不铺背景图也不缓存——颜色一变就得整块重画，
+         *          缓存反而多一条失效路径。聚焦描边也画在这一处。
+         */
         void paintEvent(QPaintEvent *event) override;
 
-        /// 按落在方块还是色条决定这一拖改哪一格
+        /**
+         * @brief 按落在方块还是色条决定这一拖改哪一格
+         * @param event 鼠标事件
+         * @details 重写 QWidget::mousePressEvent()：只有左键才开始拖，其余键交回基类。
+         *          落在方块或色条上才认这一拖，落在两者之间什么都不改——那里本来就没有可拖的东西。
+         */
         void mousePressEvent(QMouseEvent *event) override;
 
-        /// 拖拽中跟着指针改
+        /**
+         * @brief 拖拽中跟着指针改
+         * @param event 鼠标事件
+         * @details 重写 QWidget::mouseMoveEvent()：没在拖的时候原样交回基类；在拖就继续按当前这一格改，
+         *          指针移出方块边界也照改并夹到边界值——出界松手时颜色不该停在中途。
+         */
         void mouseMoveEvent(QMouseEvent *event) override;
 
-        /// 松开手，结束这一拖
+        /**
+         * @brief 松开手，结束这一拖
+         * @param event 鼠标事件
+         * @details 重写 QWidget::mouseReleaseEvent()：左键把拖拽档清回无，之后的移动不再改颜色；
+         *          选色在这一拖的每一步已经发生过，这里不再补发一次 colorChanged。
+         */
         void mouseReleaseEvent(QMouseEvent *event) override;
 
-        /// 方向键：左右改饱和度、上下改明度
+        /**
+         * @brief 方向键：左右改饱和度、上下改明度
+         * @param event 键盘事件
+         * @details 重写 QWidget::keyPressEvent()：按住 Shift 每步 16、否则每步 1，粗调细调共用一套键位。
+         *          改完发 colorChanged 并重画；其余按键交回基类，给窗口级快捷键留路。
+         */
         void keyPressEvent(QKeyEvent *event) override;
 
-        /// 进入时换成十字光标
+        /**
+         * @brief 进入时换成十字光标
+         * @param event 进入事件，本实现不使用其载荷
+         * @details 重写 QWidget::enterEvent()：只换光标形状，十字暗示这里能按像素挑位置；不改变绘制也不发信号。
+         */
         void enterEvent(QEnterEvent *event) override;
 
-        /// 离开时还原光标
+        /**
+         * @brief 离开时还原光标
+         * @param event 离开事件，本实现不使用其载荷
+         * @details 重写 QWidget::leaveEvent()：把光标交回默认，免得挪到别的控件上还是十字。
+         */
         void leaveEvent(QEvent *event) override;
 
-        /// 聚焦时重画描边
+        /**
+         * @brief 聚焦时重画描边
+         * @param event 焦点事件，本实现不使用其载荷
+         * @details 重写 QWidget::focusInEvent()：只重画，让描边亮起来表明键盘也能改这里的值；
+         *          键位处理仍在 keyPressEvent，这里不做转交。
+         */
         void focusInEvent(QFocusEvent *event) override;
 
-        /// 失焦时重画描边
+        /**
+         * @brief 失焦时重画描边
+         * @param event 焦点事件，本实现不使用其载荷
+         * @details 重写 QWidget::focusOutEvent()：把描边收回常态，与聚焦时的重画对称。
+         */
         void focusOutEvent(QFocusEvent *event) override;
 
     private:
         /// 指针落在方块、色条还是外面
         enum class Zone
         {
-            None,
-            Square,
-            Hue,
+            None,   ///< 没落在可拖的两片里，这一拖不改颜色
+            Square, ///< 方块：同时改饱和度与明度
+            Hue,    ///< 色条：只改色相
         };
 
         /// 方形色域那一片（不含色条）

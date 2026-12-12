@@ -21,7 +21,11 @@ namespace GyanisScribe::Gui
      */
     inline constexpr int kLargestThumbnailDevicePixelRatio = 3;
 
-    /// 一次缩略图解码的产物；界面线程只拿它组装图标与写缓存
+    /**
+     * @brief 一次缩略图解码的产物；界面线程只拿它组装图标与写缓存
+     * @details 三档一起产出：用完再按屏幕补别的档位，就要为同一张图反复回读像素。
+     *          它们不值得各拆一个结构——界面线程只把三档全塞进一张多分辨率图标里。
+     */
     struct DecodedThumbnail
     {
         QImage oneX;                        ///< 96 见方

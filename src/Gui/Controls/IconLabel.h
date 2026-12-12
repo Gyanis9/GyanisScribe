@@ -47,6 +47,8 @@ namespace GyanisScribe::Gui
         /**
          * @brief 图标与文字并排所需的建议尺寸
          * @return 内嵌那一排的总尺寸
+         * @details 重写 QLabel::sizeHint()：基类只按自己那份文字算，看不见并排塞进来的图标子控件，
+         *          照它报的宽度会让标签列的图标压到字上。
          */
         [[nodiscard]] QSize sizeHint() const override;
 

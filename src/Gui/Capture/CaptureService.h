@@ -73,13 +73,16 @@ namespace GyanisScribe::Gui
         CaptureService &operator=(const CaptureService &) = delete;
 
         /**
-         * @brief 抓一块屏幕，见 Core::ICaptureService::captureFullScreen()
+         * @brief 抓一块屏幕并把整帧交给标注层，接口语义见 Core::ICaptureService::captureFullScreen()
          * @param screenName 目标屏幕名，空串取光标所在那块
+         * @details 抓的是整帧，抓成后再顺带做一份全屏冻屏（区域按屏内 0,0 记，屏名与缩放比跟帧走）
+         *          交给标注层用，标注层因此不必再抓一次屏。交付前按这一轮的「含指针」档决定是否把指针画进成品；
+         *          抓帧失败的原因原样交回，不在这里补一个按 0 处理的形状。
          */
         void captureFullScreen(const QString &screenName = {}) override;
 
         /**
-         * @brief 抓指定区域，见 Core::ICaptureService::captureRegion()
+         * @brief 抓指定区域、按设置切圆角、记账后交付，接口语义见 Core::ICaptureService::captureRegion()
          * @param logicalRegion 该屏内的逻辑矩形
          * @param screenName 目标屏幕名，空串取光标所在那块
          * @details 重写基类接口：先抓整帧再裁选区，成功后才把选区写进配置——
@@ -98,8 +101,10 @@ namespace GyanisScribe::Gui
         [[nodiscard]] Base::Expected<Base::CapturedImage> grabRegionNow(const QRect &logicalRegion, const QString &screenName = {});
 
         /**
-         * @brief 抓一个窗口，见 Core::ICaptureService::captureWindow()
+         * @brief 抓一个窗口原样交出、不裁剪也不合成指针，接口语义见 Core::ICaptureService::captureWindow()
          * @param windowHandle 平台窗口句柄
+         * @details 平台抓到什么就交什么：不裁剪、不做圆角、也不合成鼠标指针——指针落点要按窗口左上角换算，
+         *          而抓别人的窗口时那份逻辑几何拿不齐，硬画只会把指针画歪。
          */
         void captureWindow(quintptr windowHandle) override;
 
@@ -112,17 +117,21 @@ namespace GyanisScribe::Gui
         void setCursorIncludedForRound(std::optional<bool> included);
 
         /**
-         * @brief 复用上次区域，见 Core::ICaptureService::captureLastRegion()
+         * @brief 按选区历史重抓最近那一块，接口语义见 Core::ICaptureService::captureLastRegion()
+         * @details 读配置里的选区历史，取最近那一条按原屏重抓这块；其余几条留给框选态的 `R`/`Shift+R` 循环挑。
+         *          历史为空时交回 InvalidArgument 并指出先框选一次或改用区域截图，不让这个入口静默失败。
          */
         void captureLastRegion() override;
 
         /**
-         * @brief 铺遮罩进入框选，见 Core::ICaptureService::startInteractive()
+         * @brief 铺遮罩进入框选、不带长截图与元素拾取两档，接口语义见 Core::ICaptureService::startInteractive()
+         * @details 与元素拾取、滚动长截图共用 beginInteractive() 那一层遮罩，这里只是不带「长截图」与「元素拾取」两档：
+         *          开一轮遮罩的前置条件、失败分支（上一轮长截图还没收口、Qt 报告不出屏幕）都在那一处统一收口。
          */
         void startInteractive() override;
 
         /**
-         * @brief 铺遮罩进入元素拾取，见 Core::ICaptureService::startElementPick()
+         * @brief 铺遮罩进入元素拾取、平台不支持时交回原因，接口语义见 Core::ICaptureService::startElementPick()
          * @details 平台不承诺界面元素时交回 PlatformUnsupported，并指出直接框选这条替代做法：
          *          铺一张认不出任何元素的遮罩只会让用户以为功能坏了。
          */
@@ -138,12 +147,15 @@ namespace GyanisScribe::Gui
         void startInteractiveWithFrame(const Base::CapturedImage &frame);
 
         /**
-         * @brief 收掉遮罩并发 captureCancelled，见 Core::ICaptureService::cancelInteractive()
+         * @brief 收掉遮罩、有遮罩可收时才发 captureCancelled，接口语义见 Core::ICaptureService::cancelInteractive()
+         * @details 只有确实收掉了一层遮罩才发 captureCancelled 那条信号：
+         * 托盘或热键多按一次 Esc 不该冒出一条「已取消」，
+         *          也顺带清掉「交付后暂留遮罩」这一档。
          */
         void cancelInteractive() override;
 
         /**
-         * @brief 滚动长截图，见 Core::ICaptureService::startLongCapture()
+         * @brief 铺遮罩框出区域后按帧接成长图，接口语义见 Core::ICaptureService::startLongCapture()
          * @details 与 startInteractive 共用同一层遮罩：先把区域框出来，之后由计时器
          *          反复抓这一块并接上新的几行；接好的长图照样从 captured 交出去。
          */

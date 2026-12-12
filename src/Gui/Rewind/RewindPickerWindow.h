@@ -104,6 +104,9 @@ namespace GyanisScribe::Gui
         /**
          * @brief 键盘操作：左右与 Home/End 移动光标，[ 与 ] 标起终点，回车确认，Esc 取消
          * @param event 键盘事件
+         * @details 重写 QWidget::keyPressEvent()：这套键位是给「键盘挑一段记录」用的，
+         *          因此不依赖列表控件自己的焦点行为，光标与区间端点由本窗口记。
+         *          没被认领的按键原样交回 QWidget，别把 Tab 之类的默认导航吃掉。
          */
         void keyPressEvent(QKeyEvent *event) override;
 
@@ -119,6 +122,9 @@ namespace GyanisScribe::Gui
          * @param watched 事件接收者
          * @param event 事件
          * @return 已处理返回 true，其余交回基类
+         * @details 重写 QObject::eventFilter()：只认胶片条 viewport 上的滚轮，且横向真能滚时才接手——
+         *          接过来再滚不动，用户就以为滚轮坏了。竖向分量优先，没有竖向分量才用横向分量，
+         *          这样普通鼠标与触控板都转得动。其余事件原样交给 QWidget。
          */
         bool eventFilter(QObject *watched, QEvent *event) override;
 

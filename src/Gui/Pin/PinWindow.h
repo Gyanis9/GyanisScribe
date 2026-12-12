@@ -256,7 +256,7 @@ namespace GyanisScribe::Gui
         [[nodiscard]] Core::ScreenEdge edgeDock() const noexcept;
 
         /**
-         * @brief 按布局记录恢复贴边收起态，见 Core::IPinWindow::restoreDockState()
+         * @brief 按布局记录把贴边收起态摆回屏上，接口语义见 Core::IPinWindow::restoreDockState()
          * @param edge 贴的是哪条屏边；None 表示这张没贴边
          * @param collapsed true 表示恢复后收成留在屏上的那一条
          * @details 重写 Core::IPinWindow::restoreDockState()：按保存的左上角与边反推露出时的矩形，
@@ -330,12 +330,12 @@ namespace GyanisScribe::Gui
         [[nodiscard]] int scaledCacheBuildCountForTesting() const noexcept;
 
         /**
-         * @brief 设缩放，见 Core::IPinWindow::setScale()
+         * @brief 换缩放因子并据此重排窗口几何，接口契约见 Core::IPinWindow::setScale()
          * @param scale 缩放因子，越界按边界取
          */
         void setScale(double scale) override;
 
-        /// 当前缩放，见 Core::IPinWindow::scale()
+        /// 当前缩放因子，接口契约见 Core::IPinWindow::scale()
         [[nodiscard]] double scale() const noexcept override;
 
         /**
@@ -387,12 +387,12 @@ namespace GyanisScribe::Gui
         void setSnapCandidateProvider(std::function<std::vector<QRect>()> provider);
 
         /**
-         * @brief 设旋转角度，见 Core::IPinWindow::setRotationDegrees()
+         * @brief 换旋转角并据此重排窗口几何，接口契约见 Core::IPinWindow::setRotationDegrees()
          * @param degrees 顺时针角度，折进 [0,360)
          */
         void setRotationDegrees(double degrees) override;
 
-        /// 当前旋转角度，见 Core::IPinWindow::rotationDegrees()
+        /// 当前旋转角度（顺时针、已折进 [0,360)），接口契约见 Core::IPinWindow::rotationDegrees()
         [[nodiscard]] double rotationDegrees() const noexcept override;
 
         /**
@@ -481,16 +481,16 @@ namespace GyanisScribe::Gui
         void setSelectionCount(int count);
 
         /**
-         * @brief 设不透明度，见 Core::IPinWindow::setOpacityLevel()
+         * @brief 换不透明度并立刻刷到窗口，接口契约见 Core::IPinWindow::setOpacityLevel()
          * @param opacity 取值 (0,1]，越界按边界取
          */
         void setOpacityLevel(double opacity) override;
 
-        /// 当前不透明度，见 Core::IPinWindow::opacityLevel()
+        /// 当前不透明度，接口契约见 Core::IPinWindow::opacityLevel()
         [[nodiscard]] double opacityLevel() const noexcept override;
 
         /**
-         * @brief 开关鼠标穿透，见 Core::IPinWindow::setMouseThrough()
+         * @brief 换穿透标志并重映射窗口（收着的只改标志），接口契约见 Core::IPinWindow::setMouseThrough()
          * @param through 是否穿透
          * @return 成功返回空载荷；平台没有该能力时返回 PlatformUnsupported 并写明替代做法
          * @details 重写接口：走 Qt 的 WindowTransparentForInput 标志（平台原生能力），
@@ -500,11 +500,11 @@ namespace GyanisScribe::Gui
          */
         [[nodiscard]] Base::Expected<void> setMouseThrough(bool through) override;
 
-        /// 是否穿透，见 Core::IPinWindow::isMouseThrough()
+        /// 此刻是否吃掉鼠标，接口契约见 Core::IPinWindow::isMouseThrough()
         [[nodiscard]] bool isMouseThrough() const noexcept override;
 
         /**
-         * @brief 设「透明区」这一档，见 Core::IPinWindow::setTransparentBackdrop()
+         * @brief 换「透明区」这一档并重绘内容，接口契约见 Core::IPinWindow::setTransparentBackdrop()
          * @param mode 四档之一，见 Core::TransparentBackdrop
          * @details 重写接口：换到「桌面透出」要改 WA_TranslucentBackground，与 setMouseThrough 改标志位
          *          同一套做法——改完得重新映射窗口才生效，所以这里带一次 hide/show。
@@ -512,20 +512,20 @@ namespace GyanisScribe::Gui
          */
         void setTransparentBackdrop(Core::TransparentBackdrop mode) override;
 
-        /// 当前「透明区」这一档，见 Core::IPinWindow::transparentBackdrop()
+        /// 当前「透明区」这一档决定内容空白处画不画主题底色，接口契约见 Core::IPinWindow::transparentBackdrop()
         [[nodiscard]] Core::TransparentBackdrop transparentBackdrop() const noexcept override;
 
         /**
-         * @brief 开关置顶，见 Core::IPinWindow::setAlwaysOnTop()
+         * @brief 换置顶标志并重映射窗口（收着的只改标志），接口契约见 Core::IPinWindow::setAlwaysOnTop()
          * @param pinned 是否保持置顶
          */
         void setAlwaysOnTop(bool pinned) override;
 
-        /// 是否置顶，见 Core::IPinWindow::isAlwaysOnTop()
+        /// 此刻是否保持置顶，接口契约见 Core::IPinWindow::isAlwaysOnTop()
         [[nodiscard]] bool isAlwaysOnTop() const noexcept override;
 
         /**
-         * @brief 收起或摆回这张贴图，见 Core::IPinWindow::setConcealed()
+         * @brief 收起或把这张贴图摆回桌面最前，接口契约见 Core::IPinWindow::setConcealed()
          * @param concealed 收起还是摆回
          * @details 重写基类接口：收 = hide()，摆回 = show() 再 raise()——不 raise 的话
          *          它回到桌面时落在别的窗口后面，看起来就像没收回来。图片与摆位都不动。
@@ -533,13 +533,13 @@ namespace GyanisScribe::Gui
         void setConcealed(bool concealed) override;
 
         /**
-         * @brief 此刻是否被收着，见 Core::IPinWindow::isConcealed()
+         * @brief 此刻是否被收着（窗口不在屏上即为收着），接口契约见 Core::IPinWindow::isConcealed()
          * @return 窗口不在屏上时为真
          */
         [[nodiscard]] bool isConcealed() const noexcept override;
 
         /**
-         * @brief 交进剪贴板，见 Core::IPinWindow::copyToClipboard()
+         * @brief 把装过饰的成品像素交进剪贴板，接口契约见 Core::IPinWindow::copyToClipboard()
          */
         void copyToClipboard() override;
 
@@ -569,21 +569,21 @@ namespace GyanisScribe::Gui
         [[nodiscard]] QImage decorateForOutput(const QImage &image, bool fillBackground) const;
 
         /**
-         * @brief 存成文件，见 Core::IPinWindow::saveToFile()
+         * @brief 按调用方给的名字把原图写成文件，接口契约见 Core::IPinWindow::saveToFile()
          * @param directory 目标目录，不存在时先创建
          * @param fileName 目录里的文件名，原样使用，不加时间戳也不改名；后缀决定写成什么格式
          * @param quality 有损档的质量，-1 表示交给 Qt 的默认档
          * @return 成功返回写下的路径；建目录或写文件失败时返回带路径的原因
-         * @details 与基类一致，差别在命名：文件名归调用方，管理器一次写整批时靠序号区分，
-         *          否则同一毫秒里的两张会写到同一个文件上，只剩最后一张。
+         * @details 本类与接口的行为一致，差别全在命名这一处：文件名由调用方原样给出、不加时间戳也不改名，
+         *          一次写整批时靠序号区分，否则同一毫秒里的两张会写到同一个文件上，只剩最后一张。
          *          这一条写的是 m_image 的原样（管理器缓存与布局恢复用）；给用户的成品走 saveWithDefaultName()
          */
         [[nodiscard]] Base::Expected<QString> saveToFile(const std::filesystem::path &directory, const QString &fileName, int quality) override;
 
-        /// 全屏坐标里的位置，见 Core::IPinWindow::globalRect()
+        /// 旋转后外接框在全屏坐标里的位置与尺寸，接口契约见 Core::IPinWindow::globalRect()
         [[nodiscard]] QRect globalRect() const override;
 
-        /// 布局记录，见 Core::IPinWindow::state()
+        /// 落盘与分组操作读的那份布局记录，接口契约见 Core::IPinWindow::state()
         [[nodiscard]] Core::PinState state() const override;
 
 
@@ -838,7 +838,12 @@ namespace GyanisScribe::Gui
          */
         void dragEnterEvent(QDragEnterEvent *event) override;
 
-        /// 拖动在窗口上移动：与进入同一判据，不放行的话这一拖根本落不下来
+        /**
+         * @brief 拖动在窗口上移动：与进入同一判据，不放行的话这一拖根本落不下来
+         * @param event 拖动移动事件
+         * @details 重写 QWidget::dragMoveEvent()：Qt 把「移动」和「进入」当两次判定，这里与 dragEnterEvent 同一判据——
+         *          只认载荷种类，不读文件内容；两处判据若分家，就会出现指针一进就收、往里挪一格又被拒的闪烁。
+         */
         void dragMoveEvent(QDragMoveEvent *event) override;
 
         /**

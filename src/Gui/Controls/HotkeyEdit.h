@@ -28,7 +28,7 @@ namespace GyanisScribe::Gui
 
     /**
      * @brief 判断一次按键能不能当热键的「按键本体」
-     * @param key 事件里的键值
+     * @param keyCode 事件里的键值，Qt::Key 的原始值
      * @return 归一后的按键；按下的是修饰键本身时返回空
      * @details 小键盘的数字要归到主键盘数字，否则同一颗键在两台机器上会存成两种写法；
      *          只按到 Ctrl 这类修饰键不是「录好了」，返回空让界面继续等真正的按键。
@@ -100,12 +100,16 @@ namespace GyanisScribe::Gui
         /**
          * @brief 录制状态下接住按键；不在录制状态时交回 Qt
          * @param event 按键事件
+         * @details 重写 QWidget::keyPressEvent()：只有录制态才吃掉按键，其余时候原样交回基类；
+         *          Esc 是放弃这次录制并回到配置现值，只按到修饰键时留在录制态继续等，凑齐了才写入。
          */
         void keyPressEvent(QKeyEvent *event) override;
 
         /**
          * @brief 点一下就进入录制状态
          * @param event 鼠标事件
+         * @details 重写 QWidget::mousePressEvent()：只有左键才进录制态并抢过焦点——
+         *          焦点不在本控件上时 keyPressEvent 根本不会送来；右键与其他按键仍交回基类。
          */
         void mousePressEvent(QMouseEvent *event) override;
 

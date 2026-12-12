@@ -99,12 +99,55 @@ namespace GyanisScribe::Gui
         void dismissed();
 
     protected:
+        /**
+         * @brief 铺底图、压暗选区以外的地方，再描选区框与尺寸读数
+         * @details 重写 QWidget::paintEvent()：底图先整层贴回去，压暗层用裁剪挖洞而不是在洞里重画一遍；
+         * 一张底图都没取到时整片压暗、不挖洞——洞里只会露出窗口底色，比压暗更难看。整屏模式只描边不压暗，
+         * 因为那时没有「选区之外」可言。读数贴选区左下角外侧，贴到屏幕底或右边就翻边、夹回遮罩里。
+         * @param event 绘制事件，本实现不看它的区域
+         */
         void paintEvent(QPaintEvent *event) override;
+        /**
+         * @brief 按下左键：认把手就进拖动，否则起一块新的
+         * @details 重写 QWidget::mousePressEvent()：非左键与整屏模式都原样交回基类——整屏模式下屏幕上没有框可看，
+         * 拖拽改的是看不见的东西。按下点先夹回遮罩范围再记，免得拖出屏幕后收不回来。
+         * @param event 鼠标事件，取按下位置与按键
+         */
         void mousePressEvent(QMouseEvent *event) override;
+        /**
+         * @brief 拖动中：起新块或拉把手，没按住时只换光标
+         * @details 重写 QWidget::mouseMoveEvent()：起新块时把当前点也夹回遮罩范围再归一化；拉把手按按下前的选区做增量，
+         * 而不是逐帧累加，抖动就不会越积越大。两者都不成立时只按落点换光标，不改选区。整屏模式一律交回基类。
+         * @param event 鼠标事件，取当前位置
+         */
         void mouseMoveEvent(QMouseEvent *event) override;
+        /**
+         * @brief 松开左键：收起拖动状态
+         * @details 重写 QWidget::mouseReleaseEvent()：选区在拖动过程中已经实时改好，这里只把起块与把手两个状态清掉；
+         * 非左键交回基类。
+         * @param event 鼠标事件，只认左键
+         */
         void mouseReleaseEvent(QMouseEvent *event) override;
+        /**
+         * @brief 只认 Esc：取消这一轮
+         * @details 重写 QWidget::keyPressEvent()：不绑 Enter——录制器里有别的默认按钮，抢过去会误触开始录制；
+         * 其余按键一律交回基类。
+         * @param event 键盘事件，只认 Esc
+         */
         void keyPressEvent(QKeyEvent *event) override;
+        /**
+         * @brief 首次显示时问一次能不能排除自己，能就开实时取景
+         * @details 重写 QWidget::showEvent()：
+         * 排除自己与取帧源支持非阻塞取帧这两条都成立才开定时器——排除不掉时底图里套着一个自己越看越糊，
+         * 退化成阻塞抓屏则每 33ms 卡一次界面。这一问只做一次，之后显示不再重探；不能实时就退回一张静帧。
+         * @param event 显示事件
+         */
         void showEvent(QShowEvent *event) override;
+        /**
+         * @brief 藏起来就停掉取景定时器
+         * @details 重写 QWidget::hideEvent()：藏起来还在抓帧纯属白花电；底图留着，再显示时接着用。
+         * @param event 隐藏事件
+         */
         void hideEvent(QHideEvent *event) override;
 
     private:

@@ -43,6 +43,11 @@ namespace GyanisScribe::Gui
          */
         explicit StageBorderWindow(quintptr ownerWindow);
 
+        /**
+         * @brief 析构：连同 pimpl 里的原生分层窗一起释放
+         * @details 只在这里声明、定义写成 `= default` 放在实现文件里：Impl 的定义不出现在头文件，
+         *          析构必须看得见完整类型才能释放 unique_ptr，写出内联会让不完整类型在这里报错。
+         */
         ~StageBorderWindow();
 
         StageBorderWindow(const StageBorderWindow &)            = delete;
@@ -88,8 +93,8 @@ namespace GyanisScribe::Gui
         void hide();
 
     private:
-        struct Impl;
-        std::unique_ptr<Impl> m_impl;
+        struct Impl;               ///< 原生窗口状态与最近一次上屏参数，定义只在实现文件里
+        std::unique_ptr<Impl> m_impl; ///< 永远非空；跨平台差异全收在 Impl 里，本类接口不含 #ifdef
     };
 
 } // namespace GyanisScribe::Gui

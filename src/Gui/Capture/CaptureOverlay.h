@@ -75,6 +75,8 @@ namespace GyanisScribe::Gui
 
         /**
          * @brief 析构遮罩
+         * @details 本类没有要在关闭前主动做的事：子控件与成员按声明逆序释放即可，因此定义处不写函数体，
+         *          只写成 `= default`；真需要收尾（例如主动关窗、落盘）时改这里，而不是让调用方去补。
          */
         ~CaptureOverlay() override;
 
@@ -328,31 +330,47 @@ namespace GyanisScribe::Gui
     protected:
         /**
          * @brief 绘制背景、压暗层、选区边框与读数
-         * @param event 绘制事件，本实现不使用其载荷
+         * @param event 绘制事件，只取 event->region() 记下这一帧的重绘区域
+         * @details 重写 QWidget::paintEvent()：一帧把所有图层画完——压暗层是围住选区的四块矩形，
+         *          不是整屏半透明，所以选区内外可以不一样亮；边框与读数条都按当前选区现算。
+         *          收到的 region 会记下来给用例读，判「这一帧是只重绘了选区还是整屏」。
          */
         void paintEvent(QPaintEvent *event) override;
 
         /**
          * @brief 按下开始框选
          * @param event 鼠标事件
+         * @details 重写 QWidget::mousePressEvent()：只认左键，其余键按下什么都不改。
+         *          尺寸输入框开着时先收掉它，否则这一下会被当成改数值。已经框好时先认八个抓点，
+         *          认到就进调整档而不是另起一个新框——松手时按调整收尾，不会把刚改好的块换掉。
+         *          真起新框时才清掉历史索引，让新的这一次拖动自成一段。
          */
         void mousePressEvent(QMouseEvent *event) override;
 
         /**
          * @brief 拖动更新选区
          * @param event 鼠标事件
+         * @details 重写 QWidget::mouseMoveEvent()：动手改选区之前先把旧的可见区存下来，
+         *          放大镜与读数条挪走后，原位那一片也得重画。光标位置与选区端点分开记——
+         *          把光标写进端点，选区会从原点开始编出一块没框过的地方。
          */
         void mouseMoveEvent(QMouseEvent *event) override;
 
         /**
          * @brief 松开完成框选
          * @param event 鼠标事件
+         * @details 重写 QWidget::mouseReleaseEvent()：只认左键。调整档只收状态，不重新采纳悬停，
+         *          否则刚改好的那块会被指针下面的另一块替掉。框选档要用锁定算法再算一遍端点，
+         *          正方形与固定比例才在松手那一刻仍然成立。几乎没挪动的点击不算框选，改采纳落点下的块。
+         *          无论哪一档，最后都走确认。
          */
         void mouseReleaseEvent(QMouseEvent *event) override;
 
         /**
          * @brief 双击直接确认
-         * @param event 鼠标事件
+         * @param event 鼠标事件，本实现不使用其载荷
+         * @details 重写 QWidget::mouseDoubleClickEvent()：双击就是「就要这一块」，
+         *          等价于松手确认，不再另起框选或改选区。
          */
         void mouseDoubleClickEvent(QMouseEvent *event) override;
 

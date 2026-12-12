@@ -66,11 +66,6 @@ namespace GyanisScribe::Gui
      */
     [[nodiscard]] ThemeKind resolveThemeKind(ThemeKind requestedKind, SystemScheme scheme);
 
-    /**
-     * @brief 把 Qt 回报的系统偏好翻成本模块的枚举
-     * @param scheme Qt 的深浅色偏好
-     * @return 对应的 SystemScheme，Qt 的未知档翻成 Unknown
-     */
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     /**
      * @brief Qt 报告的系统配色换成本工程的档位

@@ -35,8 +35,19 @@ namespace GyanisScribe::Gui
     class StageGpuPresenter final : public QObject
     {
     public:
+        /**
+         * @brief 构造一个还没接上任何窗口的呈现器
+         * @param parent Qt 父对象
+         * @details 这里什么都不建：GPU 窗要等 prepare 拿到屏幕几何与 dpr 才能定尺寸，
+         *          提前建出来只会先按错误的 dpr 铺一层再撤掉。
+         */
         explicit StageGpuPresenter(QObject *parent = nullptr);
 
+        /**
+         * @brief 析构前先撤掉 GPU 窗与 z 序重压
+         * @details 重写 QObject 析构：release() 必须在成员析构之前走完——
+         *          它要拆的是外部窗口与置顶关系，基类析构开始后再动就晚了。
+         */
         ~StageGpuPresenter() override;
 
         StageGpuPresenter(const StageGpuPresenter &)            = delete;
@@ -81,11 +92,19 @@ namespace GyanisScribe::Gui
         bool updateFrame(const Platform::Windows::GpuStageFrame &frame);
 
     protected:
+        /**
+         * @brief 标注窗显示、激活或改尺寸后重新把 GPU 窗压到它下面
+         * @param watched 事件接收者
+         * @param event 事件
+         * @return 恒为 false：本过滤器只观察，不吞事件
+         * @details 重写 QObject::eventFilter()：Qt 在这三种时机都会重排置顶 z 序，
+         *          压下去的那一层随之浮上来，所以每次都要补一次，而不是只在 show 时压。
+         */
         bool eventFilter(QObject *watched, QEvent *event) override;
 
     private:
-        std::unique_ptr<Platform::Windows::GpuStageWindow> m_gpu;
-        QPointer<QWidget>                                  m_annotationWindow;
+        std::unique_ptr<Platform::Windows::GpuStageWindow> m_gpu;              ///< 置顶的 GPU 层；没 prepare 前为空
+        QPointer<QWidget>                                  m_annotationWindow; ///< 压在上面那一窗；用 QPointer 免得它先被销毁
         bool                                               m_restacking     = false; ///< 防事件过滤器与 restack 递归
         bool                                               m_captureExcluded = false; ///< WDA 是否设置成功；失败只是截屏里会带上这一层
     };

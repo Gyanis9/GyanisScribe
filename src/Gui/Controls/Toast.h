@@ -78,6 +78,8 @@ namespace GyanisScribe::Gui
 
     /**
      * @brief 卡片型提示的内容
+     * @details 三格都可空，空的那一格整块不画：title 空连右上角的关闭按钮一起不画（它挂在标题行里），
+     *          lines 空则正文不占位，footer 空则脚注不出现。调用点不必自己拼空行或补占位串。
      */
     struct ToastCard
     {

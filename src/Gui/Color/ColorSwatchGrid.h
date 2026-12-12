@@ -64,7 +64,12 @@ namespace GyanisScribe::Gui
         /// 键盘焦点落在第几格；清单为空时返回 -1
         [[nodiscard]] int focusedIndex() const noexcept;
 
-        /// 网格的首选尺寸：按行数与列数算
+        /**
+         * @brief 网格的首选尺寸：按行数与列数算
+         * @return 列数与行数按 kCellEdge、kCellGap 累加出的逻辑尺寸；清单为空时是 0x0
+         * @details 重写 QWidget::sizeHint()：基类对裸控件给的是无效尺寸，布局会当它没有偏好；
+         *          这里按八列固定算，色板换一份就重新报一次，对话框那一行跟着改高矮。
+         */
         [[nodiscard]] QSize sizeHint() const override;
 
     signals:
@@ -75,25 +80,57 @@ namespace GyanisScribe::Gui
         void colorActivated(const QColor &color);
 
     protected:
-        /// 画所有色格与当前色、焦点两圈
+        /**
+         * @brief 画所有色格与当前色、焦点两圈
+         * @param event 绘制事件
+         * @details 重写 QWidget::paintEvent()：整块自绘，不走样式表；悬停只换描边不改填色——
+         *          色块本身就是被报出去的那个色，填色一改就成了报错色。
+         */
         void paintEvent(QPaintEvent *event) override;
 
-        /// 点哪一格就激活哪一格
+        /**
+         * @brief 点哪一格就激活哪一格
+         * @param event 鼠标事件，取它的控件内坐标
+         * @details 重写 QWidget::mousePressEvent()：只认左键，点在格与格之间的空当上什么都不做；
+         *          按下即把键盘焦点挪到该格并立刻发 colorActivated，不另设「选中」中间态。
+         */
         void mousePressEvent(QMouseEvent *event) override;
 
-        /// 悬停时记下是哪一格，移开就清掉
+        /**
+         * @brief 悬停时记下是哪一格，移开就清掉
+         * @param event 鼠标移动事件
+         * @details 重写 QWidget::mouseMoveEvent()：靠构造里打开的 mouseTracking 才收得到移动；
+         *          只有跨到另一格时才重画，同一格内移动不触发，免得鼠标一动就整块重绘。
+         */
         void mouseMoveEvent(QMouseEvent *event) override;
 
-        /// 移出网格时清掉悬停格
+        /**
+         * @brief 移出网格时清掉悬停格
+         * @param event 离开事件
+         * @details 重写 QWidget::leaveEvent()：不清的话鼠标一移出去，那一格就一直亮着，像还压在上面。
+         */
         void leaveEvent(QEvent *event) override;
 
-        /// 方向键挪焦点，回车与空格激活
+        /**
+         * @brief 方向键挪焦点，回车与空格激活
+         * @param event 按键事件
+         * @details 重写 QWidget::keyPressEvent()：左右不跨行绕回，上下走到清单外就停在原地；
+         *          回车、小键盘回车与空格发 colorActivated，其余键交回基类。
+         */
         void keyPressEvent(QKeyEvent *event) override;
 
-        /// 聚焦时重画焦点圈
+        /**
+         * @brief 聚焦时重画焦点圈
+         * @param event 焦点事件
+         * @details 重写 QWidget::focusInEvent()：焦点格还没落定时补到第一格，键盘能接着往下走。
+         */
         void focusInEvent(QFocusEvent *event) override;
 
-        /// 失焦时重画焦点圈
+        /**
+         * @brief 失焦时重画焦点圈
+         * @param event 焦点事件
+         * @details 重写 QWidget::focusOutEvent()：焦点圈靠 hasFocus() 判，失焦后必须重画才会消失。
+         */
         void focusOutEvent(QFocusEvent *event) override;
 
     private:

@@ -51,6 +51,8 @@ namespace GyanisScribe::Gui
 
         /**
          * @brief 析构控制条
+         * @details 本类没有要在关闭前主动做的事：子控件与成员按声明逆序释放即可，因此定义处不写函数体，
+         *          只写成 `= default`；真需要收尾（例如主动关窗、落盘）时改这里，而不是让调用方去补。
          */
         ~LongCaptureHud() override;
 

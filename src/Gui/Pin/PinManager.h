@@ -105,6 +105,8 @@ namespace GyanisScribe::Gui
 
         /**
          * @brief 析构：关掉还在的贴图窗口
+         * @details 重写 QObject 析构：closeAll() 主动关掉还开着的贴图窗，让它们先收到关闭通知再销毁；
+         *          坐等成员析构的话，窗口会不声不响地消失，托盘与分组登记的清理也就轮不到了。
          */
         ~PinManager() override;
 
@@ -315,6 +317,7 @@ namespace GyanisScribe::Gui
         /**
          * @brief 摘走最近关掉的那一张（没有时返回空）
          * @details 后进的先出：用户手滑关掉的总是刚摆上去那一张，与最近选区那几档同一取向。
+         *          摘走即从可重新贴出的名单里消失，所以撤销一次只贴得回一张；已是空名单时返回 std::nullopt。
          */
         [[nodiscard]] std::optional<ClosedPin> takeClosedPin();
 

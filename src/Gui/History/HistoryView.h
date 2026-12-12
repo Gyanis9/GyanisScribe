@@ -186,7 +186,15 @@ namespace GyanisScribe::Gui
         void messageForUser(const QString &message, Gui::ToastKind kind);
 
     protected:
-        /// 列表视口改尺寸时把空态提示重新摆到中央
+        /**
+         * @brief 列表视口改尺寸时把空态提示重新摆到中央
+         * @param watched 被装过滤器的对象；只认 m_list->viewport()
+         * @param event 发生的事件；只处理 QEvent::Resize
+         * @return 基类 QWidget::eventFilter() 的结果，即本过滤器不吞任何事件
+         * @details 空态提示是一枚挂在视口上的 QLabel，不吃鼠标也不进阶；滚动条出现或窗口改大小时
+         *          视口尺寸变了它不会自己跟着缩，重摆在 placeEmptyHint() 里按四周留白算。
+         *          只认视口这一路的 Resize，其余事件原样交回基类。
+         */
         bool eventFilter(QObject *watched, QEvent *event) override;
 
         /**

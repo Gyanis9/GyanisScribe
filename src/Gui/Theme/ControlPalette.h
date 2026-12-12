@@ -28,7 +28,10 @@ namespace GyanisScribe::Gui
         AccentSoft        ///< 选中底：快捷键录制态
     };
 
-    /// 一次控件绘制的填充、描边与描边宽度
+    /**
+     * @brief 一次控件绘制的填充、描边与描边宽度
+     * @details 自绘控件只认这三样，取色顺序与三档主题全留在取色函数里，控件本身不含主题分支。
+     */
     struct ControlColors
     {
         QColor fill;            ///< 填充色

@@ -291,6 +291,7 @@ namespace GyanisScribe::Gui
         /**
          * @brief 指定序号的工具按钮，用例与调试用它核对状态
          * @param index 按钮序号，越界返回空指针
+         * @return 该位置的按钮；序号越界时为 nullptr，调用方都要先判空
          */
         [[nodiscard]] QToolButton *toolButtonAt(std::size_t index) const;
 
@@ -399,12 +400,18 @@ namespace GyanisScribe::Gui
         /**
          * @brief 空白拖动的每一帧都报一次当前全局坐标
          * @param event 移动事件
+         * @details 重写 QWidget::mouseMoveEvent()：只有空白拖动这一档才吃掉移动事件并报坐标出去，
+         *          其余时候原样交回 QWidget。按钮上的按下拖动由按钮自己接，
+         *          混进来会把窗口一起拖着走。
          */
         void mouseMoveEvent(QMouseEvent *event) override;
 
         /**
          * @brief 松手：结束这一趟空白拖动并恢复光标
          * @param event 抬起事件
+         * @details 重写 QWidget::mouseReleaseEvent()：只有空白拖动遇上左键才收尾——清拖动标志、
+         *          把光标恢复成默认、再报一次「拖完了」让外部落位。别的抬起原样交回 QWidget：
+         *          这时候光标可能还被别的拖动用着，不该在这里复位。
          */
         void mouseReleaseEvent(QMouseEvent *event) override;
 

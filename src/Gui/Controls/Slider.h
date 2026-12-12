@@ -40,6 +40,8 @@ namespace GyanisScribe::Gui
         /**
          * @brief 滑块的建议尺寸
          * @return 宽 80、高 20 逻辑像素
+         * @details 重写 QWidget::sizeHint()：给的是「至少够拖」的宽度而不是内容宽，
+         *          高度取构造时固定下来的那 20 像素，与自绘槽和手柄的量法保持一致。
          */
         [[nodiscard]] QSize sizeHint() const override;
 

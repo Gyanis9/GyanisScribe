@@ -252,7 +252,10 @@ namespace GyanisScribe::Gui
         AsciiOnly, ///< 纯数字/西文读数，可变字族可用时可降重
     };
 
-    /// 一个文字角色在某一档主题下的字号、字重与是否使用可变字族
+    /**
+     * @brief 一个文字角色在某一档主题下的字号、字重与是否使用可变字族
+     * @details 逐角色列出而不用一个全局字号：标题与正文的档距是设计的一部分，压成一条规则就再也调不开。
+     */
     struct TextRoleSpec
     {
         int  pointSize      = 10;
