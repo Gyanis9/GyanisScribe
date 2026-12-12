@@ -692,9 +692,10 @@ TEST_F(ThemeManagerFixture, OutlinedButtonsGetAnEdgeInEveryTheme)
 
 /**
  * @brief 钉住控件总高按档定死，不随去边框漂移
- * @details 浅色与深色靠 1px 透明边框占位：按钮 30、输入类 32。
- *          高对比度档保留 32/34/38：2px 描边是无障碍契约的一部分，不随另两档归一化，
- *          输入类因此比浅深档各多 2px；数字框另有上下各 2px 的自有框，落在 38。
+ * @details 浅色与深色靠 1px 透明边框占位，按钮、输入框、下拉框一律 28；数字框的 sizeHint
+ *          另带上下各 2px 自有框，量到 26 才在表单行里占到同样的 28，行高因此不会隔一行高出一截。
+ *          高对比度档一律 30：2px 描边是无障碍契约的一部分，不随另两档归一化，
+ *          整档比浅深档各多一圈边的厚度。
  */
 TEST_F(ThemeManagerFixture, ControlHeightsStayPinnedPerTheme)
 {
@@ -713,9 +714,9 @@ TEST_F(ThemeManagerFixture, ControlHeightsStayPinnedPerTheme)
         // 数字框的 sizeHint 带着内部行编辑的字体高度：同一可执行体里前面的用例改过全局字重，
         // 这里允许 1 像素的字体取整差，越出这一格仍说明档位被动了
         EXPECT_NEAR(edit.sizeHint().height(), highContrast ? 30 : 28, 1) << static_cast<int>(kind) << " 输入框总高变了";
-        EXPECT_NEAR(spin.sizeHint().height(), highContrast ? 33 : 27, 1) << static_cast<int>(kind) << " 数字框总高变了";
+        EXPECT_NEAR(spin.sizeHint().height(), highContrast ? 28 : 26, 1) << static_cast<int>(kind) << " 数字框总高变了";
         EXPECT_NEAR(combo.sizeHint().height(), highContrast ? 30 : 28, 1) << static_cast<int>(kind) << " 下拉框总高变了";
-        EXPECT_NEAR(button.sizeHint().height(), highContrast ? 28 : 26, 1) << static_cast<int>(kind) << " 按钮总高变了";
+        EXPECT_NEAR(button.sizeHint().height(), highContrast ? 30 : 28, 1) << static_cast<int>(kind) << " 按钮总高变了";
     }
     application->setStyleSheet(QString{});
 }

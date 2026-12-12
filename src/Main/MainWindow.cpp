@@ -510,6 +510,9 @@ namespace
                         // 整行的那一档：行宽固定，行内按钮补到同一宽度，于是热键框、路径框、按钮
                         // 右缘都落在同一条竖线上；按钮窄于 88 的补到 88，宽于它的按文字宽，不裁字
                         widget->setFixedWidth(rowFieldWidth);
+                        // 行容器按内容定高：QFormLayout 会把整行压到比建议高度更矮，
+                        // 同一行里输入框与按钮就比邻行矮一截（录屏与识别页的目录行曾矮到 20px）
+                        widget->setMinimumHeight(widget->sizeHint().height());
                         for (auto *button: widget->findChildren<QPushButton *>())
                         {
                             button->setFixedWidth(std::max(GyanisScribe::Gui::kFieldButtonWidth, button->sizeHint().width()));
@@ -588,6 +591,8 @@ namespace
         editor->setToolTip(GyanisScribe::Base::uiText("%1。留空表示使用默认目录。").arg(title));
 
         auto *browse = new GyanisScribe::Gui::Button{GyanisScribe::Base::uiText("浏览…"), row};
+        // 分组卡底是 mutedFill，浅深档的 controlFill 铺在上面只差 1.05:1，不补边就只剩一串字
+        browse->setOutlineVisible(true);
         icons.applyIcon(*browse, "Folder");
         browse->setAccessibleName(GyanisScribe::Base::uiText("选择%1的目录").arg(title));
 
@@ -2259,11 +2264,13 @@ namespace GyanisScribe::Main
         layout->setContentsMargins(0, 0, 0, 0);
 
         auto *exportButton = new GyanisScribe::Gui::Button{GyanisScribe::Base::uiText("导出配置…"), row};
+        exportButton->setOutlineVisible(true);
         m_icons.applyIcon(*exportButton, "Export");
         exportButton->setAccessibleName(GyanisScribe::Base::uiText("导出配置"));
         exportButton->setToolTip(GyanisScribe::Base::uiText("将当前全部设置写入一个 JSON 文件，用于迁移或备份。"));
 
         auto *importButton = new GyanisScribe::Gui::Button{GyanisScribe::Base::uiText("导入配置…"), row};
+        importButton->setOutlineVisible(true);
         m_icons.applyIcon(*importButton, "Import");
         importButton->setAccessibleName(GyanisScribe::Base::uiText("导入配置"));
         importButton->setToolTip(GyanisScribe::Base::uiText("从本程序导出的 JSON 文件恢复设置；热键与主题等订阅配置的模块会立即应用新值。"));
@@ -2940,11 +2947,13 @@ namespace GyanisScribe::Main
         layout->setContentsMargins(0, 0, 0, 0);
 
         auto *exportButton = new GyanisScribe::Gui::Button{GyanisScribe::Base::uiText("导出色板…"), row};
+        exportButton->setOutlineVisible(true);
         m_icons.applyIcon(*exportButton, "Export");
         exportButton->setAccessibleName(GyanisScribe::Base::uiText("导出色板"));
         exportButton->setToolTip(GyanisScribe::Base::uiText("将当前色板写入一个文本文件（每行一个 #RRGGBB），用于分享或迁移。"));
 
         auto *importButton = new GyanisScribe::Gui::Button{GyanisScribe::Base::uiText("导入色板…"), row};
+        importButton->setOutlineVisible(true);
         m_icons.applyIcon(*importButton, "Import");
         importButton->setAccessibleName(GyanisScribe::Base::uiText("导入色板"));
         importButton->setToolTip(GyanisScribe::Base::uiText("从色板文件替换当前色板；下次打开标注窗口时使用新色板。"));
@@ -3141,6 +3150,7 @@ namespace GyanisScribe::Main
             edit->setEnabled(m_capabilities.globalHotkeys);
 
             auto *clear = new GyanisScribe::Gui::Button{GyanisScribe::Base::uiText("取消绑定"), row};
+            clear->setOutlineVisible(true);
             // 名字带上功能：十行都叫「取消绑定」时，读屏与判据都分不清按下的是哪一行
             clear->setAccessibleName(GyanisScribe::Base::uiText("取消 %1 的绑定").arg(label));
             clear->setToolTip(GyanisScribe::Base::uiText("清除此绑定后，该快捷键不再用于此功能。"));
@@ -3207,6 +3217,7 @@ namespace GyanisScribe::Main
             edit->bindTo(GyanisScribe::Gui::appShortcutKey(entry.token).toStdString(), label, defaultKey, GyanisScribe::Gui::HotkeyEditScope::InWindow);
 
             auto *reset = new GyanisScribe::Gui::Button{GyanisScribe::Base::uiText("恢复默认"), row};
+            reset->setOutlineVisible(true);
             // 名字带上那一档：二十五行都叫「恢复默认」时，读屏与判据都分不清按下的是哪一行
             reset->setAccessibleName(GyanisScribe::Base::uiText("将「%1」的快捷键恢复为默认值").arg(label));
             reset->setToolTip(GyanisScribe::Base::uiText("清除此设置后，该快捷键恢复为默认的 %1。").arg(defaultKey));
@@ -3409,6 +3420,7 @@ namespace GyanisScribe::Main
         // 检查更新：只查不换——下载与替换可执行体要先有签名与原子替换那一套，
         // 这里把「有没有新版」与发布页地址摆出来，下载交给用户自己在浏览器里点
         auto *checkButton = new GyanisScribe::Gui::Button{GyanisScribe::Base::uiText("检查更新"), page};
+        checkButton->setOutlineVisible(true);
         checkButton->setAccessibleName(GyanisScribe::Base::uiText("检查更新"));
         auto *status = new QLabel{page};
         status->setObjectName(QStringLiteral("pageHint"));

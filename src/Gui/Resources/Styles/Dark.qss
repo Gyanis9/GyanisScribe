@@ -51,14 +51,14 @@ QLabel:disabled {
 }
 
 /* ---- 按钮：填充、描边与圆角由 Gui::Button 按状态自绘；
-        这里只留 1px 透明边框、内边距与最小高度，控件总高仍是 26。
+        这里只留 1px 透明边框、内边距与最小高度，控件总高 28，与输入类齐平。
         选择器限定到带 squircle 属性的自绘类：QInputDialog、QColorDialog、QPrintDialog
         里的原生 QPushButton 保留系统外观，不能落成只剩文字与图标的透明按钮 ---- */
 QPushButton[squircle="true"] {
     color: #E8E8E3;
     border: 1px solid transparent;
     padding: 0 15px;
-    min-height: 24px;
+    min-height: 26px;
 }
 
 QPushButton[squircle="true"]:disabled {
@@ -142,11 +142,11 @@ QSpinBox[squircle="true"] QLineEdit {
     selection-color: #E8E8E3;
 }
 
-/* 数字框的 sizeHint 另带上下各 2px 的自有框：原来占位用的 1px 透明边框去掉后空出 2px，
-   内容高补到 24 才能与单行输入一样落在总高 28 */
+/* 数字框的 sizeHint 另带上下各 2px 的自有框：内容高按 22 写，落进表单行才是 28，与同行的
+   输入框、下拉框齐平；补到 24 会连带把整行顶到 30，隔一行高出一截 */
 QSpinBox[squircle="true"] {
     color: #E8E8E3;
-    min-height: 24px;
+    min-height: 22px;
 }
 
 QLineEdit[squircle="true"]:disabled, QComboBox[squircle="true"]:disabled, QFontComboBox[squircle="true"]:disabled, QSpinBox[squircle="true"]:disabled,
@@ -221,11 +221,11 @@ QComboBox QAbstractItemView::item {
 /* 微调框的上下箭头由 Gui::SpinBox 自绘；下拉箭头用 styles 下的 chevron（见上面 QComboBox::down-arrow），
    两处都不再让原生风格画箭头。 */
 /* 勾选框自己画：指示器的填充、勾与连续曲率圆角由 Gui::CheckBox 自绘，
-   这里只留 18px 的内容尺寸与 1px 透明边框，占住 20px 的指示器与 22px 的行高。 */
+   这里只留 18px 的内容尺寸与 1px 透明边框，占住 20px 的指示器与 28px 的行高。 */
 QCheckBox {
     spacing: 8px;
     color: #E8E8E3;
-    min-height: 22px;
+    min-height: 28px;
 }
 
 QCheckBox::indicator {
