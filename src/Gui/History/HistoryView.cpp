@@ -144,6 +144,11 @@ namespace GyanisScribe::Gui
             tools->addWidget(button);
         }
 
+        // 删除与清空是这一页仅有的两个不可逆动作，走危险档与前三枚分开：主色在这里是「推荐你点这个」的意思，
+        // 拿它标删除等于说反话；底与标签由 ControlPalette 的危险档给出，换个主题也跟着换
+        deleteButton->setDestructive(true);
+        clearButton->setDestructive(true);
+
         m_list = new Gui::ListWidget{this};
         m_list->setViewMode(QListView::IconMode);
         m_list->setIconSize(QSize{Core::kThumbnailEdge, Core::kThumbnailEdge});

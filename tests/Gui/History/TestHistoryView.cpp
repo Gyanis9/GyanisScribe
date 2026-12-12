@@ -1,4 +1,5 @@
 #include "Core/History/HistoryThumbnail.h"
+#include "Gui/Controls/Button.h"
 #include "Gui/Controls/ListWidget.h"
 #include "Gui/History/HistoryView.h"
 
@@ -325,6 +326,39 @@ TEST_F(HistoryViewFixture, EmptyListGuidesInsteadOfActing)
     clear->click();
     EXPECT_EQ(clears, 0) << "空列表还去弹确认框";
     EXPECT_NE(guidance.indexOf(QStringLiteral("空")), -1) << guidance.toStdString();
+}
+
+/**
+ * @brief 钉住「删除」与「清空列表」落在危险档，其余三枚留在普通档
+ * @details 这两枚会丢东西：危险档是它们同前三枚之间唯一的分界，退回一排同款按钮就没人认得出
+ *          哪一枚会把记录删掉。前三枚只动选中项或换视图，标红等于把话说反。
+ */
+TEST_F(HistoryViewFixture, DestructiveActionsStandApartFromTheRest)
+{
+    auto view = makeView();
+    view->refresh();
+
+    const auto keyOf = [&view](const QString &name) -> const GyanisScribe::Gui::Button *
+    {
+        const auto *candidate = buttonOf(*view, name);
+        EXPECT_NE(candidate, nullptr) << name.toStdString();
+        const auto *key = dynamic_cast<const GyanisScribe::Gui::Button *>(candidate);
+        EXPECT_NE(key, nullptr) << "历史页工具条该用 Gui::Button";
+        return key;
+    };
+
+    for (const auto &name: {QStringLiteral("重新贴图"), QStringLiteral("重新识别"), QStringLiteral("打开所在目录")})
+    {
+        const auto *key = keyOf(name);
+        ASSERT_NE(key, nullptr);
+        EXPECT_FALSE(key->destructive()) << name.toStdString() << " 只动选中项，不该进危险档";
+    }
+    for (const auto &name: {QStringLiteral("删除"), QStringLiteral("清空列表")})
+    {
+        const auto *key = keyOf(name);
+        ASSERT_NE(key, nullptr);
+        EXPECT_TRUE(key->destructive()) << name.toStdString() << " 会丢东西，得与前三枚分开";
+    }
 }
 
 /**
