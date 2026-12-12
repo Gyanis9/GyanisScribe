@@ -88,7 +88,7 @@ namespace GyanisScribe::Gui
         QColor pressed;          ///< 中性按下底，比 hover 再重一档
         QColor accentHover;      ///< 主按钮悬停底：填充色的加深档，不换成描边
         QColor accentSoft;       ///< 选中底：导航当前项、勾选的工具按钮，配 text 与 accent 同时可读
-        QColor borderStrong;     ///< 浮层微边缘、设置页卡片静息描边、输入框静息描边与高对比度档的描边：压在其他内容上的菜单、提示、控制条用它
+        QColor borderStrong;     ///< 浮层微边缘、设置页卡片静息描边、输入框静息描边与高对比度档的描边：压在其他内容上的菜单、提示、控制条用它；输入框铺在分组卡的 mutedFill 上时，controlFill 与卡底只差一档微明度，边界全靠这条边在 1.2:1 上下给出，因此它比 border 明显深一档
     };
 
     /// 浅色主题的语义色：windowBackground、surface、controlFill 三档微明度差配一支主色；
@@ -111,7 +111,7 @@ namespace GyanisScribe::Gui
             QColor{227, 227, 222}, // pressed
             QColor{29, 97, 213},   // accentHover
             QColor{229, 238, 250}, // accentSoft
-            QColor{226, 226, 221}, // borderStrong
+            QColor{218, 218, 212}, // borderStrong
     };
 
     /// 深色主题的语义色：窗口底与卡片同值，避免连续曲率圆角外露出近黑缺口；
@@ -134,7 +134,7 @@ namespace GyanisScribe::Gui
             QColor{41, 41, 39},    // pressed
             QColor{61, 127, 242},  // accentHover
             QColor{34, 52, 77},    // accentSoft
-            QColor{42, 42, 40},    // borderStrong
+            QColor{52, 52, 49},    // borderStrong
     };
 
     /**
