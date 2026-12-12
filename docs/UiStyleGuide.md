@@ -28,7 +28,7 @@
 
 真源同上：`kSpacingTiny/Small/Medium/Large`、`kSpacingHairline`、`kFieldMaximumWidth`、`kComboFieldMaximumWidth`、`kNumericFieldMaximumWidth` 与 `kIntroMaximumWidth`。
 
-界面中出现的每个间距均取自 2/4/8/12/16。字段与说明行的宽度上限约束「一行长句」与「整窗宽的输入框」。设置窗口最小宽度 840、最小高度 480，导航宽 148，使每行都是便于扫读的单行，并保证记忆库页的两排动作在最小宽度下不出界；实际打开时的宽度由最长的那一页内容列定，比最小宽度宽出几十像素。设置页的标题、说明与表单共用一条居中内容列，同一窗口内宽度一致，标签列取十一页里最宽的一条、各页同宽，字段列因此跨页落在同一条左缘；字段按类型收窄：下拉框 260、数字框 120、长文本框 340。设置页表单的纵向间距为 `kSpacingSmall`(8)，为 6px 外扩的焦点环留出空间；仅标注工具栏继续使用 `kSpacingHairline`(2) 的紧凑档。
+界面中出现的每个间距均取自 2/4/8/12/16。字段与说明行的宽度上限约束「一行长句」与「整窗宽的输入框」。设置窗口最小宽度 840、最小高度 480，导航宽 148，使每行都是便于扫读的单行，并保证记忆库页的两排动作在最小宽度下不出界；实际打开时的宽度由最长的那一页内容列定，比最小宽度宽出几十像素。设置页的标题、说明与表单共用一条从卡片左边起排的内容列，同一窗口内宽度一致，标签列取十一页里最宽的一条、各页同宽，字段列因此跨页落在同一条左缘；字段按类型收窄：下拉框 260、数字框 120、长文本框 340。设置页表单的纵向间距为 `kSpacingSmall`(8)，为 6px 外扩的焦点环留出空间；仅标注工具栏继续使用 `kSpacingHairline`(2) 的紧凑档。
 
 ### 跨模块绘制常量
 
@@ -119,8 +119,8 @@
 QSS 只保留颜色、排版与透明边框占位：
 
 - 三份样式表均没有 `border-radius`，也不为形状类控件写可见的 `background-color` 或 `border-color`；文字色、选区色、下拉箭头资源、内边距、`min-width` / `min-height` / `margin` / `spacing` 仍保留在样式表中。
-- 浅色与深色的按钮、行编辑与下拉框保留 `1px solid transparent`，高对比度档保留 `2px solid transparent` 的边框占位；控件总高按档不变（按钮 26、输入 28；高对比度档按钮 28、输入 30），由 `ThemeManagerFixture.ControlHeightsStayPinnedPerTheme` 钉住。
-- 数字框不带边框占位：Qt 6.12 的 `QStyleSheetStyle` 在关闭原生按钮后，会按微调框自身的边框与内边距裁剪内部行编辑，把行编辑收成 1px 宽，导致数值文本存在却无法绘制。因此内容最小高度补到 28（高对比度档 34），叠加微调框上下各 2px 的自有边框后，总高仍落在 28 与 33；内部行编辑的规则只给出文字色、透明底与左右 12px 缩进。
+- 浅色与深色的按钮、行编辑与下拉框保留 `1px solid transparent`，高对比度档保留 `2px solid transparent` 的边框占位；控件总高按档不变（按钮、输入框与下拉框一律 28，高对比度档一律 30），由 `ThemeManagerFixture.ControlHeightsStayPinnedPerTheme` 钉住。
+- 数字框不带边框占位：Qt 6.12 的 `QStyleSheetStyle` 在关闭原生按钮后，会按微调框自身的边框与内边距裁剪内部行编辑，把行编辑收成 1px 宽，导致数值文本存在却无法绘制。因此内容最小高度按 22 写（高对比度档 24），叠加微调框上下各 2px 的自有边框后 sizeHint 量到 26 与 28，落进表单行才是 28 与 30；内部行编辑的规则只给出文字色、透明底与左右 12px 缩进。
 - 按钮与输入类的透明底、透明边与内边距只应用于带 `squircle` 属性的自绘类，微调框的内部行编辑只继承透明底；`QMessageBox`、`QInputDialog`、`QColorDialog` 中的原生按钮与 `QLineEdit` / `QComboBox` / `QSpinBox` 保持系统外观。`QToolTip` 规则不能声明任何 `border`，否则样式引擎会自行绘制完提示面板，`SquircleStyle` 收不到 `PE_PanelTipLabel`。
 - 菜单与下拉弹层的顶层窗口关闭自动填底并开启透明背景；菜单面板由 `Gui::Menu` 自绘，`SquircleStyle` 只置空自绘菜单的原生面板，标准右键菜单（原生 `QMenu`）保留原生面板与悬停高亮。下拉弹层由 `Gui::ListView` 在容器底上描一圈 `borderStrong` 微边缘（浅色与深色 1px、高对比度 2px）。提示弹层由 `SquircleStyle` 在 `PE_PanelTipLabel` 上重画面板；`polish` 时为提示窗开启透明底并关闭自动填底，`SH_ToolTip_Mask` 返回 0，原生方形窗口底与掩膜不会切掉连续曲率的角。
 - 上述不变量分别由 `StyleSheetsHaveNoBorderRadius`、`SourceHasNoRawShapeWidgetConstruction`、`SourceHasNoRoundedRectDrawingOrInlineRadii`、`TooltipRuleKeepsNoBorderDeclaration`、`InputTransparencyStaysScopedToTheSquircleClasses`、`ButtonRulesStayScopedToTheSquircleClasses`、`MenuRulesStayScopedToTheSquircleMenus` 与 `MenuRuleClearsTheStyleSheetWindowBackground` 钉住。
@@ -138,8 +138,8 @@ QSS 只保留颜色、排版与透明边框占位：
 ### 主窗口（设置 / 历史 / 关于入口）
 
 - **类与文件**：`src/Main/MainWindow.cpp`。
-- **样式来源**：根 `#appRoot` 由 QSS 铺设窗口底。顶部动作条 `#actionBar` 仅在托盘不可用时出现：顶层三个动作（截图 / 贴图 / 录屏）为 `Gui::Button`（`CornerRole::Control`），其余条目收在一个 `Gui::ToolButton` 的弹出菜单 `Gui::Menu`「更多」中。两张清单均取自托盘菜单表（`visibleTrayMenuEntries` 的 `TrayMenuPlacement`）。多屏且托盘可用时，逐屏截图走托盘子菜单（第一项为「光标所在屏幕」，其后每块屏幕一条）；没有托盘时，同一组「整屏截图：<屏名>」落在动作条的「更多」中。左侧导航为 `Gui::ListWidget#settingsNav`（宽 `kNavColumnWidth` = 148，不铺容器底，项高亮由 `ItemDelegate` 自绘），搭配 `QStackedWidget` 十一页。每页是一张 `Gui::SurfaceWidget` 卡片（对象名 `#pageCard`、`CornerRole::Card`、`SurfaceFillRole::Surface`、`setOutlineVisible(true)`：浅色与深色 1px、高对比度 2px `borderStrong` 边），页内使用 `kSpacingMedium` 边距，标题、说明与表单共用一条居中内容列，表单纵向与横向间距均为 `kSpacingSmall`(8)，字段按类型收窄（下拉框 260、数字框 120、长文本框 340）。
-- **状态**：导航项与列表项的选中/悬停由 `ItemDelegate` 按 `CornerRole::Compact` 自绘（选中 `accentSoft`、悬停 `hover`；高对比度档选中项另加 2px 主色边）。每页顶部为 `#pageTitle`（15pt 半粗，字号由 `applyTextRole` 提供）与 `#pageHint`（10pt 正文档、次要色，只降低颜色强度、不减小字号）。切换主题时，已创建的控件随 `allWidgets` 重设调色板并重放排版，自绘控件随调色板重绘。
+- **样式来源**：根 `#appRoot` 由 QSS 铺设窗口底。顶部动作条 `#actionBar` 仅在托盘不可用时出现：顶层三个动作（截图 / 贴图 / 录屏）为 `Gui::Button`（`CornerRole::Control`），其余条目收在一个 `Gui::ToolButton` 的弹出菜单 `Gui::Menu`「更多」中。两张清单均取自托盘菜单表（`visibleTrayMenuEntries` 的 `TrayMenuPlacement`）。多屏且托盘可用时，逐屏截图走托盘子菜单（第一项为「光标所在屏幕」，其后每块屏幕一条）；没有托盘时，同一组「整屏截图：<屏名>」落在动作条的「更多」中。左侧导航为 `Gui::ListWidget#settingsNav`（宽 `kNavColumnWidth` = 148，不铺容器底，项高亮由 `ItemDelegate` 自绘），搭配 `QStackedWidget` 十一页。每页是一张 `Gui::SurfaceWidget` 卡片（对象名 `#pageCard`、`CornerRole::Card`、`SurfaceFillRole::Surface`、`setOutlineVisible(true)`：浅色与深色 1px、高对比度 2px `borderStrong` 边），页内使用 `kSpacingLarge` 边距，标题、说明与表单共用一条从卡片左边起排的内容列，页面卡按内容收高（稀疏页的空白落在窗口底上，不撑成一张满屏的空卡片），表单纵向与横向间距均为 `kSpacingSmall`(8)，字段按类型收窄（下拉框 260、数字框 120、长文本框 340）。
+- **状态**：导航项与列表项的选中/悬停由 `ItemDelegate` 按 `CornerRole::Compact` 自绘（选中 `accentSoft`、悬停 `hover`；设置导航另开 `setSelectionBarVisible(true)`，选中项左缘一条 2px 主色竖条，历史与记忆库的列表不开；高对比度档选中项有整圈 2px 主色边，不再画竖条）。每页顶部为 `#pageTitle`（15pt 半粗，字号由 `applyTextRole` 提供）与 `#pageHint`（10pt 正文档、次要色，只降低颜色强度、不减小字号）。切换主题时，已创建的控件随 `allWidgets` 重设调色板并重放排版，自绘控件随调色板重绘。
 
 ### 托盘右键菜单
 
@@ -268,7 +268,7 @@ QSS 只保留颜色、排版与透明边框占位：
 | text | `#141412` | `#E8E8E3` | 纯黑 | 正文 |
 | secondaryText | `#474741`（对窗口底 8.57:1、对卡片底 9.11:1、对静默底 7.97:1） | `#B0B0AA` | 纯黑（刻意不比正文弱） | 说明行、占位与禁用文字；三档均达到 7:1（AAA），因为承载的是「改了要不要重启」这类关键信息 |
 | border | `#E7E7E2` | `#242422` | 纯黑 + 2px（该档反过来要求使用纯黑） | 分隔线：菜单分隔符、工具栏竖线、滑块槽描边；不做容器描边 |
-| borderStrong | `#E2E2DD` | `#2A2A28` | 纯黑 + 2px | 浮层微边缘（菜单、提示、下拉弹层、控制条、标注工具栏、Toast）、输入类静息描边与高对比度档的控件描边 |
+| borderStrong | `#DADAD4` | `#343431` | 纯黑 + 2px | 浮层微边缘（菜单、提示、下拉弹层、控制条、标注工具栏、Toast）、输入类静息描边与高对比度档的控件描边 |
 | accent | `#236DE9` | `#4C8DFF` | `#0B57D0` | 焦点环、主按钮、勾选与滑块的强调色（深色档更亮，以压住深底） |
 | onAccent | 纯白 | `#0B0B0A` | 纯白 | 压在主色上的文字与自绘对勾；深色档主色偏亮（白字仅 3.2:1），配深色文字才达到 AA |
 | selection | `#D8E5F9` | `#2A3B57` | 纯黄（纯黑正文压上去仍保持最强对比） | 文本选区 |
