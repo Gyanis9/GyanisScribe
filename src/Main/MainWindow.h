@@ -76,9 +76,12 @@ namespace GyanisScribe::App
 
 namespace GyanisScribe::Main
 {
-    /// 主窗口能直接跳到的页面
-    /// @note 新增一项要同时给 pageChoices() 加一行和一个 buildPage() 分支，两处都齐了界面才完整
-
+    /**
+     * @brief 主窗口能直接跳到的页面
+     * @details 这一档同时是页序与页面身份：左侧导航按这里的顺序生成，托盘与热键也拿它当跳转目标。
+     *          新增一项要同时给 pageChoices() 加一行和一个 buildPage() 分支，两处都齐了界面才完整——
+     *          只加枚举会让那一页在导航里出现却点开空白。
+     */
     enum class MainWindowPage
     {
         General,    ///< 通用
@@ -223,6 +226,8 @@ namespace GyanisScribe::Main
          * @param memoryIndex 记忆库索引，记忆页从这里搜索与统计；引用须比本窗口活得久
          * @param capabilities 平台能力表：热键页按它决定给不给登记入口，
          *        没有全局热键后端的平台上改组合键不会生效，界面不许装作会生效
+         * @param integration 平台动作出口：开机启动、单实例唤醒这类真要落地的事经它去做；
+         *        能力位只说「有没有」，动作得有一个真对象，两者不许互相顶替
          * @param parent Qt 父对象
          * @note 刻意不认识 AppController：热键与语言的改动由各自的订阅者接走，
          *       设置页不需要为了「生效」去拖一个控制器进来。历史页的三个出口同样只发信号。

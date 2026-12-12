@@ -193,7 +193,7 @@ namespace GyanisScribe::Main
         /// 父对象不能隐式落到 restorePins 上：这个重载只为让 AppController(parent) 在编译期报错
         AppController(QObject *parent) = delete;
 
-        /// 同上：AppController(parts, parent) 里的父对象不能落到 restorePins 上
+        /// 同理删除：不带 restorePins 的这版会让父对象落到 restorePins 上，故一并禁掉
         AppController(AppControllerParts parts, QObject *parent) = delete;
 
         /**
