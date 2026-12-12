@@ -36,14 +36,16 @@ namespace GyanisScribe::App
         Version,           ///< --version：打版本号后退出
         SelfTest,          ///< --selftest：把启动路径跑完就退出；日志就绪且全部热键登记上才退 0
         CaptureFullScreen, ///< --capture full：截整块屏，落盘后把路径打到标准输出并退出
-        CaptureLastRegion, ///< --capture region：复用「上次选区」，其余同上
-        CaptureWindow,     ///< --capture window：截当前前台窗口，其余同上
+        CaptureLastRegion, ///< --capture region：复用「上次选区」，同样落盘后打路径退出
+        CaptureWindow,     ///< --capture window：截当前前台窗口，同样落盘后打路径退出
         PinFile,           ///< --pin <文件>：把盘上的图片贴到屏幕上（保持运行）
         ColorPick,         ///< --pick：进入屏幕取色（保持运行）
     };
 
     /**
      * @brief 解析好的启动请求
+     * @details 字段取默认值表示「命令行上没提这一档」，与「提了但取值是空」分开：
+     *          比如 outputsGiven 单独记一笔，控制器才能判断这一次该不该压过设置里那一格。
      */
     struct CommandLineRequest
     {
@@ -54,7 +56,10 @@ namespace GyanisScribe::App
         bool              outputsGiven = false;             ///< 命令行上到底写没写 --to：控制器要据此决定「这一次」压过设置里那一格
     };
 
-    /// --capture 的取值词表：token、对应动作与用法说明里那句人话
+    /**
+     * @brief --capture 的取值词表：token、对应动作与用法说明里那句人话
+     * @details 三样放一处，解析、报错与用法说明就只有一个出处；token 区分大小写，与配置里那一档同一口径。
+     */
     struct CommandLineCaptureChoice
     {
         std::string_view  token;       ///< 命令行上写的取值，区分大小写
@@ -62,7 +67,11 @@ namespace GyanisScribe::App
         std::string_view  description; ///< 用法说明里那一句
     };
 
-    /// 全部取值，顺序就是用法说明里的顺序
+    /**
+     * @brief 全部取值，顺序就是用法说明里的顺序
+     * @details 表长写死成 3 而不是让编译器推：新增取值必须同时改这一处，漏改会在这里编不过，
+     *          而不是悄悄让用法说明与实际行为对不上。
+     */
     inline constexpr std::array<CommandLineCaptureChoice, 3> kCommandLineCaptureChoices{
             CommandLineCaptureChoice{"full", CommandLineAction::CaptureFullScreen, "整块屏"},
             CommandLineCaptureChoice{"region", CommandLineAction::CaptureLastRegion, "复用「上次选区」（没有记过选区时当场报错）"},

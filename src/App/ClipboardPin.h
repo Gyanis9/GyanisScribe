@@ -81,6 +81,8 @@ namespace GyanisScribe::App
 
     /**
      * @brief 一份可以贴出去的内容
+     * @details 三种东西共用一份结构，是因为落到贴图上之后处置完全一样（占一块窗、能挪、能关）；
+     *          动图留着来源路径而不是只留首帧，页面才不会在贴上去那一刻变成静止画面。
      */
     struct PinContent
     {
@@ -91,6 +93,8 @@ namespace GyanisScribe::App
 
     /**
      * @brief 拖放载荷渲染出来的全部可贴内容
+     * @details 没当成图片的文件不拦整次拖放：能贴的照贴，被拒的名字一并带回去由调用方提示——
+     *          一次拖五个文件只坏一个时，什么都不贴比贴四个更让人恼火。
      */
     struct DropContent
     {
@@ -111,6 +115,7 @@ namespace GyanisScribe::App
 
     /**
      * @brief 一次拖放的贴图结果
+     * @details 张数与被拒的名字分开记：两者都要说，否则用户只看得到「贴了 2 张」而不知道另一张去哪了。
      */
     struct DropPinOutcome
     {

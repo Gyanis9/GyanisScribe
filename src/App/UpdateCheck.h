@@ -28,7 +28,11 @@ namespace GyanisScribe::App
     inline constexpr std::string_view kReleaseApiUrl  = "https://api.github.com/repos/Gyanis9/GyanisScribe/releases/latest";
     inline constexpr std::string_view kReleasePageUrl = "https://github.com/Gyanis9/GyanisScribe/releases";
 
-    /// 最新一个正式版的摘要：草稿与预发布由 releases/latest 自己排除，这里不再判
+    /**
+     * @brief 最新一个正式版的摘要
+     * @details 草稿与预发布由 releases/latest 自己排除，这里不再判一次：本仓只发正式版，
+     *          多一道判会让「发了预发布之后检查忽然失效」这种问题多一个可能的原因。
+     */
     struct UpdateRelease
     {
         QString tagName; ///< 形如 v0.0.2 的标签
@@ -42,7 +46,11 @@ namespace GyanisScribe::App
      */
     [[nodiscard]] Base::Expected<UpdateRelease> parseLatestRelease(const QByteArray &payload);
 
-    /// 这一次检查该怎么告诉用户
+    /**
+     * @brief 这一次检查该怎么告诉用户
+     * @details 三件事分开装：有没有新版、要说的一句、以及要不要给一个能点的链接。
+     *          检查失败也走这里（message 写原因、link 留发布页），于是界面只需一套展示逻辑。
+     */
     struct UpdateVerdict
     {
         bool    hasNewer = false; ///< 有没有比本机版本新的正式版

@@ -59,7 +59,11 @@ namespace GyanisScribe::App
          */
         PinCoordinator(GyanisScribe::Gui::PinManager &pins, QObject *parent = nullptr);
 
-        /// 再贴一份（不动原来那张，新的一张摆在它右下一点）
+        /**
+         * @brief 再贴一份（不动原来那张，新的一张摆在它右下一点）
+         * @param image 要贴的像素
+         * @param anchor 参照点（全局逻辑坐标）：新的一张从它的右下方错开一点
+         */
         void pinAnother(const QImage &image, const QPoint &anchor);
 
         /**
@@ -71,7 +75,12 @@ namespace GyanisScribe::App
          */
         void handleDrop(const QMimeData *data, const QPoint &anchor);
 
-        /// 去把一条图片地址取回来并贴到屏上；成败都在这一族的信号上收口
+        /**
+         * @brief 去把一条图片地址取回来并贴到屏上
+         * @param url 图片地址（取不取得到由 ImageFetcher 判）
+         * @param dropPoint 取回来落在哪儿（全局逻辑坐标）；空表示跟光标走
+         * @details 成败都在这一族的信号上收口：取图那条链在别处，这里只管把结果贴出去。
+         */
         void fetchImageUrl(const QUrl &url, std::optional<QPoint> dropPoint);
 
         /**
@@ -96,7 +105,11 @@ namespace GyanisScribe::App
          */
         void pasteClipboard();
 
-        /// 把某一张贴图的内容换成剪贴板里那一份（动图与不在册的拒绝面都带中文原因）
+        /**
+         * @brief 把某一张贴图的内容换成剪贴板里那一份
+         * @param index 目标贴图的序号
+         * @note 动图与不在册的拒绝面都带中文原因，经 messageForUser 交给控制器去说。
+         */
         void replaceWithClipboard(int index);
 
         /// 把最近关掉的那张重新贴出来（关掉的那几张最多记 5 张，「销毁」掉的不算）
@@ -105,16 +118,31 @@ namespace GyanisScribe::App
         /// 打开（或抬起已开着的）贴图组管理窗
         void openGroupManager();
 
-        /// 说一句「贴出 N 张 / 哪几个不是图片没贴」
+        /**
+         * @brief 说一句「贴出 N 张 / 哪几个不是图片没贴」
+         * @param outcome 这一轮拖放的结果
+         */
         void showDropOutcome(const GyanisScribe::App::DropPinOutcome &outcome);
 
-        /// 分组标签：有名字写成「分组 N：名字」，没名字只写号（号才是切组与菜单用的那个）
+        /**
+         * @brief 分组标签：有名字写成「分组 N：名字」，没名字只写号
+         * @param group 分组号
+         * @return 显示用的标签文本；号本身才是切组与菜单用的那个
+         */
         [[nodiscard]] QString groupLabel(int group) const;
 
-        /// 说一句改名结果（改名与「取消名字」共用这一处措辞）
+        /**
+         * @brief 说一句改名结果（改名与「取消名字」共用这一处措辞）
+         * @param group 分组号
+         * @param name 这一组的新名字
+         */
         void reportGroupRenamed(int group, const QString &name);
 
-        /// 说一句删组结果：组里的贴图搬去了哪儿要讲清楚
+        /**
+         * @brief 说一句删组结果：组里的贴图搬去了哪儿要讲清楚
+         * @param group 被删掉的分组号
+         * @param movedCount 被搬到别的组去的那几张的数量
+         */
         void reportGroupDeleted(int group, int movedCount);
 
         /// 让开着鼠标穿透的那几张重新吃鼠标；一张都没恢复也要说一声（用户按这条是因为觉得贴图点不动）

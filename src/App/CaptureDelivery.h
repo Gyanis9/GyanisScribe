@@ -32,7 +32,11 @@ namespace GyanisScribe::App
         Pin,       ///< 贴到屏幕上原那块位置：进程得留着才看得见这一张
     };
 
-    /// 一个目的地：命令行上写的 token（词表里唯一出处，报错与用法说明都从这儿列可取值）
+    /**
+     * @brief 一个目的地：命令行上写的 token
+     * @details token 与 output 必须一一对应，因为报错文案、用法说明与配置解析都从这张表列可取值——
+     *          新增一个目的地要同时在词表与 kCaptureOutputChoices 里加一行，只改枚举会让命令行认不出它。
+     */
     struct CaptureOutputChoice
     {
         CaptureOutput    output; ///< 落哪一处

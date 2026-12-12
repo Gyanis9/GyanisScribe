@@ -180,8 +180,11 @@ namespace GyanisScribe::App
          */
         [[nodiscard]] GyanisScribe::Base::Expected<void> startRound(const GyanisScribe::Core::RecorderConfig &config);
 
+        /// 摆出控制条：一轮一扇，已经在屏幕上就抬起原来那一扇，不另开
         void showHud();
+        /// 收起并销毁控制条；随它一起停掉每秒读数
         void hideHud();
+        /// 把当前秒数与暂停状态推给控制条（只改读数，不重建控件）
         void updateHud();
 
     protected:

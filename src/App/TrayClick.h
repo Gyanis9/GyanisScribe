@@ -45,6 +45,8 @@ namespace GyanisScribe::App
 
     /**
      * @brief 一档落下来到底做什么
+     * @details 只分三档，是因为这三档对应三条真实的处置路：不响应、弹菜单、走与菜单项同一个出口；
+     *          再多分一档就得在分发处再写一层判断，而用户能感觉到的差别只有这三种。
      */
     enum class TrayClickOutcome
     {
@@ -55,6 +57,8 @@ namespace GyanisScribe::App
 
     /**
      * @brief 一档的静态描述：配置键、界面名与默认那串标记
+     * @details 键名与界面名放一起，是为了让设置页、配置读写与默认值回落共用一张表：
+     *          只有一处能改档位的定义，界面与配置就不会出现「有这一格、存不进去」的错位。
      */
     struct TrayClickRoleInfo
     {
@@ -66,6 +70,8 @@ namespace GyanisScribe::App
 
     /**
      * @brief 设置页上可选的一格
+     * @details token 是存进配置的那一串，label 是给人看的那一句：两者分开，界面文案改写才不会让老配置失效。
+     *          带 action 的只有 RunAction 那几档，两格哨兵（不响应、弹菜单）不指向任何动作。
      */
     struct TrayClickChoice
     {
@@ -77,6 +83,8 @@ namespace GyanisScribe::App
 
     /**
      * @brief 从配置里读出的一档决定
+     * @details 带上最终作数的 token，是因为读配置时可能落回了默认值；把「按哪一串算的」一并交回去，
+     *          设置页才能显示真正生效的那一格，而不是显示一串早已作废的旧值。
      */
     struct TrayClickDecision
     {

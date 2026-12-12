@@ -86,7 +86,12 @@ namespace GyanisScribe::App
         Q_OBJECT
 
     public:
-        /// 构造依赖：枢纽要往识别、贴图、标注、落盘与报告五处去，缺一条就没有对应的交付路
+        /**
+         * @brief 构造依赖：枢纽要往识别、贴图、标注、落盘与报告五处去，缺一条就没有对应的交付路
+         * @details 一次把十处依赖收齐，是为了让「这一轮截图交不交得出去」在构造时就定下来：
+         *          下面每一项都是引用、都不拥有，生命周期由组装处（AppControllerParts 那一层）保证；
+         *          少了哪一条不是运行期发现，而是这个字段根本填不上。
+         */
         struct Dependencies
         {
             GyanisScribe::Core::ISettingsStore           &settings;      ///< 延时秒数、选区历史、快捷入口那几档

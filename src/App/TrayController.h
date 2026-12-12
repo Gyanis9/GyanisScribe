@@ -57,6 +57,8 @@ namespace GyanisScribe::App
 
     /**
      * @brief 菜单项的静态描述
+     * @details 一张表同时供托盘菜单与动作条用，靠 placement 一格区分：同一件事两处都能点，
+     *          但文案、图标与快捷键提示只有一个出处——分两张表就会出现「托盘改了、动作条没改」。
      */
     struct TrayMenuEntry
     {
@@ -67,7 +69,12 @@ namespace GyanisScribe::App
         TrayMenuPlacement         placement = TrayMenuPlacement::More; ///< 动作条上摆按钮还是收进「更多」
     };
 
-    /// 托盘菜单的条目表：顺序即菜单顺序，空条目是分组分隔线；动作条上新增常设按钮必须显式标 Primary
+    /**
+     * @brief 托盘菜单的条目表
+     * @return 菜单项，顺序即菜单顺序；action 为空的那几条是分组分隔线
+     * @details 动作条上要新增常设按钮必须显式标 Primary——不标就落进「更多」子菜单，
+     *          这是刻意的默认：动作条上多一格会把右侧的溢出推向不可见。
+     */
     [[nodiscard]] QList<TrayMenuEntry> trayMenuEntries();
 
     /**
