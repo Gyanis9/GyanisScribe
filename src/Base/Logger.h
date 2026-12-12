@@ -20,6 +20,8 @@ namespace GyanisScribe::Base
 
     /**
      * @brief 日志严重级，与 spdlog 的级别一一对应
+     * @details 级别按处置方式分层而不是按「严重程度感觉」：Debug 只给本机排障、默认不落盘，
+     *          Error 则表示操作失败、必须同时有用户可见的原因。选级时看的是「这条读的人要拿它做什么」。
      */
     enum class Severity
     {

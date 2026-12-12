@@ -24,6 +24,8 @@ namespace GyanisScribe::Base
 
     /**
      * @brief 一条外部命令拆好的样子：可执行体与参数
+     * @details 先拆再起，而不是把整串交给 shell：参数边界在拆的时候定下来，
+     *          成品路径里带空格或引号也不会被再解释一遍——这是「起外部程序」而不是「执行一段脚本」的分界。
      */
     struct ExternalCommandPlan
     {

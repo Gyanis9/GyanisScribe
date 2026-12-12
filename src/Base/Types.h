@@ -52,6 +52,9 @@ namespace GyanisScribe::Base
 
     /**
      * @brief 可恢复错误，承载中文「原因 + 替代做法」
+     * @details 两个字段分工明确：code 决定调用方怎么处置（重试、换路、只记日志），
+     *          message 是唯一一条给用户看的通道，所以要写清原因与替代做法，而不是复述 code 的名字。
+     *          因此 message 已是成品文案，调用方不要在前面再拼一句「失败了：」。
      */
     struct Error
     {
