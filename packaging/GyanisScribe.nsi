@@ -5,10 +5,12 @@
 ; 版本号不在这里写死——真源是 CMakeLists.txt 的 project(... VERSION)，两处各写一份迟早会对不上。
 ;
 ; 手工跑法（调试用）：
-;   makensis -DGyanisScribeVersion=0.0.1 -DGyanisScribeStage=dist\stage packaging\GyanisScribe.nsi
+;   makensis -DGyanisScribeVersion=0.1.0 -DGyanisScribeStage=dist\stage packaging\GyanisScribe.nsi
 
 Unicode true
 !include "MUI2.nsh"
+; FileFunc.nsh 提供 ${GetSize}：卸载登记里的占用要按安装后的实际大小现算，不能拿包体大小凑
+!include "FileFunc.nsh"
 
 !ifndef GyanisScribeVersion
   !error "要用 -DGyanisScribeVersion=<版本>，取自 project(... VERSION)"
@@ -59,6 +61,15 @@ Section "智录主程序" SecMain
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\GyanisScribe" "UninstallString" "$INSTDIR\Uninstaller.exe"
   WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\GyanisScribe" "NoModify" 1
   WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\GyanisScribe" "NoRepair" 1
+
+  ; 「设置 → 应用」里那一行还缺图标、占用与主页：不写 DisplayIcon 就没有图标，
+  ; 不写 EstimatedSize 就不显示占用，不写 URLInfoAbout 点不出主页。图标直接取 exe 自己的资源，
+  ; 占用由 ${GetSize} 在安装时按实际文件算（/S=0K 返回单位 KB 的低 32 位）
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\GyanisScribe" "DisplayIcon" "$INSTDIR\GyanisScribe.exe"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\GyanisScribe" "URLInfoAbout" "https://github.com/Gyanis9/GyanisScribe"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\GyanisScribe" "InstallLocation" "$INSTDIR"
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\GyanisScribe" "EstimatedSize" $0
 
   CreateDirectory "$SMPROGRAMS\智录"
   CreateShortCut "$SMPROGRAMS\智录\智录.lnk" "$INSTDIR\GyanisScribe.exe"

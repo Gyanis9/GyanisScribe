@@ -37,7 +37,7 @@ build\release\bin\GyanisScribe.exe --selftest
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\WindowsPackage.ps1
 ```
 
-打包产出绿色目录、zip 与 NSIS 安装器，位于 `dist/`。脚本使用 `windeployqt`，按可执行体的实际导入关系部署 Qt 运行时；随后在 staging 目录中将 `PATH` 收窄到仅剩 `System32`，并清除 `QTDIR` 与 `QT_PLUGIN_PATH`，再执行一次 `--selftest` 与 `ffmpeg.exe -version`。
+打包产出绿色目录、zip 与 NSIS 安装器，位于 `dist/`。脚本使用 `windeployqt`，按可执行体的实际导入关系部署 Qt 运行时；随后在 staging 目录中将 `PATH` 收窄到仅剩 `System32`，并清除 `QTDIR` 与 `QT_PLUGIN_PATH`，再执行一次 `--selftest` 与 `ffmpeg.exe -version`。绿色包里的 `docs/` 只放面向读者的一篇指南与两份参考（`UserGuide.md`、`OcrBackends.md`、`ThirdPartyLicenses.md`）；样式规范与开发笔记留在仓库里，装完的用户用不上。
 
 收窄 `PATH` 的原因是：开发机的 `PATH` 中本来就有 Qt，缺少某个 DLL 时会被本机副本静默补上，「本机能跑」不能证明「打包后能跑」。该判据也验证过可失败：在同一份 staging 中移走 `Qt6Widgets.dll`，`--selftest` 的退出码变为 `-1073741515`（`0xc0000135`，找不到 DLL），放回后恢复为 0。安装器包含卸载段。
 
@@ -52,6 +52,8 @@ VC++ 运行库随包分发。可执行体导入 `MSVCP140.dll` 与 `VCRUNTIME140
 ### 安装后验证
 
 早先已在真机验证「装完即用」：将当时的 `dist/` 安装器静默安装到空目录（`/S /D=<空目录>`），安装后的目录中包含可执行体、`ffmpeg.exe`、识别数据目录、`licenses/`、`translations/GyanisScribe_en.qm`、`platforms/qwindows.dll` 与 `Uninstaller.exe`。在该目录中将 `PATH` 收窄到仅剩 `System32` 后运行 `--selftest`，退出码为 0（当时为严格模式，热键空闲）；`ffmpeg.exe -version` 也可运行（9.0.2-essentials_build）。随后执行 `Uninstaller.exe /S`，退出码为 0，安装目录与 HKLM 中的卸载登记键均被清除。
+
+安装器的卸载登记除名称、版本与发布者外，另写 `DisplayIcon`、`EstimatedSize`、`URLInfoAbout` 与 `InstallLocation`：图标取自可执行体自身的资源，占用由安装时的 `${GetSize}` 现算，主页指向仓库。缺这四条的后果分别是「设置 → 应用」里没有图标、不显示占用、点不出主页、看不到安装位置。
 
 上述测量针对更换 OCR 载荷之前的版本。当前 `scripts/WindowsPackage.ps1` 部署的是 `ppocr/` 三件模型与 `onnxruntime.dll`（随包清单以该脚本为准）；该版载荷的安装后自检尚未重新执行，待补测。
 
