@@ -28,7 +28,7 @@
 
 真源同上：`kSpacingTiny/Small/Medium/Large`、`kSpacingHairline`、`kFieldMaximumWidth`、`kComboFieldMaximumWidth`、`kNumericFieldMaximumWidth` 与 `kIntroMaximumWidth`。
 
-界面中出现的每个间距均取自 2/4/8/12/16。字段与说明行的宽度上限约束「一行长句」与「整窗宽的输入框」。设置窗口默认宽度与最小宽度均为 840（最小高度 480），导航宽 160，使每行都是便于扫读的单行，并保证记忆库页的两排动作在最小宽度下不出界。设置页的标题、说明与表单共用一条居中内容列，同一窗口内宽度一致；字段按类型收窄：下拉框 260、数字框 140、长文本框 340。设置页表单的纵向间距为 `kSpacingSmall`(8)，为 6px 外扩的焦点环留出空间；仅标注工具栏继续使用 `kSpacingHairline`(2) 的紧凑档。
+界面中出现的每个间距均取自 2/4/8/12/16。字段与说明行的宽度上限约束「一行长句」与「整窗宽的输入框」。设置窗口最小宽度 840、最小高度 480，导航宽 148，使每行都是便于扫读的单行，并保证记忆库页的两排动作在最小宽度下不出界；实际打开时的宽度由最长的那一页内容列定，比最小宽度宽出几十像素。设置页的标题、说明与表单共用一条居中内容列，同一窗口内宽度一致，标签列取十一页里最宽的一条、各页同宽，字段列因此跨页落在同一条左缘；字段按类型收窄：下拉框 260、数字框 120、长文本框 340。设置页表单的纵向间距为 `kSpacingSmall`(8)，为 6px 外扩的焦点环留出空间；仅标注工具栏继续使用 `kSpacingHairline`(2) 的紧凑档。
 
 ### 跨模块绘制常量
 
@@ -77,11 +77,11 @@
 浅色与深色两档共用同一套骨架，仅替换色值。
 
 - **分层**：窗口底 `windowBackground`、卡片 `surface`、控件 `controlFill` 三档之间仅差少量明度。深色档的窗口底与卡片同值（均为 `#151515`），连续曲率圆角外不会露出近黑缺口；悬停 `hover` 与按下 `pressed` 再各加深一档；禁用与只读使用 `mutedFill`，滑块槽与微调框上下按钮的悬停底也取该角色。卡片圆角按 `Card` 档（20px、平滑度 0.80，见第 3 节），内边距为 `kSpacingMedium`，边界由一圈 1px `borderStrong` 给出。
-- **容器**：仅设置页阅读面（`#pageCard`）有一圈静息描边。深色档窗口底与卡片同值后，这圈线是圆角处唯一的边界；浅色档同样收一圈更轻的分界。按钮、工具按钮与列表仍不描边。输入类（行编辑、下拉框、微调框、快捷键框、标注行内编辑器与文本区）静息带一条 1px `borderStrong` 边：`controlFill` 与卡片 `surface` 仅差一档微明度，没有边时输入框会融入卡片；禁用与只读退一档到 `border`，高对比度档仍按契约使用 2px。浅色与深色为按钮和输入类保留一条 1px 透明边框占位（数字框不带占位，改为抬高内容最小高度），使控件总高固定为按钮 26、输入类 28；换色只换底，不换尺寸。高对比度档的 2px 描边是契约，不按此归一化：按钮 28、输入类 30、数字框 33，由 `ThemeManagerFixture.ControlHeightsStayPinnedPerTheme` 按档钉住。
+- **容器**：仅设置页阅读面（`#pageCard`）有一圈静息描边。深色档窗口底与卡片同值后，这圈线是圆角处唯一的边界；浅色档同样收一圈更轻的分界。按钮、工具按钮与列表仍不描边。输入类（行编辑、下拉框、微调框、快捷键框、标注行内编辑器与文本区）静息带一条 1px `borderStrong` 边：`controlFill` 与卡片 `surface` 仅差一档微明度，没有边时输入框会融入卡片；禁用与只读退一档到 `border`，高对比度档仍按契约使用 2px。浅色与深色为按钮和输入类保留一条 1px 透明边框占位（数字框不带占位，改为抬高内容最小高度），使控件总高一律 28——按钮、输入框与下拉框在样式表里各写 26，加上 1px 透明边框刚好 28；数字框不带占位，内容高按 22 写，sizeHint 量到 26、落进表单行才是 28。换色只换底，不换尺寸。高对比度档的 2px 描边是契约，不按此归一化：按钮、输入框与下拉框一律 30，数字框 sizeHint 28，由 `ThemeManagerFixture.ControlHeightsStayPinnedPerTheme` 按档钉住。
 - **浮层微边缘**：覆盖在其他内容之上的面板在自绘时保留一圈 `borderStrong` 边缘（浅色与深色 1px、高对比度 2px）。Qt 样式表没有 box-shadow，浮层只能依靠这道边缘与底层内容分开。使用该边缘的包括 `Gui::Menu`、`QToolTip`、`QComboBox QAbstractItemView`、`#hudRoot`、`#AnnotationToolbar` 与 Toast 气泡。
 - **选中与勾选**：导航当前项、列表选中项、勾选的工具按钮使用 `accentSoft` 填充；复选框指示器勾选时使用 `accent` 填充，对勾按 `onAccent` 自绘（勾选且禁用时改用次要文本色，见第 4 节）。
 - **形状**：圆角半径与平滑度按 `Core::CornerRole` 分档（见第 3 节），QSS 不再写 `border-radius`；可见形状由 `Core::continuousCornerPath` 与 `Gui` 的自绘控件绘制。标注工具栏为 26px 紧凑档（图标 20），节距使用 `kSpacingHairline`(2)；所有工具档的宽度不超过 1536，由 `ToolbarFixture.EveryToolStaysWithinTheCommonScreenWidth` 钉死。
-- **按钮**：次级按钮静息为 `controlFill` 填充，悬停 `hover`、按下 `pressed`、禁用 `mutedFill`；主按钮（`:default`）使用 `accent` 填充，悬停 `accentHover`，禁用同样落回 `mutedFill`。静息按钮与卡片底必须有可测量的明度差，否则「导出配置」这类次级按钮只剩一串文字（`ThemeManagerFixture.SecondaryButtonsStayDistinguishableAtRest`）。铺在 `surface` 上的对话框（如 Bug 报告）里这一档差会被压到 1.09:1，此时按钮可开 `Button::setOutlineVisible(true)` 补一圈 1px `borderStrong`，与 `ListWidget`、`SurfaceWidget` 的同名开关同义；控制区因此不必靠加重填充抢视觉权重，主次仍由 `:default` 的 `accent` 填充表达（`ThemeManagerFixture.OutlinedButtonsGetAnEdgeInEveryTheme`）。
+- **按钮**：次级按钮静息为 `controlFill` 填充，悬停 `hover`、按下 `pressed`、禁用 `mutedFill`；主按钮（`:default`）使用 `accent` 填充，悬停 `accentHover`，禁用同样落回 `mutedFill`。静息按钮与卡片底必须有可测量的明度差，否则「导出配置」这类次级按钮只剩一串文字（`ThemeManagerFixture.SecondaryButtonsStayDistinguishableAtRest`）。铺在 `surface` 上的对话框（如 Bug 报告）里这一档差会被压到 1.09:1，此时按钮可开 `Button::setOutlineVisible(true)` 补一圈 1px `borderStrong`，与 `ListWidget`、`SurfaceWidget` 的同名开关同义；设置页分组卡的底是 `mutedFill`，页内的「浏览…」「导出配置…」「恢复默认」等按钮同样开这一档；控制区因此不必靠加重填充抢视觉权重，主次仍由 `:default` 的 `accent` 填充表达（`ThemeManagerFixture.OutlinedButtonsGetAnEdgeInEveryTheme`）。
 - **菜单**：字号 9pt（`kMenuTextPointSize`），项内边距 `4px 18px 4px 8px`，分隔线外边距 `2px 6px`；托盘、主窗口「更多」与贴图右键菜单共用这一档。
 - **焦点**：输入面使用双环（2px 主色内环、2px 空隙、32% 透明度的 2px 外环），按钮与复选框使用单环，由 `Gui::FocusRingController` 的覆盖层绘制，环的轮廓按目标控件取连续曲率角色。浅色与深色档的标注工具栏不安装焦点环，聚焦边由控件自绘 1px 主色边。高对比度档不安装覆盖层，2px 主色边同样由自绘代码绘制（见第 7 节）。
 - **rgba 例外**：滚动条滑块在色板中没有角色，按 rgba 字面量写在 `Gui::ScrollBar` 的 `handleColor()` 中（浅色档 16%/32%、深色档 14%/28% 透明度的中性色）。同解门禁只扫描 `#RRGGBB`，修改时需连同该段注释一并检查。其余线条（勾选框指示器的悬停边、菜单分隔符、工具栏竖线）一律使用实色角色。
@@ -138,7 +138,7 @@ QSS 只保留颜色、排版与透明边框占位：
 ### 主窗口（设置 / 历史 / 关于入口）
 
 - **类与文件**：`src/Main/MainWindow.cpp`。
-- **样式来源**：根 `#appRoot` 由 QSS 铺设窗口底。顶部动作条 `#actionBar` 仅在托盘不可用时出现：顶层三个动作（截图 / 贴图 / 录屏）为 `Gui::Button`（`CornerRole::Control`），其余条目收在一个 `Gui::ToolButton` 的弹出菜单 `Gui::Menu`「更多」中。两张清单均取自托盘菜单表（`visibleTrayMenuEntries` 的 `TrayMenuPlacement`）。多屏且托盘可用时，逐屏截图走托盘子菜单（第一项为「光标所在屏幕」，其后每块屏幕一条）；没有托盘时，同一组「整屏截图：<屏名>」落在动作条的「更多」中。左侧导航为 `Gui::ListWidget#settingsNav`（宽 `kNavColumnWidth` = 160，不铺容器底，项高亮由 `ItemDelegate` 自绘），搭配 `QStackedWidget` 十一页。每页是一张 `Gui::SurfaceWidget` 卡片（对象名 `#pageCard`、`CornerRole::Card`、`SurfaceFillRole::Surface`、`setOutlineVisible(true)`：浅色与深色 1px、高对比度 2px `borderStrong` 边），页内使用 `kSpacingMedium` 边距，标题、说明与表单共用一条居中内容列，表单纵向与横向间距均为 `kSpacingSmall`(8)，字段按类型收窄（下拉框 260、数字框 140、长文本框 340）。
+- **样式来源**：根 `#appRoot` 由 QSS 铺设窗口底。顶部动作条 `#actionBar` 仅在托盘不可用时出现：顶层三个动作（截图 / 贴图 / 录屏）为 `Gui::Button`（`CornerRole::Control`），其余条目收在一个 `Gui::ToolButton` 的弹出菜单 `Gui::Menu`「更多」中。两张清单均取自托盘菜单表（`visibleTrayMenuEntries` 的 `TrayMenuPlacement`）。多屏且托盘可用时，逐屏截图走托盘子菜单（第一项为「光标所在屏幕」，其后每块屏幕一条）；没有托盘时，同一组「整屏截图：<屏名>」落在动作条的「更多」中。左侧导航为 `Gui::ListWidget#settingsNav`（宽 `kNavColumnWidth` = 148，不铺容器底，项高亮由 `ItemDelegate` 自绘），搭配 `QStackedWidget` 十一页。每页是一张 `Gui::SurfaceWidget` 卡片（对象名 `#pageCard`、`CornerRole::Card`、`SurfaceFillRole::Surface`、`setOutlineVisible(true)`：浅色与深色 1px、高对比度 2px `borderStrong` 边），页内使用 `kSpacingMedium` 边距，标题、说明与表单共用一条居中内容列，表单纵向与横向间距均为 `kSpacingSmall`(8)，字段按类型收窄（下拉框 260、数字框 120、长文本框 340）。
 - **状态**：导航项与列表项的选中/悬停由 `ItemDelegate` 按 `CornerRole::Compact` 自绘（选中 `accentSoft`、悬停 `hover`；高对比度档选中项另加 2px 主色边）。每页顶部为 `#pageTitle`（15pt 半粗，字号由 `applyTextRole` 提供）与 `#pageHint`（10pt 正文档、次要色，只降低颜色强度、不减小字号）。切换主题时，已创建的控件随 `allWidgets` 重设调色板并重放排版，自绘控件随调色板重绘。
 
 ### 托盘右键菜单
@@ -224,7 +224,7 @@ QSS 只保留颜色、排版与透明边框占位：
 
 - **类与文件**：`src/Gui/History/HistoryView.cpp`。
 - **样式来源**：缩略图边长为 `kThumbnailEdge`（96），圆角 `kThumbnailCornerRadius`（6）由 `Core::makeThumbnail` 按 `CornerRole::Thumbnail`（6px/0.30）掩膜；列表容器为 `Gui::ListWidget`，按 `CornerRole::Panel` 自绘底与边；列表项与导航共用 `ItemDelegate` 的 `Compact` 档高亮。
-- **状态**：顶部为搜索框（按文件名、类别或日期）与类别筛选下拉框，顺序固定为时间倒序；保留策略位于「通用」页的两格设置中，该页不重复显示读数。缩略图无法读取时显示类别图标（`Record` / `CaptureRegion`），不留空白方块；时间与尺寸读数启用 tabular figures。
+- **状态**：顶部为搜索框（按文件名、类别或日期）与类别筛选下拉框，顺序固定为时间倒序；保留策略位于「通用」页的两格设置中，该页不重复显示读数。「删除」与「清空列表」是页内仅有的两个不可逆动作，走 `Button::setDestructive` 的危险档，与重新贴图、重新识别、打开所在目录三枚分开。缩略图无法读取时显示类别图标（`Record` / `CaptureRegion`），不留空白方块；时间与尺寸读数启用 tabular figures。
 
 ### 记忆库
 
