@@ -1,1 +1,42 @@
+// 图标与版本资源一起编进 exe：没有 VERSIONINFO 的话，资源管理器属性里没有版本页，
+// 任务管理器与 SmartScreen 也认不出这是哪个程序的哪一版。
+// 版本号只有一处真源（CMakeLists.txt 的 project(... VERSION)），由 src/CMakeLists.txt
+// 拆成下面几个宏传进来。这里刻意不给默认值：传不进来就要在编译期报出来，
+// 而不是悄悄编出一份 0.0.0 的资源。
+// rc 默认按系统 ANSI 代码页读这个文件，注释与中文字符串会解析成乱码，所以先声明 UTF-8。
+#pragma code_page(65001)
+
+#include <winver.h>
+
 1 ICON "AppIcon.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION GYANISSCRIBE_VERSION_MAJOR,GYANISSCRIBE_VERSION_MINOR,GYANISSCRIBE_VERSION_PATCH,0
+ PRODUCTVERSION GYANISSCRIBE_VERSION_MAJOR,GYANISSCRIBE_VERSION_MINOR,GYANISSCRIBE_VERSION_PATCH,0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        // 0x0409 英文（美国）+ 0x04B0（代码页 1200，Unicode）：系统按这份标记挑字符串表，
+        // 值与中文并存是这一块的标准写法
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Gyanis"
+            VALUE "FileDescription", "智录 GyanisScribe"
+            VALUE "FileVersion", GYANISSCRIBE_VERSION_TEXT
+            VALUE "InternalName", "GyanisScribe"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Gyanis"
+            VALUE "OriginalFilename", "GyanisScribe.exe"
+            VALUE "ProductName", "智录 GyanisScribe"
+            VALUE "ProductVersion", GYANISSCRIBE_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

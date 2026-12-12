@@ -129,6 +129,16 @@ endif ()
 # 非 WIN32 档（将来别的平台）没有 EntryPointPrivate 这个目标：
 # 照抄 WIN32 那一边的写法会在 generate 期报「target was not found」
 if (WIN32)
+    # 版本资源交给 rc 编译器：它读的不是 C++ 源，target_compile_definitions 传不进去，
+    # 只能按源文件挂 COMPILE_DEFINITIONS。版本号的唯一真源仍是 project(... VERSION)，
+    # 这里只把它拆成 rc 拼 FILEVERSION 与字符串要用的那几段
+    set(gyanis_rc_definitions
+            "GYANISSCRIBE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}"
+            "GYANISSCRIBE_VERSION_MINOR=${PROJECT_VERSION_MINOR}"
+            "GYANISSCRIBE_VERSION_PATCH=${PROJECT_VERSION_PATCH}"
+            "GYANISSCRIBE_VERSION_TEXT=\"${PROJECT_VERSION}\"")
+    set_source_files_properties(Gui/Resources/Brand/AppIcon.rc PROPERTIES COMPILE_DEFINITIONS "${gyanis_rc_definitions}")
+
     add_executable(GyanisScribe WIN32
             Main/Main.cpp
             Gui/Resources/Brand/AppIcon.rc)
