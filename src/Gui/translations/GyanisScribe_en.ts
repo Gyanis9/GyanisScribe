@@ -4532,8 +4532,12 @@
             <translation>What this section covers</translation>
         </message>
         <message>
-            <source>%1。留空表示使用默认目录。</source>
-            <translation>%1. Leave empty to use the default folder</translation>
+            <source>(默认)</source>
+            <translation>(default)</translation>
+        </message>
+        <message>
+            <source>%1。留空表示使用默认目录。当前：%2</source>
+            <translation>%1. Leave empty to use the default folder. Current: %2</translation>
         </message>
         <message>
             <source>浏览…</source>
