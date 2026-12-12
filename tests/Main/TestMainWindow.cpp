@@ -2790,6 +2790,39 @@ TEST_F(MainWindowFixture, SettingsWindowRefusesToShrinkBelowItsContent)
 }
 
 /**
+ * @brief 钉住历史页工具条在最小窗宽下不越出卡片
+ * @details 搜索框、类别下拉与五枚按钮原挤在一条上，本页最小宽要 715，设置窗收到 871 也放不下；
+ *          滚动区的横向条又是关着的，最右的「清空列表」被窗口右缘直接切掉。判据逐件量右缘而不是量总宽：
+ *          只比总宽会漏掉「被推出去」的那一枚，那正是裁字的地方。
+ */
+TEST_F(MainWindowFixture, HistoryToolbarFitsTheCardAtTheMinimumWidth)
+{
+    makeWindow();
+    m_window->setTrayMenuAvailable(true);
+    m_window->open(MainWindowPage::History);
+    m_window->resize(m_window->minimumWidth(), m_window->height());
+    QCoreApplication::processEvents();
+
+    auto *scroll = qobject_cast<QScrollArea *>(m_window->findChild<QStackedWidget *>()->currentWidget());
+    ASSERT_NE(scroll, nullptr) << "历史页没有滚动区";
+    auto *card = scroll->widget();
+    ASSERT_NE(card, nullptr) << "历史页没有卡片";
+
+    // 工具条不做横向滚动：任何一件控件越过卡片右缘，都是被窗口右缘切掉
+    int widest = 0;
+    for (auto *widget: card->findChildren<QWidget *>())
+    {
+        if (qobject_cast<QPushButton *>(widget) == nullptr && qobject_cast<QComboBox *>(widget) == nullptr)
+        {
+            continue;
+        }
+        const int right = widget->mapTo(card, QPoint{widget->width(), 0}).x();
+        EXPECT_LE(right, card->width()) << widget->accessibleName().toStdString() << " 的右缘 " << right << " 越过卡片 " << card->width();
+        widest = std::max(widest, right);
+    }
+    EXPECT_GT(widest, 0) << "没在历史页工具条上量到控件";
+}
+/**
  * @brief 钉住三处路径行的输入框左缘与表单字段列同线
  * @details 路径行是「QLineEdit + 浏览…」的横向组合，过去漏了 setContentsMargins(0,0,0,0)，
  *          输入框被布局默认边距向内推了约 9px。判据逐页量：路径输入框左缘 = 同行参照字段左缘。

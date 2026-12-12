@@ -116,6 +116,11 @@ namespace GyanisScribe::Gui
         auto *tools = new QHBoxLayout;
         root->addLayout(tools);
 
+        // 五枚按钮另起一行：与下拉、搜索框挤在一条上时本页最小宽要 715，设置窗收到 871 也放不下，
+        // 而滚动区的横向条是关着的，最右的「清空列表」就被窗口右缘直接切掉；记忆库页也是这么分两行的
+        auto *actions = new QHBoxLayout;
+        root->addLayout(actions);
+
         m_search = new Gui::LineEdit{this};
         m_search->setPlaceholderText(GyanisScribe::Base::uiText("按文件名、类别或日期搜索"));
         m_search->setClearButtonEnabled(true);
@@ -141,8 +146,9 @@ namespace GyanisScribe::Gui
             m_icons.applyIcon(*button, iconName);
             button->setToolTip(button->text());
             button->setAccessibleName(button->text());
-            tools->addWidget(button);
+            actions->addWidget(button);
         }
+        actions->addStretch(1);
 
         // 删除与清空是这一页仅有的两个不可逆动作，走危险档与前三枚分开：主色在这里是「推荐你点这个」的意思，
         // 拿它标删除等于说反话；底与标签由 ControlPalette 的危险档给出，换个主题也跟着换

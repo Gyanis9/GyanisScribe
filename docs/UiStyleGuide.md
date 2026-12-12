@@ -224,7 +224,7 @@ QSS 只保留颜色、排版与透明边框占位：
 
 - **类与文件**：`src/Gui/History/HistoryView.cpp`。
 - **样式来源**：缩略图边长为 `kThumbnailEdge`（96），圆角 `kThumbnailCornerRadius`（6）由 `Core::makeThumbnail` 按 `CornerRole::Thumbnail`（6px/0.30）掩膜；列表容器为 `Gui::ListWidget`，按 `CornerRole::Panel` 自绘底与边；列表项与导航共用 `ItemDelegate` 的 `Compact` 档高亮。
-- **状态**：顶部为搜索框（按文件名、类别或日期）与类别筛选下拉框，顺序固定为时间倒序；保留策略位于「通用」页的两格设置中，该页不重复显示读数。「删除」与「清空列表」是页内仅有的两个不可逆动作，走 `Button::setDestructive` 的危险档，与重新贴图、重新识别、打开所在目录三枚分开。缩略图无法读取时显示类别图标（`Record` / `CaptureRegion`），不留空白方块；时间与尺寸读数启用 tabular figures。
+- **状态**：顶部第一行是搜索框（按文件名、类别或日期）与类别筛选下拉框，第二行是五枚动作按钮；两行分开是因为挤在一行时本页最小宽要 715，设置窗收到最小宽也放不下，横向滚动条又关着，最右一枚会被窗口右缘切掉。顺序固定为时间倒序；保留策略位于「通用」页的两格设置中，该页不重复显示读数。「删除」与「清空列表」是页内仅有的两个不可逆动作，走 `Button::setDestructive` 的危险档，与重新贴图、重新识别、打开所在目录三枚分开。缩略图无法读取时显示类别图标（`Record` / `CaptureRegion`），不留空白方块；时间与尺寸读数启用 tabular figures。
 
 ### 记忆库
 
