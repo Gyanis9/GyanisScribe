@@ -55,6 +55,10 @@ VC++ 运行库随包分发。可执行体导入 `MSVCP140.dll` 与 `VCRUNTIME140
 
 安装器的卸载登记除名称、版本与发布者外，另写 `DisplayIcon`、`EstimatedSize`、`URLInfoAbout` 与 `InstallLocation`：图标取自可执行体自身的资源，占用由安装时的 `${GetSize}` 现算，主页指向仓库。缺这四条的后果分别是「设置 → 应用」里没有图标、不显示占用、点不出主页、看不到安装位置。
 
+注册表写在 32 位视图（`WOW6432Node`）：安装器是 32 位进程，`HKLM\Software\…` 默认落进重定向视图。`InstallDirRegKey` 与 `WriteRegStr` 读写的是同一个视图，升级能原地复用安装目录；「设置 → 应用」两个视图都枚举，条目照常显示，所以脚本没有加 `SetRegView 64`，`reg query` 复核时要写 `/reg:32`。
+
+入口按全机建：`InstallDir` 在 `$PROGRAMFILES64` 下，`SetShellVarContext` 默认却是 `current`，只给执行安装的那个用户建快捷方式，同一台机器换个用户登录就找不到入口。安装段因此用 `SetShellVarContext all`，`$SMPROGRAMS` 与 `$DESKTOP` 解析到 `ProgramData` 与 `Public`；卸载段先按全机删一遍，再切回 `current` 删一遍——0.1.0 把入口建在用户目录里，少了这一步会留下指向空目录的入口。安装段同样先按 `current` 清一遍，从那一版升级上来桌面与开始菜单才各只有一个「智录」。
+
 上述测量针对更换 OCR 载荷之前的版本。当前 `scripts/WindowsPackage.ps1` 部署的是 `ppocr/` 三件模型与 `onnxruntime.dll`（随包清单以该脚本为准）；该版载荷的安装后自检尚未重新执行，待补测。
 
 ## 验证与质量门禁

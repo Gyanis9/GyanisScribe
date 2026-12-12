@@ -71,6 +71,16 @@ Section "智录主程序" SecMain
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\GyanisScribe" "EstimatedSize" $0
 
+  ; 0.1.0 把入口建在当前用户目录里：不先清掉，从那一版升级上来桌面与开始菜单会各多一个「智录」
+  SetShellVarContext current
+  Delete "$SMPROGRAMS\智录\智录.lnk"
+  Delete "$SMPROGRAMS\智录\卸载智录.lnk"
+  RMDir "$SMPROGRAMS\智录"
+  Delete "$DESKTOP\智录.lnk"
+
+  ; 装进 Program Files 是全机的，入口也放全机：SetShellVarContext 默认是 current，只给执行安装的这个用户建，
+  ; 同一台机器上别的用户看不见入口；卸载程序也按运行它的那个用户去删，人手一换就删不到当初建的那份
+  SetShellVarContext all
   CreateDirectory "$SMPROGRAMS\智录"
   CreateShortCut "$SMPROGRAMS\智录\智录.lnk" "$INSTDIR\GyanisScribe.exe"
   CreateShortCut "$SMPROGRAMS\智录\卸载智录.lnk" "$INSTDIR\Uninstaller.exe"
@@ -82,7 +92,17 @@ Section "智录主程序" SecMain
 SectionEnd
 
 Section "Uninstall"
+  ; 与安装段对称：入口建在全机，就先按全机删
+  SetShellVarContext all
   RMDir /r "$INSTDIR"
+  Delete "$SMPROGRAMS\智录\智录.lnk"
+  Delete "$SMPROGRAMS\智录\卸载智录.lnk"
+  RMDir "$SMPROGRAMS\智录"
+  Delete "$DESKTOP\智录.lnk"
+
+  ; 0.1.0 把入口建成当前用户那份。升级到这一版再卸载时，上面按全机删不到它，
+  ; 会留下指向空目录的入口；这里补一遍，删不存在的文件是空操作，不留痕
+  SetShellVarContext current
   Delete "$SMPROGRAMS\智录\智录.lnk"
   Delete "$SMPROGRAMS\智录\卸载智录.lnk"
   RMDir "$SMPROGRAMS\智录"
