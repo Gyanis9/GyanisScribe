@@ -1988,7 +1988,7 @@ namespace GyanisScribe::Main
                                           "界面与图标全部为本项目原创；本软件免费供任何人使用。<br>"
                                           "<br>"
                                           "仓库：<a href=\"https://github.com/Gyanis9/GyanisScribe\">github.com/Gyanis9/GyanisScribe</a><br>"
-                                          "第三方组件与其许可证见仓库 docs/ThirdPartyLicenses.md")
+                                          "第三方组件与其许可证随包附在 docs/ThirdPartyLicenses.md")
                 .arg(version);
     }
 

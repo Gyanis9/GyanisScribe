@@ -4820,8 +4820,8 @@
             <translation>Invalid exclusion list</translation>
         </message>
         <message>
-            <source>&lt;b style="font-size:15pt"&gt;智录 GyanisScribe&lt;/b&gt;&lt;br&gt;版本 %1&lt;br&gt;&lt;br&gt;截图、标注、贴图、取色、录屏与文字识别的桌面效率工具。&lt;br&gt;界面与图标全部为本项目原创；本软件免费供任何人使用。&lt;br&gt;&lt;br&gt;仓库：&lt;a href="https://github.com/Gyanis9/GyanisScribe"&gt;github.com/Gyanis9/GyanisScribe&lt;/a&gt;&lt;br&gt;第三方组件与其许可证见仓库 docs/ThirdPartyLicenses.md</source>
-            <translation>&lt;b style="font-size:15pt"&gt;GyanisScribe&lt;/b&gt;&lt;br&gt;Version %1&lt;br&gt;&lt;br&gt;A desktop productivity tool for screenshots, annotation, pinning, color picking, screen recording and text recognition.&lt;br&gt;The UI and icons are entirely original to this project; the software is free for anyone to use.&lt;br&gt;&lt;br&gt;Repository: &lt;a href="https://github.com/Gyanis9/GyanisScribe"&gt;github.com/Gyanis9/GyanisScribe&lt;/a&gt;&lt;br&gt;Third-party components and their licenses: see docs/ThirdPartyLicenses.md in the repository</translation>
+            <source>&lt;b style="font-size:15pt"&gt;智录 GyanisScribe&lt;/b&gt;&lt;br&gt;版本 %1&lt;br&gt;&lt;br&gt;截图、标注、贴图、取色、录屏与文字识别的桌面效率工具。&lt;br&gt;界面与图标全部为本项目原创；本软件免费供任何人使用。&lt;br&gt;&lt;br&gt;仓库：&lt;a href="https://github.com/Gyanis9/GyanisScribe"&gt;github.com/Gyanis9/GyanisScribe&lt;/a&gt;&lt;br&gt;第三方组件与其许可证随包附在 docs/ThirdPartyLicenses.md</source>
+            <translation>&lt;b style="font-size:15pt"&gt;GyanisScribe&lt;/b&gt;&lt;br&gt;Version %1&lt;br&gt;&lt;br&gt;A desktop productivity tool for screenshots, annotation, pinning, color picking, screen recording and text recognition.&lt;br&gt;The UI and icons are entirely original to this project; the software is free for anyone to use.&lt;br&gt;&lt;br&gt;Repository: &lt;a href="https://github.com/Gyanis9/GyanisScribe"&gt;github.com/Gyanis9/GyanisScribe&lt;/a&gt;&lt;br&gt;Third-party components and their licenses ship with the package under docs/ThirdPartyLicenses.md</translation>
         </message>
         <message>
             <source>智录 设置</source>

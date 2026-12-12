@@ -51,9 +51,10 @@ $licenseUtf8Bom = New-Object System.Text.UTF8Encoding($true)
 if (-not (Test-Path 'licenses')) { throw 'licenses/ missing: third-party license texts must ship with the package' }
 Copy-Item -Recurse -Force 'licenses' (Join-Path $stage 'licenses')
 
-# Only the user-facing reference pages travel with the product; the internal requirement
-# document is not something an end user should receive.
-foreach ($document in 'ThirdPartyLicenses.md', 'OcrBackends.md', 'UiStyleGuide.md') {
+# Only the user-facing reference pages travel with the product; the internal documents
+# (the UI style guide, the development notes and the roadmap) stay in the repository --
+# shipping them gave the reader nothing it could act on and left the manual behind.
+foreach ($document in 'UserGuide.md', 'OcrBackends.md', 'ThirdPartyLicenses.md') {
     Copy-Item (Join-Path 'docs' $document) (Join-Path $stage 'docs') -Force
 }
 
