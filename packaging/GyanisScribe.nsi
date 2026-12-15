@@ -107,6 +107,8 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\智录\卸载智录.lnk"
   RMDir "$SMPROGRAMS\智录"
   Delete "$DESKTOP\智录.lnk"
+  ; 自启项写在当前用户的 Run 键里，卸载时一并摘掉，免得留下指向空目录的条目
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "GyanisScribe"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\GyanisScribe"
   DeleteRegKey HKLM "Software\Gyanis\GyanisScribe"
 SectionEnd

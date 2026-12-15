@@ -620,14 +620,20 @@ TEST(Win32HotkeyMapping, HotkeyRegistrationFlagsRequestNoRepeat)
 }
 
 /**
- * @brief 钉住开机启动项那条命令行的拼法：路径必须带引号
+ * @brief 钉住开机启动项那条命令行的拼法：路径必须带引号，分隔符必须是反斜杠
  * @details 装到 Program Files 这类带空格的目录下时，不加引号的路径会被 Windows 按空格切成两截，
- *          开机时起不来且不留任何提示；空路径要交回空串，由调用方去报「取不到自身路径」。
+ *          开机时起不来且不留任何提示；正斜杠的路径会被壳层的 Run 枚举跳过，所以 Qt
+ *          给出的 applicationFilePath() 要先换成反斜杠；空路径要交回空串，由调用方去报
+ *          「取不到自身路径」。
  */
 TEST(Win32Autostart, QuotesTheExecutablePathForTheRunKey)
 {
     const auto command = autostartCommandLine(QStringLiteral("C:\\Program Files\\GyanisScribe\\GyanisScribe.exe"));
     EXPECT_EQ(command, QStringLiteral("\"C:\\Program Files\\GyanisScribe\\GyanisScribe.exe\"")) << "带空格的路径必须整条被引号包住";
+
+    const auto forwardSlashCommand = autostartCommandLine(QStringLiteral("C:/Program Files/GyanisScribe/GyanisScribe.exe"));
+    EXPECT_EQ(forwardSlashCommand, QStringLiteral("\"C:\\Program Files\\GyanisScribe\\GyanisScribe.exe\""))
+            << "Qt 的 applicationFilePath 给的是正斜杠，写进 Run 项前要换成反斜杠";
 
     EXPECT_TRUE(autostartCommandLine(QString{}).isEmpty()) << "取不到路径时交回空串，让调用方去报错";
     EXPECT_TRUE(autostartCommandLine(QStringLiteral("   ")).isEmpty()) << "纯空白不算路径";
