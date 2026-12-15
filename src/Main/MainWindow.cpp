@@ -901,6 +901,30 @@ namespace
     }
 
     /**
+     * @brief 下拉框的每一项按词表挂图，换肤后按同一张表重取
+     * @param combo 目标下拉框
+     * @param theme 主题管理器
+     * @param icons 图标供给器
+     * @param choices 词表，元素须带 iconName；必须活过下拉框
+     * @details QIcon 是取色那一刻的快照：只挂一次的话换到深色档后旧描边会留在
+     *          深底上看不见，所以每换一次主题就重取一遍。
+     */
+    template <typename Choices>
+    void connectComboIconsToTheme(QComboBox *combo, GyanisScribe::Gui::ThemeManager &theme, const GyanisScribe::Gui::IconProvider &icons, const Choices &choices)
+    {
+        QObject::connect(&theme, &GyanisScribe::Gui::ThemeManager::themeChanged, combo,
+                         [&icons, &choices, combo]
+                         {
+                             int index = 0;
+                             for (const auto &choice: choices)
+                             {
+                                 combo->setItemIcon(index, icons.icon(choice.iconName));
+                                 ++index;
+                             }
+                         });
+    }
+
+    /**
      * @brief 配色方案下拉：标签与档位都来自 themeChoices()
      * @param theme 主题管理器，选中即时生效
      * @param icons 图标供给器，每一档前面挂它自己的那枚图标
@@ -1399,7 +1423,8 @@ namespace
      * @details 初值按 RecorderConfig 的 mode 初值回落，而不是在这里另写一档：
      *          两处不同解时，用户没动过这一格却录到与界面显示不符的画面。
      */
-    QComboBox *makeRecordScopeCombo(GyanisScribe::Core::ISettingsStore &settings, const GyanisScribe::Gui::IconProvider &icons)
+    QComboBox *makeRecordScopeCombo(GyanisScribe::Core::ISettingsStore &settings, const GyanisScribe::Gui::IconProvider &icons,
+                                    GyanisScribe::Gui::ThemeManager &theme)
     {
         auto *combo = new GyanisScribe::Gui::ComboBox;
         for (const auto &choice: GyanisScribe::Core::kRecordScopeChoices)
@@ -1409,6 +1434,7 @@ namespace
         }
         combo->setAccessibleName(GyanisScribe::Base::uiText("录制范围"));
         combo->setToolTip(GyanisScribe::Base::uiText("“上次选区”使用最近一次截图的选区；“当前窗口”录制开始时最前面的窗口。修改后从下次录屏起生效。"));
+        connectComboIconsToTheme(combo, theme, icons, GyanisScribe::Core::kRecordScopeChoices);
 
         const auto defaultScope = GyanisScribe::Core::RecorderConfig{}.mode;
         const auto stored       = settings.stringValue(GyanisScribe::Core::kRecordScope, tokenText(GyanisScribe::Core::recordScopeText(defaultScope)));
@@ -1441,7 +1467,8 @@ namespace
      * @details 初值按词表第一档回落，而不是在这里另写一档：两处不同解时，用户没动过这一格，
      *          按下热键走的却与界面显示的不是同一步。
      */
-    QComboBox *makeCaptureIntentCombo(GyanisScribe::Core::ISettingsStore &settings, const GyanisScribe::Gui::IconProvider &icons)
+    QComboBox *makeCaptureIntentCombo(GyanisScribe::Core::ISettingsStore &settings, const GyanisScribe::Gui::IconProvider &icons,
+                                      GyanisScribe::Gui::ThemeManager &theme)
     {
         auto *combo = new GyanisScribe::Gui::ComboBox;
         for (const auto &choice: GyanisScribe::App::kCaptureIntentChoices)
@@ -1451,6 +1478,7 @@ namespace
         }
         combo->setAccessibleName(GyanisScribe::Base::uiText("截图完成后"));
         combo->setToolTip(GyanisScribe::Base::uiText("选择“复制到剪贴板”“保存到文件”“贴到屏幕”时不会打开标注窗口；修改后从下次截图起生效。"));
+        connectComboIconsToTheme(combo, theme, icons, GyanisScribe::App::kCaptureIntentChoices);
 
         const auto stored =
                 settings.stringValue(GyanisScribe::Core::kCaptureAfterAction, tokenText(GyanisScribe::App::captureIntentText(GyanisScribe::App::defaultCaptureIntent())));
@@ -2831,7 +2859,7 @@ namespace GyanisScribe::Main
         page->setHighContrastBorder(true);
         auto *form = makePageForm(page, GyanisScribe::Base::uiText("截图与标注输出文件保存在指定目录。取色复制的文本按下方格式生成。"),
                              GyanisScribe::Base::uiText("截图行为"));
-        form->addRow(GyanisScribe::Base::uiText("截图完成后"), makeCaptureIntentCombo(m_settings, m_icons));
+        form->addRow(GyanisScribe::Base::uiText("截图完成后"), makeCaptureIntentCombo(m_settings, m_icons, m_theme));
         form->addRow(GyanisScribe::Base::uiText("显示截图信息面板"),
                      makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureShowInfoPanel, false,
                                       GyanisScribe::Base::uiText("在标注窗口旁显示"),
@@ -3050,7 +3078,7 @@ namespace GyanisScribe::Main
                              GyanisScribe::Base::uiText("输出与范围"));
         form->addRow(GyanisScribe::Base::uiText("录屏输出目录"), makePathRow(m_settings, GyanisScribe::Core::kPathRecording, GyanisScribe::Base::uiText("录屏输出目录"),
                                                                              GyanisScribe::Base::Paths::defaultRecordingDirectory(), m_icons));
-        form->addRow(GyanisScribe::Base::uiText("录制范围"), makeRecordScopeCombo(m_settings, m_icons));
+        form->addRow(GyanisScribe::Base::uiText("录制范围"), makeRecordScopeCombo(m_settings, m_icons, m_theme));
         auto *formatCombo = makeRecordFormatCombo(m_settings);
         form->addRow(GyanisScribe::Base::uiText("输出格式"), formatCombo);
         auto *frameRateSpin = makeFrameRateSpin(m_settings);

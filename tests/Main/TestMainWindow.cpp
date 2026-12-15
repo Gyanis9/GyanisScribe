@@ -3611,9 +3611,10 @@ TEST_F(MainWindowFixture, DarkPageCardCornersShowTheWindowTone)
 }
 
 /**
- * @brief 钉住主题下拉四档各带图标，且换肤后按名字重取
+ * @brief 钉住设置页三个带图标的可选项各档都有图标，且换肤后按名字重取
  * @details 只看截图分不清「挂了图标」与「图标是空位图」，所以逐档查 itemIcon 是否为空；
- *          图标是取色那一刻的快照，换到深色档后还要再查一次是否重取。
+ *          图标是取色那一刻的快照，换到深色档后还要再查一次是否重取。主题下拉、录制范围、
+ *          截图完成后三处都是会长期留在设置页的下拉，漏一处就会在深色档停在浅色描边上。
  */
 TEST_F(MainWindowFixture, ThemeItemsCarryIconsAndRefreshLive)
 {
@@ -3621,29 +3622,49 @@ TEST_F(MainWindowFixture, ThemeItemsCarryIconsAndRefreshLive)
     ASSERT_TRUE(m_store->setValue(GyanisScribe::Core::kThemeMode, QStringLiteral("Light")).has_value());
     makeWindow(true);
 
-    m_window->open(MainWindowPage::Theme);
-    QComboBox *themeCombo = nullptr;
-    for (auto *candidate: m_window->findChildren<QComboBox *>())
+    const auto comboByAccessibleName = [this](const QString &name)
     {
-        if (candidate->accessibleName() == GyanisScribe::Base::uiText("主题"))
+        for (auto *candidate: m_window->findChildren<QComboBox *>())
         {
-            themeCombo = candidate;
-            break;
+            if (candidate->accessibleName() == name)
+            {
+                return candidate;
+            }
         }
-    }
+        return static_cast<QComboBox *>(nullptr);
+    };
+    const auto expectIcons = [](const QComboBox *combo, const char *what)
+    {
+        for (int index = 0; index < combo->count(); ++index)
+        {
+            EXPECT_FALSE(combo->itemIcon(index).isNull()) << what << " 第 " << index << " 项没有图标";
+        }
+    };
+
+    m_window->open(MainWindowPage::Record);
+    QComboBox *recordCombo = comboByAccessibleName(GyanisScribe::Base::uiText("录制范围"));
+    ASSERT_NE(recordCombo, nullptr) << "录制页没有录制范围下拉";
+    m_window->open(MainWindowPage::Capture);
+    QComboBox *captureCombo = comboByAccessibleName(GyanisScribe::Base::uiText("截图完成后"));
+    ASSERT_NE(captureCombo, nullptr) << "截图页没有截图完成后下拉";
+    m_window->open(MainWindowPage::Theme);
+    QComboBox *themeCombo = comboByAccessibleName(GyanisScribe::Base::uiText("主题"));
     ASSERT_NE(themeCombo, nullptr) << "主题页没有配色方案下拉，判据的前提没构造出来";
     // 四项与 kThemeChoices 同序：档数变了先改这张判据，别让它悄悄只查前几项
     ASSERT_EQ(themeCombo->count(), 4) << "主题档位不是四档";
-    for (int index = 0; index < themeCombo->count(); ++index)
-    {
-        EXPECT_FALSE(themeCombo->itemIcon(index).isNull()) << "第 " << index << " 档主题没有图标";
-    }
+    expectIcons(themeCombo, "主题");
+    expectIcons(recordCombo, "录制范围");
+    expectIcons(captureCombo, "截图完成后");
 
-    // 图标是取色那一刻的快照：换肤后下拉里那四枚要按名字重取，否则深色档会停在浅色档的深描边上
-    const auto lightComboKey = themeCombo->itemIcon(0).cacheKey();
+    // 图标是取色那一刻的快照：换肤后每个下拉的每一项都要按名字重取
+    const auto themeLightKey   = themeCombo->itemIcon(0).cacheKey();
+    const auto recordLightKey  = recordCombo->itemIcon(0).cacheKey();
+    const auto captureLightKey = captureCombo->itemIcon(0).cacheKey();
 
     ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Dark).has_value());
-    EXPECT_NE(themeCombo->itemIcon(0).cacheKey(), lightComboKey) << "换主题后主题下拉的图标没重取";
+    EXPECT_NE(themeCombo->itemIcon(0).cacheKey(), themeLightKey) << "换主题后主题下拉的图标没重取";
+    EXPECT_NE(recordCombo->itemIcon(0).cacheKey(), recordLightKey) << "换主题后录制范围下拉的图标没重取";
+    EXPECT_NE(captureCombo->itemIcon(0).cacheKey(), captureLightKey) << "换主题后截图完成后下拉的图标没重取";
 }
 
 /**
