@@ -5,7 +5,7 @@
 ; 版本号不在这里写死——真源是 CMakeLists.txt 的 project(... VERSION)，两处各写一份迟早会对不上。
 ;
 ; 手工跑法（调试用）：
-;   makensis -DGyanisScribeVersion=0.1.0 -DGyanisScribeStage=dist\stage packaging\GyanisScribe.nsi
+;   makensis -DGyanisScribeVersion=0.1.2 -DGyanisScribeStage=dist\stage packaging\GyanisScribe.nsi
 
 Unicode true
 !include "MUI2.nsh"

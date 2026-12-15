@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Qt-6.11-41CD52?logo=qt&logoColor=black" alt="Qt 6.11">
   <img src="https://img.shields.io/badge/CMake-3.28%20%2B%20Conan%202-064F5C" alt="CMake and Conan">
   <img src="https://img.shields.io/badge/Platform-Windows-informational" alt="Windows">
-  <img src="https://img.shields.io/badge/version-0.1.1-lightgrey" alt="version 0.1.1">
+  <img src="https://img.shields.io/badge/version-0.1.2-lightgrey" alt="version 0.1.2">
 </p>
 
 <p align="center">
