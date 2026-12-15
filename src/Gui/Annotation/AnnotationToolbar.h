@@ -437,9 +437,10 @@ namespace GyanisScribe::Gui
          * @param iconName SVG 文件名去掉扩展名，例如 "Rectangle"
          * @param label 中文名，同时用作 tooltip 与无障碍名称
          * @param checkable 是否可保持按下态（工具与色块要用，动作按钮不用）
+         * @param followsTheme 是否把图标交给 IconProvider 按主题重取；自绘色块不能走这条
          * @return 归本控件所有的按钮
          */
-        [[nodiscard]] QToolButton *makeButton(std::string_view iconName, const QString &label, bool checkable);
+        [[nodiscard]] QToolButton *makeButton(std::string_view iconName, const QString &label, bool checkable, bool followsTheme = true);
 
         /// 打开系统取色对话框并把选中的色并进最近使用；用户取消时什么都不发
         void chooseCustomColor();

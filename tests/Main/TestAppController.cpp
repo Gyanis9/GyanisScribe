@@ -15,8 +15,9 @@
 #include "Core/Ocr/OcrTypes.h"
 #include "Core/Steps/StepSession.h"
 #include "Core/Steps/StepTypes.h"
-#include "Gui/Annotation/AnnotationWindow.h"
+#include "Gui/Annotation/AnnotationToolbar.h"
 #include "Gui/Annotation/AnnotationView.h"
+#include "Gui/Annotation/AnnotationWindow.h"
 #include "Gui/BugReport/BugReportDialog.h"
 #include "Gui/Capture/CaptureOverlay.h"
 #include "Gui/Controls/MessageDialog.h"
@@ -58,6 +59,7 @@
 #include <QClipboard>
 #include <QColor>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDialog>
@@ -540,6 +542,10 @@ namespace GyanisScribe
                 ASSERT_TRUE(settings->setValue(Core::kPathScreenshot, Base::Paths::toDisplayText(m_root / "shots")).has_value());
                 ASSERT_TRUE(settings->setValue(Core::kHistoryKeepUnsaved, m_keepUnsaved).has_value());
                 ASSERT_TRUE(settings->setValue(Core::kCaptureAutoSave, m_autoSave).has_value());
+                if (m_themeMode != std::nullopt)
+                {
+                    ASSERT_TRUE(settings->setValue(Core::kThemeMode, *m_themeMode).has_value());
+                }
                 if (m_afterAction != std::nullopt)
                 {
                     ASSERT_TRUE(settings->setValue(Core::kCaptureAfterAction, QString::fromUtf8(std::string{App::captureIntentText(*m_afterAction)}.c_str())).has_value());
@@ -864,6 +870,7 @@ namespace GyanisScribe
             bool                                 m_memoryEnabled        = false;                            ///< 记忆库开关；造控制器前写进设置
             bool                                 m_memoryConsentAsked   = true;                             ///< 记忆库是否已问过授权；默认问过，只有授权那条用例翻回未询问
             std::filesystem::path                m_memoryStoragePath;                                       ///< 记忆索引落点；空 = 临时目录下的 memory.sqlite
+            std::optional<QString>               m_themeMode;                                              ///< 主题档位；空 = 用应用默认
         };
     } // namespace
 
@@ -4272,6 +4279,52 @@ TEST_F(AppControllerFixture, WindowCaptureWithoutFrozenKeepsTheSmallModel)
 
     QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
     QApplication::sendEvent(&window, &escape);
+}
+
+/**
+ * @brief 钉住标注工具栏的图标随主题一起换色，不留在启动那一刻的描边上
+ * @details 工具栏整轮只建一次：换到深色档后按钮位图的 cacheKey 必须变，否则旧描边在深底上看不见。
+ *          判据走真实的设置页主题下拉，连上 themeChanged 与 AppController 的取色那一段。
+ */
+TEST_F(AppControllerFixture, AnnotationToolbarIconsReResolveWhenTheThemeChangesLive)
+{
+    m_themeMode = QStringLiteral("Light");
+    makeController();
+    auto        &toolbar   = m_controller->capture().annotationWindow().toolbar();
+    QToolButton *rectangle = nullptr;
+    for (auto *button: toolbar.findChildren<QToolButton *>())
+    {
+        if (button->accessibleName() == Base::uiText("矩形"))
+        {
+            rectangle = button;
+            break;
+        }
+    }
+    ASSERT_NE(rectangle, nullptr) << "标注工具栏里没有「矩形」按钮";
+    ASSERT_FALSE(rectangle->icon().isNull()) << "矩形按钮的图标是空的";
+    const auto lightKey = rectangle->icon().cacheKey();
+
+    m_controller->openMainWindow(Main::MainWindowPage::Theme);
+    auto *main = mainWindowOnDesk();
+    ASSERT_NE(main, nullptr) << "设置窗没打开，主题下拉拿不到";
+    QComboBox *themeCombo = nullptr;
+    for (auto *candidate: main->findChildren<QComboBox *>())
+    {
+        if (candidate->accessibleName() == Base::uiText("主题"))
+        {
+            themeCombo = candidate;
+            break;
+        }
+    }
+    ASSERT_NE(themeCombo, nullptr) << "主题页没有配色方案下拉";
+    const int lightIndex = themeCombo->findText(Base::uiText("浅色"));
+    const int darkIndex  = themeCombo->findText(Base::uiText("深色"));
+    ASSERT_GE(lightIndex, 0) << "主题下拉里没有「浅色」";
+    ASSERT_GE(darkIndex, 0) << "主题下拉里没有「深色」";
+
+    themeCombo->setCurrentIndex(darkIndex);
+    EXPECT_NE(rectangle->icon().cacheKey(), lightKey) << "换到深色档后标注工具栏的图标没重取";
+    themeCombo->setCurrentIndex(lightIndex);
 }
 
 } // namespace GyanisScribe

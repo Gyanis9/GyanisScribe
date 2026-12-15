@@ -277,7 +277,8 @@ namespace GyanisScribe::Gui
         {
             Base::Logger::warning(std::format("最近使用颜色读不出：{}，本次从空清单开始", parsed.error().message));
         }
-        m_colorButton = makeButton("ColorPicker", GyanisScribe::Base::uiText("颜色"), false);
+        // 色块自己按当前颜色画图标，不能交给 refreshIcons 重取，否则选过的颜色会被主题色盖掉
+        m_colorButton = makeButton("ColorPicker", GyanisScribe::Base::uiText("颜色"), false, false);
         m_colorButton->setObjectName(QStringLiteral("annotationColorButton"));
         m_colorButton->setPopupMode(QToolButton::InstantPopup);
         m_colorMenu = new Gui::Menu{this};
@@ -1017,10 +1018,16 @@ namespace GyanisScribe::Gui
         return index < m_toolButtons.size() ? m_toolButtons[index] : nullptr;
     }
 
-    QToolButton *AnnotationToolbar::makeButton(const std::string_view iconName, const QString &label, const bool checkable)
+    QToolButton *AnnotationToolbar::makeButton(const std::string_view iconName, const QString &label, const bool checkable, const bool followsTheme)
     {
         auto *button = new Gui::ToolButton{this};
-        button->setIcon(m_icons.icon(iconName));
+        if (followsTheme)
+        {
+            m_icons.applyIcon(*button, iconName);
+        } else
+        {
+            button->setIcon(m_icons.icon(iconName));
+        }
         button->setIconSize(QSize{static_cast<int>(IconSize::Medium), static_cast<int>(IconSize::Medium)});
         // tooltip 与无障碍名称同名：需求要求每个图标按钮两者都有，只有 tooltip 时读屏拿不到名字
         button->setToolTip(label);
