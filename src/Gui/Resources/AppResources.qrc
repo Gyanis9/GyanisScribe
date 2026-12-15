@@ -17,7 +17,6 @@
     <file alias="Close.svg">Icons/Close.svg</file>
     <file alias="ColorPicker.svg">Icons/ColorPicker.svg</file>
     <file alias="Copy.svg">Icons/Copy.svg</file>
-    <file alias="Countdown.svg">Icons/Countdown.svg</file>
     <file alias="CursorHighlight.svg">Icons/CursorHighlight.svg</file>
     <file alias="Delete.svg">Icons/Delete.svg</file>
     <file alias="Ellipse.svg">Icons/Ellipse.svg</file>
@@ -56,7 +55,6 @@
     <file alias="OcrCopy.svg">Icons/OcrCopy.svg</file>
     <file alias="OcrExport.svg">Icons/OcrExport.svg</file>
     <file alias="OcrImage.svg">Icons/OcrImage.svg</file>
-    <file alias="OcrLanguage.svg">Icons/OcrLanguage.svg</file>
     <file alias="OcrRegion.svg">Icons/OcrRegion.svg</file>
     <file alias="OpenFile.svg">Icons/OpenFile.svg</file>
     <file alias="Pen.svg">Icons/Pen.svg</file>

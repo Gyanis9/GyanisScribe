@@ -911,7 +911,7 @@ int main(int argc, char *argv[])
             }
         }
 
-        // 面 6b：主题下拉与四枚行标签图标的取证——明暗两档各拍主题页、录屏页与识别页。
+        // 面 6b：三个带图标下拉（主题、录制范围、截图完成后）的取证——明暗两档各拍主题页、录屏页与识别页。
         // 图标是取色那一刻的快照，两档各取一次才看得出「换了档有没有跟着变色」
         for (const auto &[mode, name]: std::array<std::pair<const char *, const char *>, 2>{{{"Light", "light"}, {"Dark", "dark"}}})
         {
