@@ -44,6 +44,9 @@ namespace
     /// 列表项里存成品路径的那个角色
     constexpr int kPathRole = Qt::UserRole + 1;
 
+    /// 列表项当前挂着类别兜底图标时，记下对应的类别
+    constexpr int kFallbackKindRole = Qt::UserRole + 2;
+
     // 路径与界面字符串的换算沿用 Base::Paths::toDisplayText / fromDisplayText，这里不再抄一份
 } // namespace
 
@@ -395,7 +398,13 @@ namespace GyanisScribe::Gui
             }
 
             // 没命中先摆类别图标占位，真图等定时器那一批解出来再换
-            item->setIcon(fallbackIcon(entry));
+            item->setData(kFallbackKindRole, static_cast<int>(entry.kind));
+            item->setIcon(fallbackIcon(entry.kind));
+            if (m_failedThumbnails.contains(key))
+            {
+                // 这条已经试过并失败了：留下兜底图标，不再为每次键入重读一遍坏文件或视频
+                continue;
+            }
             m_pendingThumbnails.append(PendingThumbnail{
                     .index = QPersistentModelIndex{m_list->model()->index(m_list->count() - 1, 0)},
                     .entry = entry,
@@ -415,10 +424,24 @@ namespace GyanisScribe::Gui
         scheduleThumbnails();
     }
 
-    QIcon HistoryView::fallbackIcon(const Core::HistoryEntry &entry) const
+    QIcon HistoryView::fallbackIcon(const Core::HistoryKind kind) const
     {
         // 视频与读不了的图都给一枚类别图标：列表里出现一片空白方块比图标更难看
-        return m_icons.icon(entry.kind == Core::HistoryKind::Recording ? "Record" : "CaptureRegion");
+        return m_icons.icon(kind == Core::HistoryKind::Recording ? "Record" : "CaptureRegion");
+    }
+
+    void HistoryView::refreshThemeIcons()
+    {
+        for (int row = 0; row < m_list->count(); ++row)
+        {
+            auto          *item = m_list->item(row);
+            const QVariant kind = item->data(kFallbackKindRole);
+            if (!kind.isValid())
+            {
+                continue;
+            }
+            item->setIcon(fallbackIcon(static_cast<Core::HistoryKind>(kind.toInt())));
+        }
     }
 
     void HistoryView::scheduleThumbnails()
@@ -513,14 +536,19 @@ namespace GyanisScribe::Gui
         }
         if (icon.isNull())
         {
-            icon = fallbackIcon(pending.entry);
+            icon = fallbackIcon(pending.entry.kind);
+            item->setData(kFallbackKindRole, static_cast<int>(pending.entry.kind));
+            m_failedThumbnails.insert(pending.cacheKey);
+        } else
+        {
+            item->setData(kFallbackKindRole, QVariant());
+            m_failedThumbnails.remove(pending.cacheKey);
+            // 键取自发起解码前的那份在飞记录：读的这几百毫秒里文件换了名或换了内容，这次结果也不算到新键上。
+            // 按真实字节计价：一条三档缩略图 504 KiB；兜底图标不写缓存，失败键单独记着，换肤后重取时才不会发黑
+            m_thumbnailCache.insert(pending.cacheKey, new QIcon{icon}, std::max(1, thumbnailCacheCost(decoded)));
         }
 
         item->setIcon(icon);
-        // 键取自发起解码前的那份在飞记录：读的这几百毫秒里文件换了名或换了内容，这次结果也不算到新键上。
-        // 兜底图标也记在键下：视频与坏图每次刷新都重开一遍，等于每敲一个字就白读一批
-        // 按真实字节计价：读失败那条只占兜底图标，按条数算它会和一条 504 KiB 的缩略图同样重
-        m_thumbnailCache.insert(pending.cacheKey, new QIcon{icon}, std::max(1, thumbnailCacheCost(decoded)));
         ++m_thumbnailDecodeCount;
         m_lastDecodeOffGuiThread = decoded.decodedOffGuiThread;
         scheduleThumbnails();

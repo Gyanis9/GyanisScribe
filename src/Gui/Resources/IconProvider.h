@@ -17,6 +17,7 @@
 #include <string_view>
 
 class QAbstractButton;
+class QAction;
 class QWidget;
 
 namespace GyanisScribe::Gui
@@ -101,9 +102,17 @@ namespace GyanisScribe::Gui
         void applyIcon(QAbstractButton &button, std::string_view name) const;
 
         /**
-         * @brief 把 root 子树里由 applyIcon 挂过的按钮按当前描边色重取一次图标
+         * @brief 给菜单项挂一枚按名字取的图标，并把这个名字记在动作上
+         * @param action 目标动作
+         * @param name SVG 文件名去掉扩展名，例如 "Pin"
+         * @details 与按钮版同理：QAction 的图标也是取色那一刻的快照，主题切换之后得按名字重取。
+         */
+        void applyIcon(QAction &action, std::string_view name) const;
+
+        /**
+         * @brief 把 root 子树里由 applyIcon 挂过的按钮与菜单项按当前描边色重取一次图标
          * @param root 起点控件，通常是某个顶层窗口
-         * @details 只动带名字属性的按钮，没走过 applyIcon 的按钮不碰——它们的图标可能是自绘的
+         * @details 只动带名字属性的按钮与动作，没走过 applyIcon 的不碰——它们的图标可能是自绘的
          *          （标注工具栏的色块就是），重取会画错。
          */
         void refreshIcons(QWidget &root) const;

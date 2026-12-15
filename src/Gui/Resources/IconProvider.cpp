@@ -4,6 +4,7 @@
 #include "Gui/Resources/AppResources.h"
 
 #include <QApplication>
+#include <QAction>
 #include <QColor>
 #include <QDir>
 #include <QFile>
@@ -292,6 +293,12 @@ namespace GyanisScribe::Gui
         button.setIcon(icon(name));
     }
 
+    void IconProvider::applyIcon(QAction &action, const std::string_view name) const
+    {
+        action.setProperty(kIconNameProperty, QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size())));
+        action.setIcon(icon(name));
+    }
+
     void IconProvider::refreshIcons(QWidget &root) const
     {
         const auto buttons = root.findChildren<QAbstractButton *>();
@@ -304,6 +311,16 @@ namespace GyanisScribe::Gui
                 continue;
             }
             button->setIcon(icon(name.toStdString()));
+        }
+        const auto actions = root.findChildren<QAction *>();
+        for (auto *action: actions)
+        {
+            const auto name = action->property(kIconNameProperty).toString();
+            if (name.isEmpty())
+            {
+                continue;
+            }
+            action->setIcon(icon(name.toStdString()));
         }
     }
 

@@ -3673,6 +3673,41 @@ TEST_F(MainWindowFixture, ThemeItemsCarryIconsAndRefreshLive)
 }
 
 /**
+ * @brief 钉住「更多」菜单里由图标供给器挂上的动作图标也会随主题重取
+ * @details QAction 的图标同样是取色那一刻的快照；动作条只建一次，漏了 QAction 这一路时
+ *          深色主题下菜单项图标会停在浅色描边上。
+ */
+TEST_F(MainWindowFixture, MoreMenuActionIconsReResolveWhenTheThemeChangesLive)
+{
+    ASSERT_TRUE(m_store->setValue(GyanisScribe::Core::kThemeMode, QStringLiteral("Light")).has_value());
+    m_theme->applyFromSettings();
+    makeWindow(true);
+    m_window->setTrayMenuAvailable(false);
+    QCoreApplication::processEvents();
+
+    auto *bar = m_window->findChild<QWidget *>(QStringLiteral("actionBar"));
+    ASSERT_NE(bar, nullptr) << "动作条没建出来";
+    auto *more = bar->findChild<QToolButton *>();
+    ASSERT_NE(more, nullptr) << "「更多」按钮不见了";
+    ASSERT_NE(more->menu(), nullptr) << "「更多」没挂菜单";
+
+    QAction *iconAction = nullptr;
+    for (auto *action: more->menu()->actions())
+    {
+        if (!action->isSeparator() && !action->icon().isNull())
+        {
+            iconAction = action;
+            break;
+        }
+    }
+    ASSERT_NE(iconAction, nullptr) << "「更多」菜单里没有带图标的动作，判据的前提没构造出来";
+    const auto lightKey = iconAction->icon().cacheKey();
+
+    ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Dark).has_value());
+    EXPECT_NE(iconAction->icon().cacheKey(), lightKey) << "换主题后「更多」菜单的动作图标没重取";
+}
+
+/**
  * @brief 钉住能力位为假时「清场截图」在托盘表与动作条上都不出现
  * @details 两处同源于 visibleTrayMenuEntries；只收起一处，另一边仍是一条按了只会报错的入口。
  *          托盘这一头判的是菜单表，不是真托盘图标：离屏与没有托盘的机器上表仍是唯一真源。

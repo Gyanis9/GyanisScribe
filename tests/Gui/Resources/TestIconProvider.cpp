@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <QAction>
 #include <QApplication>
 #include <QColor>
 #include <QFile>
@@ -393,6 +394,28 @@ TEST_F(IconProviderFixture, AppliedIconsReResolveAfterTheTintChanges)
     EXPECT_TRUE(containsColor(applied.icon().pixmap(16), QColor(20, 20, 20))) << "走过 applyIcon 的按钮换主题后仍是旧描边色";
     EXPECT_FALSE(containsColor(applied.icon().pixmap(16), QColor(0, 200, 0))) << "旧描边色还留在图标里";
     EXPECT_TRUE(containsColor(handPainted.icon().pixmap(16), QColor(0, 200, 0))) << "没走 applyIcon 的按钮被 refreshIcons 改了：自绘的图标会被覆盖";
+}
+
+/**
+ * @brief 钉住菜单动作也走同一套「记名字、换主题重取」的路
+ * @details QAction 的图标与按钮一样是取色那一刻的快照；「更多」菜单整轮只建一次，
+ *          漏了动作这一路时还是会在深色底上留着旧描边。
+ */
+TEST_F(IconProviderFixture, AppliedActionIconsReResolveAfterTheTintChanges)
+{
+    IconProvider icons;
+    icons.setTintColor(QColor(0, 200, 0));
+
+    QWidget root;
+    auto   *action = new QAction{QStringLiteral("更多"), &root};
+    icons.applyIcon(*action, "Capture");
+    ASSERT_TRUE(containsColor(action->icon().pixmap(16), QColor(0, 200, 0)));
+
+    icons.setTintColor(QColor(20, 20, 20));
+    icons.refreshIcons(root);
+
+    EXPECT_TRUE(containsColor(action->icon().pixmap(16), QColor(20, 20, 20))) << "走过 applyIcon 的菜单动作换主题后仍是旧描边色";
+    EXPECT_FALSE(containsColor(action->icon().pixmap(16), QColor(0, 200, 0))) << "旧描边色还留在动作图标里";
 }
 
 /**

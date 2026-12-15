@@ -59,6 +59,9 @@ namespace
     /// 列表项里存重复组号的那个角色；非组头为 -1
     constexpr int kGroupRole = Qt::UserRole + 4;
 
+    /// 列表项当前挂着类别兜底图标时置真
+    constexpr int kFallbackRole = Qt::UserRole + 5;
+
     /// 时间下拉的档位，单位天；0 表示不限
     constexpr int kTimeFilterAll   = 0;
     constexpr int kTimeFilterToday = 1;
@@ -740,7 +743,13 @@ namespace GyanisScribe::Gui
             return;
         }
 
+        item->setData(kFallbackRole, true);
         item->setIcon(fallbackIcon());
+        if (m_failedThumbnails.contains(key))
+        {
+            // 这条已经试过并失败了：留下兜底图标，不再为每次键入重读一遍坏文件
+            return;
+        }
         m_pendingThumbnails.append(PendingThumbnail{
                 .index       = QPersistentModelIndex{m_list->model()->index(m_list->count() - 1, 0)},
                 .displayPath = displayPath,
@@ -825,6 +834,18 @@ namespace GyanisScribe::Gui
     QIcon MemoryView::fallbackIcon() const
     {
         return m_icons.icon("CaptureRegion");
+    }
+
+    void MemoryView::refreshThemeIcons()
+    {
+        for (int row = 0; row < m_list->count(); ++row)
+        {
+            auto *item = m_list->item(row);
+            if (item->data(kFallbackRole).toBool())
+            {
+                item->setIcon(fallbackIcon());
+            }
+        }
     }
 
     void MemoryView::scheduleThumbnails()
@@ -920,11 +941,17 @@ namespace GyanisScribe::Gui
         if (icon.isNull())
         {
             icon = fallbackIcon();
+            item->setData(kFallbackRole, true);
+            m_failedThumbnails.insert(pending.cacheKey);
+        } else
+        {
+            item->setData(kFallbackRole, QVariant());
+            m_failedThumbnails.remove(pending.cacheKey);
+            // 兜底图标不写缓存，失败键单独记着：换肤后只重取这枚图标，不会为每次键入重读文件
+            m_thumbnailCache.insert(pending.cacheKey, new QIcon{icon}, std::max(1, thumbnailCacheCost(decoded)));
         }
 
         item->setIcon(icon);
-        // 按真实字节计价：读失败那条只占兜底图标，不该和一条 504 KiB 的缩略图算同样重
-        m_thumbnailCache.insert(pending.cacheKey, new QIcon{icon}, std::max(1, thumbnailCacheCost(decoded)));
         scheduleThumbnails();
     }
 

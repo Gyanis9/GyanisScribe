@@ -21,6 +21,7 @@
 #include <QIcon>
 #include <QImage>
 #include <QPersistentModelIndex>
+#include <QSet>
 #include <QStringList>
 #include <QVector>
 #include <QWidget>
@@ -113,6 +114,13 @@ namespace GyanisScribe::Gui
          *          有坏记录时列表照常列出好记录，跳过数量变化才弹一次危险提示。
          */
         void refresh();
+
+        /**
+         * @brief 换主题后把列表里的兜底图标按当前描边色重取一次
+         * @details 真缩略图来自解码像素，与主题无关；读不出像素的行才挂着 QIcon 快照。
+         *          由主窗口在主题切换时调用，不清缩略图缓存，也不重新读文件。
+         */
+        void refreshThemeIcons();
 
         /**
          * @brief 当前列出的条数
@@ -229,7 +237,7 @@ namespace GyanisScribe::Gui
         void placeEmptyHint();
 
         /// 某条记录读不出缩略图时的类别图标
-        [[nodiscard]] QIcon fallbackIcon(const Core::HistoryEntry &entry) const;
+        [[nodiscard]] QIcon fallbackIcon(Core::HistoryKind kind) const;
 
         /// 可见、未挂起、队列非空且没有在飞任务时启动一次单次定时器
         void scheduleThumbnails();
@@ -254,6 +262,7 @@ namespace GyanisScribe::Gui
         QTimer                           *m_thumbnailTimer   = nullptr;     ///< 0ms 单次定时器，每响一次启动一张工作线程解码
         QFutureWatcher<DecodedThumbnail> *m_thumbnailWatcher = nullptr;     ///< 工作线程结果的回接点
         QCache<QString, QIcon>            m_thumbnailCache;                 ///< 缩略图缓存，键见 thumbnailCacheKey
+        QSet<QString>                     m_failedThumbnails;               ///< 解码失败过的缓存键，刷新时不再重读文件
         QVector<PendingThumbnail>         m_pendingThumbnails;              ///< 还没解的列表项
         std::optional<PendingThumbnail>   m_inFlightThumbnail;              ///< 正在工作线程上解的那条，结果落地才清
         int                               m_thumbnailDecodeCount   = 0;     ///< 真正落到列表上的张数（缓存命中、隐藏退回、代际/失效丢弃都不计）

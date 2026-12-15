@@ -106,6 +106,25 @@ namespace
         return center.alpha() > 0 && qAbs(center.red() - expected.red()) <= 2 && qAbs(center.green() - expected.green()) <= 2 && qAbs(center.blue() - expected.blue()) <= 2;
     }
 
+    /// 列表项图标里是否画出了指定描边色（线条图标中心未必有色，要扫整张位图）
+    [[nodiscard]] bool iconContainsColor(const QIcon &icon, const QColor &expected)
+    {
+        const auto image = icon.pixmap(QSize{kThumbnailEdge, kThumbnailEdge}).toImage().convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < image.height(); ++y)
+        {
+            const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            for (int x = 0; x < image.width(); ++x)
+            {
+                if (qAlpha(line[x]) != 0 && qAbs(qRed(line[x]) - expected.red()) <= 2 && qAbs(qGreen(line[x]) - expected.green()) <= 2 &&
+                    qAbs(qBlue(line[x]) - expected.blue()) <= 2)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /**
      * @brief 处理事件直到视图解过 expected 张缩略图
      * @details 形状判据而不是计时判据：返回值只说明「解完了没有」，耗时由调用方另量。
@@ -952,6 +971,35 @@ TEST_F(HistoryViewFixture, CategoryFallbackIconCarriesNinetySix)
     const auto icon = list->item(0)->icon();
     ASSERT_FALSE(icon.isNull()) << "读不出缩略图时列表项没有兜底图标";
     EXPECT_TRUE(icon.availableSizes().contains(QSize(96, 96))) << "列表按 96px 摆图标，兜底图却没有 96 原生档，会被放大发糊";
+}
+
+/**
+ * @brief 钉住换主题后列表里的类别兜底图标也会按新描边色重画，且不重读坏文件
+ * @details 兜底图标同样是取色那一刻的快照；读失败的录屏若因换肤又被送去解码，
+ *          每次换主题都要再读一遍文件。
+ */
+TEST_F(HistoryViewFixture, CategoryFallbackIconFollowsThemeTintOnRefresh)
+{
+    const auto video = writeVideoArtifact(m_directory, "theme-clip.mp4");
+    addRecord(video, HistoryKind::Recording, kNow);
+    m_icons->setTintColor(QColor{20, 20, 20});
+
+    auto view = makeView();
+    view->show();
+    ASSERT_TRUE(waitForDecodeCount(*view, 1, 10'000)) << "首显没走到解码，兜底分支的前提不成立";
+    auto *list = view->findChild<QListWidget *>();
+    ASSERT_NE(list, nullptr) << "历史页里没有缩略图列表";
+    ASSERT_TRUE(iconContainsColor(list->item(0)->icon(), QColor{20, 20, 20})) << "初始兜底图标没有按当前描边色画";
+
+    m_icons->setTintColor(QColor{240, 240, 240});
+    view->refreshThemeIcons();
+    const auto after = list->item(0)->icon();
+    EXPECT_TRUE(iconContainsColor(after, QColor{240, 240, 240})) << "换主题后历史列表的兜底图标仍是旧描边色";
+    EXPECT_FALSE(iconContainsColor(after, QColor{20, 20, 20})) << "旧描边色还留在兜底图标里";
+
+    view->refresh();
+    pumpEvents(100);
+    EXPECT_EQ(view->thumbnailDecodeCountForTesting(), 1) << "换主题后刷新把解码失败的录屏又读了一遍";
 }
 
 /**

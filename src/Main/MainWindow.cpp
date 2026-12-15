@@ -2093,6 +2093,14 @@ namespace GyanisScribe::Main
                          [this]
                          {
                              m_icons.refreshIcons(*this);
+                             if (m_history != nullptr)
+                             {
+                                 m_history->refreshThemeIcons();
+                             }
+                             if (m_memory != nullptr)
+                             {
+                                 m_memory->refreshThemeIcons();
+                             }
                              for (int row = 0; row < m_nav->count(); ++row)
                              {
                                  auto      *entry = m_nav->item(row);
@@ -2418,7 +2426,7 @@ namespace GyanisScribe::Main
                 auto *item = moreMenu->addAction(entry.label);
                 if (!entry.iconName.empty())
                 {
-                    item->setIcon(m_icons.icon(entry.iconName));
+                    m_icons.applyIcon(*item, entry.iconName);
                 }
                 QObject::connect(item, &QAction::triggered, this, [this, action] { emit actionRequested(*action); });
                 continue;

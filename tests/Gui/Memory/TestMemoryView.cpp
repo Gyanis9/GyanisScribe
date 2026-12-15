@@ -90,6 +90,25 @@ namespace
         return QString::fromLatin1(Core::kUnknownProcessFilter.data(), static_cast<qsizetype>(Core::kUnknownProcessFilter.size()));
     }
 
+    /// 列表项图标里是否画出了指定描边色（线条图标中心未必有色，要扫整张位图）
+    [[nodiscard]] bool iconContainsColor(const QIcon &icon, const QColor &expected)
+    {
+        const auto image = icon.pixmap(QSize{96, 96}).toImage().convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < image.height(); ++y)
+        {
+            const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            for (int x = 0; x < image.width(); ++x)
+            {
+                if (qAlpha(line[x]) != 0 && qAbs(qRed(line[x]) - expected.red()) <= 2 && qAbs(qGreen(line[x]) - expected.green()) <= 2 &&
+                    qAbs(qBlue(line[x]) - expected.blue()) <= 2)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     class MemoryViewFixture : public ::testing::Test
     {
     protected:
@@ -652,6 +671,31 @@ TEST_F(MemoryViewFixture, MissingFileDisablesPinAndOpen)
     EXPECT_FALSE(open->isEnabled()) << "文件不在还能打开";
     EXPECT_TRUE(folder->isEnabled()) << "打开所在目录不依赖原图仍在，不该一起灰掉";
     EXPECT_TRUE(remove->isEnabled());
+}
+
+/**
+ * @brief 钉住换主题后原图缺失行的兜底图标也按新描边色重画
+ * @details 原图缺失行的图标是取色那一刻的快照，不重取就会在深色底上留着旧描边。
+ */
+TEST_F(MemoryViewFixture, MissingFileFallbackIconFollowsThemeTintOnRefresh)
+{
+    const auto missingPath = std::filesystem::path(m_temp.path().toStdString()) / "theme-gone.png";
+    ASSERT_FALSE(std::filesystem::exists(missingPath));
+    addIndexOnly(missingPath, QStringLiteral("旧周报"), QDateTime::currentDateTime(), QStringLiteral("code"));
+    m_icons->setTintColor(QColor{20, 20, 20});
+
+    auto view = makeView();
+    view.refresh();
+    auto *list = view.findChild<QListWidget *>(QStringLiteral("memoryList"));
+    ASSERT_NE(list, nullptr);
+    ASSERT_EQ(list->count(), 1);
+    ASSERT_TRUE(iconContainsColor(list->item(0)->icon(), QColor{20, 20, 20})) << "初始兜底图标没有按当前描边色画";
+
+    m_icons->setTintColor(QColor{240, 240, 240});
+    view.refreshThemeIcons();
+    const auto after = list->item(0)->icon();
+    EXPECT_TRUE(iconContainsColor(after, QColor{240, 240, 240})) << "换主题后记忆列表的兜底图标仍是旧描边色";
+    EXPECT_FALSE(iconContainsColor(after, QColor{20, 20, 20})) << "旧描边色还留在兜底图标里";
 }
 
 /**
