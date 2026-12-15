@@ -328,6 +328,14 @@ namespace GyanisScribe::App
         return m_hud != nullptr && m_hud->isVisible();
     }
 
+    void RecordingCoordinator::refreshThemeIcons()
+    {
+        if (m_hud != nullptr)
+        {
+            m_hud->refreshThemeIcons();
+        }
+    }
+
     void RecordingCoordinator::showHud()
     {
         // 上一轮的控制条与节拍若还开着，先收掉再换新的：直接覆盖指针会漏掉 close()，

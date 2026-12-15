@@ -105,6 +105,9 @@ namespace GyanisScribe::Gui
          */
         [[nodiscard]] Core::RecordMode currentMode() const;
 
+        /// 换主题后按名字重取所有按钮与勾选项的图标（QIcon 是取色那一刻的快照）
+        void refreshThemeIcons();
+
     signals:
         /// 用户按了开始
         void startRequested();

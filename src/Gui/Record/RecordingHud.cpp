@@ -159,18 +159,18 @@ namespace GyanisScribe::Gui
 
         // 取消排在最左：它与「停止并保存」之间隔着暂停键，误点一格不会把录好的那段丢掉
         auto *cancelButton = new Gui::Button{GyanisScribe::Base::uiText("取消"), this};
-        cancelButton->setIcon(m_icons.icon("Close"));
+        m_icons.applyIcon(*cancelButton, "Close");
         cancelButton->setToolTip(GyanisScribe::Base::uiText("放弃本次录制，不保存输出文件"));
         cancelButton->setAccessibleName(GyanisScribe::Base::uiText("取消录屏"));
         m_pauseButton = new Gui::Button{GyanisScribe::Base::uiText("暂停"), this};
-        m_pauseButton->setIcon(m_icons.icon("RecordPause"));
+        m_icons.applyIcon(*m_pauseButton, "RecordPause");
         m_pauseButton->setAccessibleName(GyanisScribe::Base::uiText("暂停"));
         auto *stopButton = new Gui::Button{GyanisScribe::Base::uiText("停止"), this};
-        stopButton->setIcon(m_icons.icon("RecordStop"));
+        m_icons.applyIcon(*stopButton, "RecordStop");
         stopButton->setToolTip(GyanisScribe::Base::uiText("停止并保存输出文件"));
         stopButton->setAccessibleName(GyanisScribe::Base::uiText("停止并保存"));
         auto *minimizeButton = new Gui::Button{this};
-        minimizeButton->setIcon(m_icons.icon("Tray"));
+        m_icons.applyIcon(*minimizeButton, "Tray");
         minimizeButton->setToolTip(GyanisScribe::Base::uiText("最小化到托盘"));
         minimizeButton->setAccessibleName(GyanisScribe::Base::uiText("最小化到托盘"));
 
@@ -254,13 +254,18 @@ namespace GyanisScribe::Gui
         return m_countdown == nullptr ? QString{} : m_countdown->text();
     }
 
+    void RecordingHud::refreshThemeIcons()
+    {
+        m_icons.refreshIcons(*this);
+    }
+
     void RecordingHud::reflectPauseAction()
     {
         // 按钮跟着状态改口：暂停中显示「继续」，否则用户会以为按下去是再暂停一次
         const auto label = m_state == Core::RecordingState::Paused ? GyanisScribe::Base::uiText("继续") : GyanisScribe::Base::uiText("暂停");
         m_pauseButton->setText(label);
         m_pauseButton->setAccessibleName(label);
-        m_pauseButton->setIcon(m_icons.icon(m_state == Core::RecordingState::Paused ? "RecordStart" : "RecordPause"));
+        m_icons.applyIcon(*m_pauseButton, m_state == Core::RecordingState::Paused ? "RecordStart" : "RecordPause");
 
         // 会话只认录制中与已暂停这两态的暂停/继续，倒计时里按下去是什么都不做的：
         // 这一格按状态关掉，控制条上才不留一个按了没反应的按钮

@@ -880,6 +880,14 @@ namespace GyanisScribe::Gui
         emit pinCountChanged(0);
     }
 
+    void PinManager::refreshThemeIcons()
+    {
+        for (auto &pin: m_pins)
+        {
+            pin->refreshThemeIcons();
+        }
+    }
+
     void PinManager::recordClosedPin(const PinWindow &pin)
     {
         m_closedPins.push_front(ClosedPin{pin.image(), pin.state().sourceFile});

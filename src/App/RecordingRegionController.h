@@ -106,6 +106,9 @@ namespace GyanisScribe
              */
             [[nodiscard]] bool isLayerActive() const noexcept;
 
+            /// 换主题后让选区工具栏按名字重取图标（工具栏不在时什么都不做）
+            void refreshThemeIcons();
+
         signals:
             /**
              * @brief 要出给用户的话

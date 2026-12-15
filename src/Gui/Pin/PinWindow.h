@@ -202,6 +202,13 @@ namespace GyanisScribe::Gui
         [[nodiscard]] bool isAnnotating() const noexcept;
 
         /**
+         * @brief 换主题后重取标注工具栏的图标并重画颜色块
+         * @details 直接标注用的是本窗自己的图标供给器（取系统调色板的文字色），
+         *          所以不能只靠全局供给器的 tint；工具栏还没建时什么都不做。
+         */
+        void refreshThemeIcons();
+
+        /**
          * @brief 设所属贴图分组
          * @param group 分组号，从 1 起；小于 1 的取值会被夹到 1
          */

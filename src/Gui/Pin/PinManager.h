@@ -159,6 +159,13 @@ namespace GyanisScribe::Gui
         void closeAll();
 
         /**
+         * @brief 换主题后让每张贴图的标注工具栏重取图标与颜色块
+         * @details 贴图工具栏用各自供给器的系统调色板兜底色；主题换了只重取一次，
+         *          没进过标注的贴图没有工具栏，直接跳过。
+         */
+        void refreshThemeIcons();
+
+        /**
          * @brief 让所有正在鼠标穿透的贴图重新吃鼠标
          * @return 恢复的张数；没有一张在穿透时返回 0
          * @details 穿透中的贴图收不到右键，也就关不掉自己那一档——这一条是那个死局的出口，

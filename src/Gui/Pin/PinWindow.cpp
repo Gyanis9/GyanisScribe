@@ -1215,6 +1215,14 @@ namespace GyanisScribe::Gui
         update();
     }
 
+    void PinWindow::refreshThemeIcons()
+    {
+        if (m_annotateToolbar != nullptr)
+        {
+            m_annotateToolbar->refreshThemeIcons();
+        }
+    }
+
     bool PinWindow::isCropping() const noexcept
     {
         return m_cropping;

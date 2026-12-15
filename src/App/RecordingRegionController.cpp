@@ -182,6 +182,14 @@ namespace GyanisScribe::App
         return !m_overlay.isNull() || !m_toolbar.isNull() || m_handoffPending;
     }
 
+    void RecordingRegionController::refreshThemeIcons()
+    {
+        if (!m_toolbar.isNull())
+        {
+            m_toolbar->refreshThemeIcons();
+        }
+    }
+
     QScreen *RecordingRegionController::targetScreen() const
     {
         if (QScreen *const atCursor = Core::screenAtGlobalPoint(QCursor::pos()); atCursor != nullptr)

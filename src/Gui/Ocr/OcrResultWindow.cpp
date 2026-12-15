@@ -125,7 +125,7 @@ namespace
     QToolButton *makeToolButton(GyanisScribe::Gui::IconProvider &icons, std::string_view iconName, const QString &label)
     {
         auto *button = new GyanisScribe::Gui::ToolButton;
-        button->setIcon(icons.icon(iconName));
+        icons.applyIcon(*button, iconName);
         button->setToolTip(label);
         button->setAccessibleName(label);
         button->setAutoRaise(true);
@@ -199,6 +199,8 @@ namespace GyanisScribe::Gui
         // 顶层窗口自己铺底：样式表只给具名的根上底色
         setObjectName(QStringLiteral("appRoot"));
         setAttribute(Qt::WA_StyledBackground, true);
+        // 图标是取色那一刻的快照：识别结果窗可能常开着，换主题后按名字重取
+        QObject::connect(&m_theme, &GyanisScribe::Gui::ThemeManager::themeChanged, this, [this] { m_icons.refreshIcons(*this); });
 
         auto *root = new QHBoxLayout{this};
         root->setContentsMargins(GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge);

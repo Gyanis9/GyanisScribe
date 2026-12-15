@@ -146,6 +146,9 @@ namespace GyanisScribe::App
          */
         [[nodiscard]] bool isHudVisible() const noexcept;
 
+        /// 换主题后让控制条按名字重取图标（控制条不在时什么都不做）
+        void refreshThemeIcons();
+
         /**
          * @brief 本轮参数装配的结果，只给用例看
          * @return 与 toggle() 起录前拼出来的那一份是同一条路径

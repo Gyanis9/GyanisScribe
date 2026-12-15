@@ -91,7 +91,7 @@ namespace GyanisScribe::Gui
         auto       makeModeButton = [this, iconSize](const std::string_view iconName, const QString &label)
         {
             auto *button = new Gui::ToolButton{this};
-            button->setIcon(m_icons.icon(iconName));
+            m_icons.applyIcon(*button, iconName);
             button->setIconSize(iconSize);
             button->setToolTip(label);
             button->setAccessibleName(label);
@@ -133,7 +133,7 @@ namespace GyanisScribe::Gui
         const auto makeCheck = [this](const std::string_view iconName, const QString &label)
         {
             auto *check = new Gui::CheckBox{this};
-            check->setIcon(m_icons.icon(iconName));
+            m_icons.applyIcon(*check, iconName);
             check->setText(label);
             check->setAccessibleName(label);
             return check;
@@ -148,13 +148,13 @@ namespace GyanisScribe::Gui
         root->addWidget(m_cursorHighlight);
 
         m_startButton = new Gui::Button{uiText("开始录制"), this};
-        m_startButton->setIcon(m_icons.icon("RecordStart"));
+        m_icons.applyIcon(*m_startButton, "RecordStart");
         m_startButton->setToolTip(uiText("按当前的挑法开始这一轮录屏。"));
         m_startButton->setAccessibleName(uiText("开始录制"));
         root->addWidget(m_startButton);
 
         m_cancelButton = new Gui::Button{uiText("取消"), this};
-        m_cancelButton->setIcon(m_icons.icon("Close"));
+        m_icons.applyIcon(*m_cancelButton, "Close");
         m_cancelButton->setToolTip(uiText("关掉工具栏，这一轮不录了。"));
         m_cancelButton->setAccessibleName(uiText("取消"));
         root->addWidget(m_cancelButton);
@@ -178,6 +178,11 @@ namespace GyanisScribe::Gui
     RecordingToolbarOptions RecordingToolbar::options() const
     {
         return optionsFromControls();
+    }
+
+    void RecordingToolbar::refreshThemeIcons()
+    {
+        m_icons.refreshIcons(*this);
     }
 
     int RecordingToolbar::preferredFrameRate() const noexcept

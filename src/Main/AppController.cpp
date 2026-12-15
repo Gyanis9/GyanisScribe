@@ -456,6 +456,15 @@ namespace GyanisScribe::Main
         m_recordingRegion = std::make_unique<GyanisScribe::App::RecordingRegionController>(*m_recording, *m_captureSource, *m_integration, *m_settings, *m_icons);
         QObject::connect(m_recordingRegion.get(), &GyanisScribe::App::RecordingRegionController::messageForUser, this,
                          [this](const QString &message, const GyanisScribe::Gui::ToastKind kind) { notifyUser(message, kind); });
+        // 图标是取色那一刻的快照：贴图与录屏这几扇窗活得比主题久，换肤后统一按名字重取；
+        // 挂在 tint 的槽之后，重取时才拿到新档的描边色
+        QObject::connect(m_theme.get(), &GyanisScribe::Gui::ThemeManager::themeChanged, this,
+                         [this]
+                         {
+                             m_pins->refreshThemeIcons();
+                             m_recording->refreshThemeIcons();
+                             m_recordingRegion->refreshThemeIcons();
+                         });
 
         // 历史页的三个出口：贴图与识别都要先把成品读回内存，删除只动清单不动文件
         QObject::connect(m_mainWindow.get(), &MainWindow::historyPinRequested, m_history.get(), &GyanisScribe::App::HistoryCoordinator::requestPin);

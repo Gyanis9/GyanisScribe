@@ -116,6 +116,9 @@ namespace GyanisScribe::Gui
          */
         [[nodiscard]] QString countdownText() const;
 
+        /// 换主题后按名字重取所有按钮图标（QIcon 是取色那一刻的快照）
+        void refreshThemeIcons();
+
     signals:
         /// 用户按了暂停
         void pauseRequested();
