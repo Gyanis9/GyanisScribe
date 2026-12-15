@@ -157,6 +157,12 @@ namespace GyanisScribe::App
             emit messageForUser(Base::uiText("先导出或放弃这次记录"), Gui::ToastKind::Information);
             return;
         }
+        // 上一轮的截图还在自动脱敏时不能另起会话：那会把扫描中的临时目录收掉
+        if (m_autoRedactor && m_autoRedactor->isRunning())
+        {
+            emit messageForUser(Base::uiText("正在检查步骤截图，完成后再开始新的记录"), Gui::ToastKind::Information);
+            return;
+        }
 
         // 先看平台给不给：给不出时连首次说明都不该弹，更不该把钩子失败当成用户的错
         if (!m_dependencies.integration.capabilities().stepRecorder)
@@ -184,6 +190,7 @@ namespace GyanisScribe::App
             emit messageForUser(errorText(begun.error()), Gui::ToastKind::Danger);
             return;
         }
+        ++m_sessionGeneration;
 
         m_source = m_dependencies.eventSourceFactory ? m_dependencies.eventSourceFactory() : Platform::createStepEventSource();
         if (!m_source)
@@ -274,13 +281,19 @@ namespace GyanisScribe::App
 
         if (!m_autoRedactor)
         {
-            m_autoRedactor = std::make_unique<StepsAutoRedactor>(m_dependencies.settings, m_dependencies.integration);
+            m_autoRedactor = m_dependencies.autoRedactorFactory ? m_dependencies.autoRedactorFactory()
+                                                                 : std::make_unique<StepsAutoRedactor>(m_dependencies.settings, m_dependencies.integration);
         }
         // 扫完才开窗：审核窗里的缩略图与整图都是在打码之后重读的，用户看到的就是打过码的那一份
         emit messageForUser(Base::uiText("正在检查步骤截图里的敏感信息…"), Gui::ToastKind::Information);
+        const quint64 generation = m_sessionGeneration;
         m_autoRedactor->run(std::move(images),
-                            [this](const int, const int redacted, const int failed)
+                            [this, generation](const int, const int redacted, const int failed)
                             {
+                                if (generation != m_sessionGeneration)
+                                {
+                                    return;
+                                }
                                 if (failed > 0)
                                 {
                                     emit messageForUser(Base::uiText("有 %1 张步骤截图没能检查，请在审核窗里自行处理").arg(failed), Gui::ToastKind::Danger);

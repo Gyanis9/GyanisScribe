@@ -748,6 +748,10 @@
             <translation>Export or discard this recording first</translation>
         </message>
         <message>
+            <source>正在检查步骤截图，完成后再开始新的记录</source>
+            <translation>Step screenshots are still being checked; start a new recording after the check finishes</translation>
+        </message>
+        <message>
             <source>当前平台不支持记录操作步骤，无法开始录制</source>
             <translation>This platform cannot record steps, so recording cannot start</translation>
         </message>
@@ -1470,6 +1474,10 @@
         <message>
             <source>历史清单格式无效：{}。可删除该文件让软件重建（输出文件不受影响），或按 {{"entries": [...]}} 的结构修复</source>
             <translation>The history list is malformed: {}. Delete this file and let the app rebuild it (the saved files are not touched), or fix it into the shape {{"entries": [...]}}.</translation>
+        </message>
+        <message>
+            <source>历史清单格式无效：{}。entries 字段缺失或不是数组；可删除该文件让软件重建（输出文件不受影响），或按 {{"entries": [...]}} 的结构修复</source>
+            <translation>The history list is malformed: {}. The entries field is missing or not an array; delete this file and let the app rebuild it (the saved files are not touched), or fix it into the shape {{"entries": [...]}}.</translation>
         </message>
         <message>
             <source>历史清单第 {} 条缺 path、kind 或 moment</source>

@@ -70,6 +70,9 @@ namespace GyanisScribe::App
 
         /// 会话临时目录的上一级；每次会话在它下面按时刻建一个子目录
         std::filesystem::path tempRoot;
+
+        /// 自动脱敏器工厂；空表示首次需要时用 settings 与 integration 创建
+        std::function<std::unique_ptr<StepsAutoRedactor>()> autoRedactorFactory;
     };
 
     /**
@@ -103,7 +106,7 @@ namespace GyanisScribe::App
          * @brief 开始或停止录制
          * @details 没在录时先过能力与首次说明，再建新会话、装钩子、显示控制条；在录时等同停止。
          *          停止且记过步骤时打开审核窗；审核窗还开着时再开始只会把它抬回屏幕并提示先导出或放弃，
-         *          不会建第二个会话。
+         *          不会建第二个会话。上一轮停止后的自动脱敏还在进行时同样不开新会话，只提示稍后再试。
          */
         void toggleRecording();
 
@@ -245,6 +248,7 @@ namespace GyanisScribe::App
         std::unique_ptr<Gui::StepRecorderHud>       m_hud;               ///< 控制条，首次开始时建
         QPointer<Gui::StepReviewWindow>             m_review;            ///< 审核窗，关掉即自毁，不拥有
         std::unique_ptr<StepsAutoRedactor>          m_autoRedactor;      ///< 步骤截图批量打码器，懒建
+        quint64                                     m_sessionGeneration = 0; ///< 会话代次：脱敏回调只认发起它的那一代
         QTimer                                      m_pendingTimer;      ///< 延迟抓屏的单次计时器
         std::optional<PendingEvent>                 m_pending;           ///< 尚未提交的事件，新事件直接替换
         bool                                        m_recording = false; ///< 是否正在录制

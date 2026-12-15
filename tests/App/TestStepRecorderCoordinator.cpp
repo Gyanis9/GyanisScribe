@@ -2,9 +2,11 @@
 // 事件源、平台、抓屏与抓屏来源全部走替身，判据集中在信号次数、会话步骤与临时目录的去留。
 
 #include "App/StepRecorderCoordinator.h"
+#include "App/StepsAutoRedactor.h"
 
 #include "Base/Logger.h"
 #include "Core/Capture/IScreenCaptureSource.h"
+#include "Core/Ocr/IOcrEngine.h"
 #include "Core/Settings/SettingsKeys.h"
 #include "Core/Settings/SettingsStore.h"
 #include "Core/Steps/StepSession.h"
@@ -21,7 +23,9 @@
 #include <QCursor>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEvent>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -37,12 +41,16 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <filesystem>
 #include <format>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -50,13 +58,16 @@ Q_DECLARE_METATYPE(GyanisScribe::Gui::ToastKind)
 
 using GyanisScribe::App::StepRecorderCoordinator;
 using GyanisScribe::App::StepRecorderDependencies;
+using GyanisScribe::App::StepsAutoRedactor;
 using GyanisScribe::Base::CapturedImage;
 using GyanisScribe::Base::Error;
 using GyanisScribe::Base::ErrorCode;
 using GyanisScribe::Base::Expected;
 using GyanisScribe::Core::IScreenCaptureSource;
+using GyanisScribe::Core::IOcrEngine;
 using GyanisScribe::Core::kMaximumSteps;
 using GyanisScribe::Core::kStepsConsentAccepted;
+using GyanisScribe::Core::OcrResult;
 using GyanisScribe::Core::SettingsStore;
 using GyanisScribe::Gui::StepRecorderHud;
 using GyanisScribe::Gui::StepReviewWindow;
@@ -88,6 +99,103 @@ namespace
 
     /// 离屏配置文件名：SetUpTestSuite 写、TearDownTestSuite 删；每个用例进程各用一份，避免并行互踩
     QString screensConfigFileName;
+
+    /// 界面线程上等某件事落地的最长时限：到点判红，而不是让用例挂住
+    constexpr qint64 kWaitPatienceMs = 5'000;
+
+    /**
+     * @brief 在界面线程上泵事件直到条件成立
+     * @param predicate 期望成立的条件
+     * @param patienceMs 最长等待毫秒数
+     * @return 条件在时限内成立时为 true
+     */
+    template <typename Predicate>
+    [[nodiscard]] bool waitUntil(Predicate predicate, const qint64 patienceMs = kWaitPatienceMs)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        while (!predicate())
+        {
+            if (timer.elapsed() > patienceMs)
+            {
+                return false;
+            }
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        }
+        return true;
+    }
+
+    /// 阻塞识别替身的共享状态：用例等到它进入识别，再放行
+    struct BlockingOcrState
+    {
+        std::mutex              mutex;
+        std::condition_variable condition;
+        bool                    entered = false;
+        bool                    release = false;
+    };
+
+    /// 一直卡在识别里的替身后端，用来制造「自动脱敏还在跑」的窗口
+    class BlockingOcrEngine final : public IOcrEngine
+    {
+    public:
+        explicit BlockingOcrEngine(std::shared_ptr<BlockingOcrState> state) : m_state(std::move(state))
+        {
+        }
+
+        [[nodiscard]] QString name() const override
+        {
+            return QStringLiteral("阻塞替身");
+        }
+
+        [[nodiscard]] bool isAvailable() const override
+        {
+            return true;
+        }
+
+        [[nodiscard]] QString unavailableReason() const override
+        {
+            return {};
+        }
+
+        [[nodiscard]] QStringList supportedLanguages() const override
+        {
+            return {QStringLiteral("zh-Hans")};
+        }
+
+        [[nodiscard]] Expected<OcrResult> recognize(const QImage &, const QString &) override
+        {
+            std::unique_lock lock{m_state->mutex};
+            m_state->entered = true;
+            m_state->condition.notify_all();
+            m_state->condition.wait(lock, [this] { return m_state->release; });
+            return OcrResult{};
+        }
+
+    private:
+        std::shared_ptr<BlockingOcrState> m_state;
+    };
+
+    /// 析构时放行阻塞替身，断言中途失败也不会留下卡住的线程
+    class BlockingOcrReleaseGuard
+    {
+    public:
+        explicit BlockingOcrReleaseGuard(std::shared_ptr<BlockingOcrState> state) : m_state(std::move(state))
+        {
+        }
+
+        ~BlockingOcrReleaseGuard()
+        {
+            {
+                std::lock_guard lock{m_state->mutex};
+                m_state->release = true;
+            }
+            m_state->condition.notify_all();
+        }
+
+    private:
+        std::shared_ptr<BlockingOcrState> m_state;
+    };
 
     class FakeStepEventSource final : public IStepEventSource
     {
@@ -1087,4 +1195,54 @@ TEST_F(StepRecorderCoordinatorFixture, StartWhileReviewOpenRaisesItAndKeepsSessi
     ASSERT_EQ(messageSpy.count(), 1);
     EXPECT_TRUE(messageSpy.last().at(0).toString().contains(QStringLiteral("先导出或放弃这次记录")));
     EXPECT_EQ(messageSpy.last().at(1).value<ToastKind>(), ToastKind::Information);
+}
+
+/// 自动脱敏还在扫图时再开始：提示并拒绝，不把正在扫的会话目录收掉；扫完照常开审核窗
+TEST_F(StepRecorderCoordinatorFixture, StartIsRejectedWhileAutoRedactionRuns)
+{
+    static_cast<void>(m_settings->setValue(GyanisScribe::Core::kStepsAutoRedact, true));
+    auto state = std::make_shared<BlockingOcrState>();
+    auto dependencies = this->dependencies();
+    dependencies.autoRedactorFactory = [this, state]
+    {
+        return std::make_unique<StepsAutoRedactor>(*m_settings, std::make_unique<BlockingOcrEngine>(state));
+    };
+    auto coordinator = std::make_unique<StepRecorderCoordinator>(std::move(dependencies));
+    BlockingOcrReleaseGuard release{state};
+    QSignalSpy messageSpy{coordinator.get(), &StepRecorderCoordinator::messageForUser};
+
+    coordinator->toggleRecording();
+    ASSERT_TRUE(coordinator->isRecording());
+    m_source->emitClick(kClickPoint);
+    coordinator->flushPendingForTesting();
+    ASSERT_EQ(coordinator->stepCount(), 1);
+    FakeStepEventSource *firstSource = m_source;
+
+    coordinator->toggleRecording();
+    ASSERT_FALSE(coordinator->isRecording());
+    ASSERT_TRUE(waitUntil([&]
+                          {
+                              std::lock_guard lock{state->mutex};
+                              return state->entered;
+                          }))
+            << "自动脱敏没有进入识别";
+    messageSpy.clear();
+
+    coordinator->toggleRecording();
+
+    EXPECT_FALSE(coordinator->isRecording());
+    EXPECT_EQ(coordinator->stepCount(), 1) << "不该另起会话或清掉正在扫的截图";
+    EXPECT_EQ(m_source, firstSource) << "不该建新事件源";
+    EXPECT_EQ(coordinator->reviewWindowForTesting(), nullptr);
+    ASSERT_EQ(messageSpy.count(), 1);
+    EXPECT_TRUE(messageSpy.last().at(0).toString().contains(QStringLiteral("完成后再开始新的记录")));
+    EXPECT_EQ(messageSpy.last().at(1).value<ToastKind>(), ToastKind::Information);
+
+    {
+        std::lock_guard lock{state->mutex};
+        state->release = true;
+    }
+    state->condition.notify_all();
+    ASSERT_TRUE(waitUntil([&] { return coordinator->reviewWindowForTesting() != nullptr; })) << "扫完没有打开审核窗";
+    EXPECT_TRUE(coordinator->isReviewOpen());
 }
