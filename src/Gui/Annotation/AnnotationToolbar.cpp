@@ -1157,6 +1157,12 @@ namespace GyanisScribe::Gui
         refreshColorButton();
     }
 
+    void AnnotationToolbar::refreshThemeIcons()
+    {
+        m_icons.refreshIcons(*this);
+        refreshColorButton();
+    }
+
     void AnnotationToolbar::refreshColorButton()
     {
         if (m_colorButton == nullptr)

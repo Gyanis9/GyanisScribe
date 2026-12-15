@@ -31,6 +31,7 @@
 #include "Gui/Record/RecordingRegionOverlay.h"
 #include "Gui/Record/RecordingToolbar.h"
 #include "Gui/Rewind/RewindPickerWindow.h"
+#include "Gui/Theme/ThemeManager.h"
 #include "Main/AppController.h"
 
 #include "App/CaptureIntent.h"
@@ -72,6 +73,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QMouseEvent>
+#include <QPixmap>
 #include <QPushButton>
 #include <QRect>
 #include <QScreen>
@@ -4324,6 +4326,30 @@ TEST_F(AppControllerFixture, AnnotationToolbarIconsReResolveWhenTheThemeChangesL
 
     themeCombo->setCurrentIndex(darkIndex);
     EXPECT_NE(rectangle->icon().cacheKey(), lightKey) << "换到深色档后标注工具栏的图标没重取";
+    const auto containsColor = [](const QPixmap &bitmap, const QColor &expected)
+    {
+        const auto image = bitmap.toImage().convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < image.height(); ++y)
+        {
+            const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            for (int x = 0; x < image.width(); ++x)
+            {
+                if (qAlpha(line[x]) == 0)
+                {
+                    continue;
+                }
+                const int difference = std::abs(qRed(line[x]) - expected.red()) + std::abs(qGreen(line[x]) - expected.green()) +
+                                       std::abs(qBlue(line[x]) - expected.blue());
+                if (difference <= 2)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    EXPECT_TRUE(containsColor(rectangle->icon().pixmap(QSize{32, 32}), m_controller->theme().iconTint()))
+            << "换到深色档后图标还是旧描边色";
     themeCombo->setCurrentIndex(lightIndex);
 }
 

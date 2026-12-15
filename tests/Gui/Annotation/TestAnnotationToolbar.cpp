@@ -1516,6 +1516,29 @@ TEST_F(ToolbarFixture, ColorButtonShowsTheShapeColor)
 }
 
 /**
+ * @brief 钉住换主题后工具栏图标与颜色按钮色块都会重画
+ * @details 色块不走 IconProvider 的通用刷新（它豁免了图标名登记）：漏掉 refreshColorButton
+ *          时主图标会换、色块仍停在浅色描边上，深色工具条上的色块就看不见了。
+ */
+TEST_F(ToolbarFixture, ThemeRefreshReResolvesIconsAndRepaintsTheSwatch)
+{
+    SignalLog log;
+    auto      toolbar = makeToolbarLaidOut(log);
+    auto     *rect    = buttonByLabel(*toolbar, "矩形");
+    auto     *color   = buttonByLabel(*toolbar, "颜色");
+    ASSERT_NE(rect, nullptr);
+    ASSERT_NE(color, nullptr);
+    const auto rectKey  = rect->icon().cacheKey();
+    const auto colorKey = color->icon().cacheKey();
+
+    icons->setTintColor(QColor{240, 240, 240});
+    toolbar->refreshThemeIcons();
+    EXPECT_NE(rect->icon().cacheKey(), rectKey) << "换主题后矩形的图标没重取";
+    EXPECT_NE(color->icon().cacheKey(), colorKey) << "换主题后颜色按钮的色块没重画";
+    icons->setTintColor(QColor{20, 20, 20});
+}
+
+/**
  * @brief 钉住颜色按钮上的滚轮改的是当前形状颜色的不透明度
  * @details 判据盯两处最容易算错的地方：一档的百分比（5）与「百分比 → alpha」的换算。
  *          少一次换算（把 95 当成 alpha 写进去）会得到几乎全黑的一笔；RGB 被顺带改掉的话，

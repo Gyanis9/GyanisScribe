@@ -140,6 +140,9 @@ namespace GyanisScribe::Gui
         /// 当前线宽（逻辑像素），取值只会落在 Gui::kAnnotationWidths 的阶梯上
         [[nodiscard]] int currentWidth() const;
 
+        /// 换主题后按名字重取按钮图标，并把颜色块按新描边色重画（色块不走 IconProvider 的通用刷新）
+        void refreshThemeIcons();
+
         /// 当前字号，取值只会落在 Gui::kFontSizes 的阶梯上
         [[nodiscard]] int currentFontSize() const;
 
