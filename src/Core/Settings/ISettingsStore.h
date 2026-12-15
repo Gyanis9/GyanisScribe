@@ -86,9 +86,11 @@ namespace GyanisScribe::Core
         [[nodiscard]] virtual Base::Expected<void> setValue(std::string_view key, const QVariant &value) = 0;
 
         /**
-         * @brief 立刻落盘
+         * @brief 把内存里的改动立刻落盘，并报告后端是否写成功
+         * @return 成功返回空载荷；失败返回 FileWriteFailed 与可操作的文案
+         * @note 失败后先前 setValue 已发出的 valueChanged 不会撤回，调用方要把失败告知用户
          */
-        virtual void sync() = 0;
+        [[nodiscard]] virtual Base::Expected<void> sync() = 0;
 
         /**
          * @brief 全部键名，导入导出与设置页遍历用

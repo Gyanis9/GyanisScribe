@@ -2226,7 +2226,12 @@ namespace GyanisScribe::Main
         }
 
         // 逐项走的仍是 setValue，订阅配置的模块（热键、主题）已经收到通知；这里只把改动刷到盘上
-        m_settings.sync();
+        if (const auto flushed = m_settings.sync(); !flushed)
+        {
+            Logger::warning(std::format("配置导入落盘失败：{}", flushed.error().message));
+            emit messageForUser(QString::fromUtf8(flushed.error().message.c_str()), GyanisScribe::Gui::ToastKind::Danger);
+            return;
+        }
         Logger::info(std::format("配置导入完成：{} 项来自 {}", *imported, GyanisScribe::Base::Paths::toDisplayText(source).toStdString()));
         emit messageForUser(GyanisScribe::Base::uiText("已导入 %1 项设置。当前页面仍显示导入前的值，请关闭并重新打开设置窗口；界面语言需重启智录后生效。").arg(*imported),
                             GyanisScribe::Gui::ToastKind::Success);
@@ -2286,7 +2291,12 @@ namespace GyanisScribe::Main
             emit messageForUser(QString::fromUtf8(written.error().message.c_str()), GyanisScribe::Gui::ToastKind::Danger);
             return;
         }
-        m_settings.sync();
+        if (const auto flushed = m_settings.sync(); !flushed)
+        {
+            Logger::warning(std::format("色板落盘失败：{}", flushed.error().message));
+            emit messageForUser(QString::fromUtf8(flushed.error().message.c_str()), GyanisScribe::Gui::ToastKind::Danger);
+            return;
+        }
         Logger::info(std::format("色板已导入：{} 格来自 {}", parsed->size(), filePath.toStdString()));
         emit messageForUser(GyanisScribe::Base::uiText("已导入色板：%1 种颜色。工具栏将在下次打开标注窗口时使用新色板。").arg(static_cast<int>(parsed->size())),
                             GyanisScribe::Gui::ToastKind::Success);

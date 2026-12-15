@@ -244,7 +244,7 @@ TEST_F(HistoryFixture, PolicyReadingDefaultsAndNegativeFallsBackToUnlimited)
 
     ASSERT_TRUE(static_cast<bool>(store.setValue(GyanisScribe::Core::kHistoryMaximumEntries, QVariant{3})));
     ASSERT_TRUE(static_cast<bool>(store.setValue(GyanisScribe::Core::kHistoryRetentionDays, QVariant{-7})));
-    store.sync();
+    ASSERT_TRUE(store.sync().has_value());
 
     const auto policy = policyFromSettings(store);
     EXPECT_EQ(policy.maximumEntries, 3);

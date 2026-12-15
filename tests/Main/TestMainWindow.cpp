@@ -206,7 +206,7 @@ namespace
         {
             m_window.reset();
             m_theme.reset();
-            m_store->sync();
+            ASSERT_TRUE(m_store->sync().has_value());
             m_store.reset();
         }
 
@@ -2907,13 +2907,13 @@ TEST_F(MainWindowFixture, ClearingPathRowShowsTheDefaultDirectory)
     EXPECT_TRUE(edit->text().isEmpty()) << "清空后把默认目录写回了输入框：下次失焦又会把它当用户输入存回配置";
     EXPECT_EQ(edit->placeholderText(), defaultText) << "清空后没有以占位符提示默认目录：默认值可能读自已经销毁的临时 path";
     // 先落盘再读键表：INI 后端会把待删除的键留到冲刷之后才从 allKeys 里消失
-    m_store->sync();
+    ASSERT_TRUE(m_store->sync().has_value());
     EXPECT_EQ(m_store->stringValue(GyanisScribe::Core::kPathScreenshot, QStringLiteral("missing")), QStringLiteral("missing")) << "删键之后仍能读出原来的目录，清空没有真正落地";
     EXPECT_FALSE(m_store->allKeys().contains(screenshotKey)) << "清空写成了空串而不是删键：读取端会把这条空文本当坏值记警告；现存键："
                                                              << m_store->allKeys().join(QStringLiteral("、")).toStdString();
     // 清空后再次失焦（用户点了别处）不能把默认目录写进配置
     emit edit->editingFinished();
-    m_store->sync();
+    ASSERT_TRUE(m_store->sync().has_value());
     EXPECT_FALSE(m_store->allKeys().contains(screenshotKey)) << "清空后的下一次失焦把默认目录固定写进了配置";
 }
 

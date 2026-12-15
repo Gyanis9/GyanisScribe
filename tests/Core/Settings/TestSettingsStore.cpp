@@ -2,6 +2,8 @@
 #include "Core/Settings/SettingsStore.h"
 
 #include <QCoreApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSettings>
 
 #include <gtest/gtest.h>
@@ -88,7 +90,7 @@ TEST_F(SettingsFixture, RoundTripsEveryTypedValue)
         ASSERT_TRUE(store.setValue("Record/Fps", QVariant(30)).has_value());
         ASSERT_TRUE(store.setValue("Capture/CursorHighlight", QVariant(true)).has_value());
         ASSERT_TRUE(store.setValue("Ocr/Languages", QVariant(QStringList{"zh-CN", "en-US"})).has_value());
-        store.sync();
+        ASSERT_TRUE(store.sync().has_value());
     }
 
     // 新实例 + 原始文件文本双判据：只看内存会漏掉「根本没写盘」这一类失败
@@ -230,14 +232,14 @@ TEST_F(SettingsFixture, InvalidVariantRemovesTheKeyAndStillNotifies)
 
     SettingsStore store(iniFile);
     ASSERT_TRUE(store.setValue("Paths/Screenshot", QVariant(QStringLiteral("D:/Shots"))).has_value());
-    store.sync();
+    ASSERT_TRUE(store.sync().has_value());
     ASSERT_TRUE(store.allKeys().contains("Paths/Screenshot"));
 
     std::vector<QString> seen;
     QObject::connect(&store, &SettingsStore::valueChanged, [&seen](const QString &key) { seen.push_back(key); });
 
     ASSERT_TRUE(store.setValue("Paths/Screenshot", QVariant{}).has_value());
-    store.sync();
+    ASSERT_TRUE(store.sync().has_value());
 
     EXPECT_EQ(store.stringValue("Paths/Screenshot", QStringLiteral("默认")), QStringLiteral("默认")) << "删键之后仍读回旧值";
     EXPECT_FALSE(store.allKeys().contains("Paths/Screenshot")) << "空 QVariant 没删掉这一项：allKeys 与导出仍会列出它";
@@ -264,7 +266,7 @@ TEST_F(SettingsFixture, ExportThenImportRestoresIntoAnotherStore)
     ASSERT_TRUE(source.setValue("Paths/Screenshot", QVariant(QStringLiteral("D:/Shots"))).has_value());
     ASSERT_TRUE(source.setValue("Record/Fps", QVariant(24)).has_value());
     ASSERT_TRUE(source.setValue("Ocr/Languages", QVariant(QStringList{"zh-CN", "en-US"})).has_value());
-    source.sync();
+    ASSERT_TRUE(source.sync().has_value());
 
     ASSERT_TRUE(source.exportToFile(jsonFile).has_value()) << "导出应当成功";
     ASSERT_TRUE(std::filesystem::exists(jsonFile)) << "导出说成功但文件不在：" << jsonFile.string();
@@ -303,7 +305,7 @@ TEST_F(SettingsFixture, ExportAndImportSurviveAPathTheLocalCodepageCannotHold)
 
     SettingsStore store(probePath(caseName, "store"));
     ASSERT_TRUE(store.setValue("Paths/Screenshot", QVariant(QStringLiteral("D:/截图"))).has_value());
-    store.sync();
+    ASSERT_TRUE(store.sync().has_value());
 
     ASSERT_TRUE(store.exportToFile(jsonFile).has_value()) << "导出到这条路径应当成功";
     ASSERT_TRUE(std::filesystem::exists(jsonFile)) << "导出报成功，但文件不在这条路上";
@@ -341,4 +343,78 @@ TEST_F(SettingsFixture, ImportRejectsUnreadableAndMalformedFiles)
     const auto notAnObject = store.importFromFile(malformed);
     ASSERT_FALSE(notAnObject.has_value()) << "解析不出来却返回成功计数，坏文件会被当成空配置";
     EXPECT_NE(notAnObject.error().message.find("JSON 对象"), std::string::npos) << "文案要指出形状不对，实际：" << notAnObject.error().message;
+}
+
+/**
+ * @brief 钉住导入先验全份再写：空键必须在动 store 之前被拒
+ */
+TEST_F(SettingsFixture, ImportRejectsAnEmptyKeyWithoutWritingEarlierKeys)
+{
+    const auto caseName = "ImportEmptyKey";
+    removeProbeFiles(caseName);
+    const auto        storeFile = probePath(caseName);
+    const auto        jsonFile  = std::filesystem::temp_directory_path() / std::format("GyanisScribe-Settings-{}.json", caseName);
+    std::error_code   ignored;
+    std::filesystem::remove(jsonFile, ignored);
+
+    SettingsStore store(storeFile);
+    ASSERT_TRUE(store.setValue("Paths/Screenshot", QVariant(QStringLiteral("D:/Old"))).has_value());
+    ASSERT_TRUE(store.sync().has_value());
+
+    QJsonObject root;
+    root.insert(QString(), QStringLiteral("坏键"));
+    root.insert(QStringLiteral("Paths/Screenshot"), QStringLiteral("D:/New"));
+    root.insert(QStringLiteral("Record/Fps"), 30);
+    {
+        std::ofstream file(jsonFile, std::ios::binary);
+        const auto    bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
+        file.write(bytes.constData(), bytes.size());
+    }
+
+    int changes = 0;
+    QObject::connect(&store, &SettingsStore::valueChanged, [&changes](const QString &) { ++changes; });
+
+    const auto imported = store.importFromFile(jsonFile);
+    ASSERT_FALSE(imported.has_value()) << "空键在预检里就该被拒，不该先写完整份再报错";
+    EXPECT_EQ(imported.error().code, ErrorCode::InvalidArgument);
+    EXPECT_EQ(store.stringValue("Paths/Screenshot", QString()), QStringLiteral("D:/Old")) << "前面合法的键被写进去了，失败留下半份配置";
+    EXPECT_FALSE(store.allKeys().contains("Record/Fps")) << "后面的键在预检阶段根本没该写";
+    EXPECT_EQ(changes, 0) << "预检失败却已通知订阅者";
+
+    std::filesystem::remove(jsonFile, ignored);
+    std::filesystem::remove(storeFile, ignored);
+}
+
+/**
+ * @brief 钉住 sync 把后端的访问错误交回调用方，不再吞掉
+ */
+TEST_F(SettingsFixture, SyncReportsAnUnwritableBackend)
+{
+    const auto caseName  = "SyncAccess";
+    const auto directory = std::filesystem::temp_directory_path() / std::format("GyanisScribe-Settings-{}-dir", caseName);
+    const auto iniFile   = directory / "store.ini";
+    std::error_code ignored;
+    std::filesystem::remove_all(directory, ignored);
+    std::filesystem::create_directories(directory, ignored);
+    ASSERT_FALSE(ignored) << "造不出目录：" << ignored.message();
+
+    {
+        SettingsStore store(iniFile);
+        ASSERT_TRUE(store.setValue("Paths/Screenshot", QVariant(QStringLiteral("D:/Shots"))).has_value())
+                << "写入先在内存里成功，真正的失败只在落盘那一步暴露";
+
+        // 用同名普通文件堵住配置目录的位置：Qt 不能在这里建目录，sync 必须把落盘失败报出来
+        std::filesystem::remove_all(directory, ignored);
+        {
+            std::ofstream blocker(directory, std::ios::binary);
+            ASSERT_TRUE(blocker.good()) << "造不出占位的同名文件：" << directory.string();
+            blocker << "占位";
+        }
+
+        const auto flushed = store.sync();
+        ASSERT_FALSE(flushed.has_value()) << "配置目录建不出来，sync 却报成功";
+        EXPECT_EQ(flushed.error().code, ErrorCode::FileWriteFailed);
+        EXPECT_NE(flushed.error().message.find("落盘"), std::string::npos) << "文案要说明落盘失败，实际：" << flushed.error().message;
+    }
+    std::filesystem::remove(directory, ignored);
 }

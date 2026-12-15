@@ -100,9 +100,10 @@ namespace GyanisScribe::Core
         [[nodiscard]] Base::Expected<void> setValue(std::string_view key, const QVariant &value) override;
 
         /**
-         * @brief 落盘，并把改动同步到后端
+         * @brief 落盘并报告结果，见 ISettingsStore::sync()
+         * @return 成功返回空载荷；失败返回原因
          */
-        void sync() override;
+        [[nodiscard]] Base::Expected<void> sync() override;
 
         /**
          * @brief 已存的键名，见 ISettingsStore::allKeys()

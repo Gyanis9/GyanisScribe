@@ -609,7 +609,7 @@ namespace GyanisScribe
         }
         // 手工把活动组改成一个没有贴图的组号：模拟「上一次会话留下的那个组已经空了」
         ASSERT_TRUE(settings().setValue(Core::kPinActiveGroup, 7).has_value());
-        settings().sync();
+        ASSERT_TRUE(settings().sync().has_value());
 
         auto      &reopened = makeManager();
         const auto restored = reopened.restoreLayout();

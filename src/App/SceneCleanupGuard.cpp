@@ -50,7 +50,10 @@ namespace GyanisScribe::App
             // 写不进去就不碰平台：没有标记的清场态没人认领
             return std::unexpected(written.error());
         }
-        m_settings.sync();
+        if (const auto flushed = m_settings.sync(); !flushed)
+        {
+            return std::unexpected(flushed.error());
+        }
 
         if (const auto cleared = m_integration.setSceneCleared(true); !cleared)
         {
@@ -66,7 +69,10 @@ namespace GyanisScribe::App
             {
                 GyanisScribe::Base::Logger::warning(std::format("清场没成，标记也没清掉：{}", dropped.error().message));
             }
-            m_settings.sync();
+            if (const auto flushed = m_settings.sync(); !flushed)
+            {
+                GyanisScribe::Base::Logger::warning(std::format("清场没成，清场标记也没落盘：{}", flushed.error().message));
+            }
             return std::unexpected(cleared.error());
         }
 
@@ -97,7 +103,11 @@ namespace GyanisScribe::App
             // 桌面已经还原，只有标记没写掉：文案要说清这一点，协调器加上前缀才不会把已还原说成没恢复
             return std::unexpected(GyanisScribe::Base::Error{dropped.error().code, GyanisScribe::Base::uiTextUtf8("桌面已还原，但清场标记没有清掉；下次启动会再试一次恢复")});
         }
-        m_settings.sync();
+        if (const auto flushed = m_settings.sync(); !flushed)
+        {
+            return std::unexpected(GyanisScribe::Base::Error{flushed.error().code,
+                                                             GyanisScribe::Base::uiTextUtf8("桌面已还原，但清场标记没有落盘；下次启动会再试一次恢复")});
+        }
         return {};
     }
 

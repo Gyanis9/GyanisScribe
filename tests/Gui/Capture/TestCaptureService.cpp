@@ -243,7 +243,7 @@ TEST_F(CaptureServiceFixture, RegionCaptureRemembersTheRegion)
     EXPECT_EQ(outcome.image->logicalSize, (QSize(40, 15)));
     EXPECT_EQ(source.requestedScreens[0], QStringLiteral("FakeScreen-1")) << "指定的屏名要原样传下去";
 
-    settings.sync();
+    ASSERT_TRUE(settings.sync().has_value());
     SettingsStore reopened(m_iniFile);
     EXPECT_EQ(reopened.stringValue(GyanisScribe::Core::kCaptureLastRegion, QString()), QStringLiteral("10,10,40,15")) << "成功抓过的选区没记下，「上次区域」就永远复用不了";
     EXPECT_EQ(reopened.stringValue(GyanisScribe::Core::kCaptureLastScreen, QString()), QStringLiteral("FakeScreen-1")) << "所在屏没记下，多显示器下上次区域会回到错的那一块屏";
@@ -277,7 +277,7 @@ TEST_F(CaptureServiceFixture, GrabRegionNowReturnsTheFrameWithoutEmittingOrRemem
     EXPECT_EQ(frame->logicalRegion, (QRect(10, 10, 40, 15))) << "重抓的帧没带上区域，下一次刷新就不知道重抓哪";
     EXPECT_FALSE(outcome.image.has_value()) << "重抓不该出 captured：那会把刷新当新截图，音效与自动保存各来一遍";
 
-    settings.sync();
+    ASSERT_TRUE(settings.sync().has_value());
     SettingsStore reopened(m_iniFile);
     EXPECT_EQ(reopened.stringValue(GyanisScribe::Core::kCaptureLastRegion, QString()), QStringLiteral("5,5,20,10")) << "重抓把最近选区顶掉了";
     EXPECT_EQ(reopened.stringValue(GyanisScribe::Core::kCaptureRegionHistory, QString()), QStringLiteral("5,5,20,10,FakeScreen-1")) << "重抓往选区历史里记了账";
@@ -297,7 +297,7 @@ TEST_F(CaptureServiceFixture, RegionHistoryKeepsNewestFirstAndLastRegionReusesTh
     service.captureRegion(QRect(10, 10, 40, 15), QStringLiteral("FakeScreen-1"));
     service.captureRegion(QRect(50, 5, 30, 20), QStringLiteral("FakeScreen-1"));
 
-    settings.sync();
+    ASSERT_TRUE(settings.sync().has_value());
     SettingsStore reopened(m_iniFile);
     EXPECT_EQ(reopened.stringValue(GyanisScribe::Core::kCaptureRegionHistory, QString()), QStringLiteral("50,5,30,20,FakeScreen-1;10,10,40,15,FakeScreen-1"))
             << "历史该按最近在前排，两条都在";
@@ -317,7 +317,7 @@ TEST_F(CaptureServiceFixture, FailedRegionKeepsPreviouslyRememberedRegion)
     SettingsStore settings(m_iniFile);
     ASSERT_TRUE(settings.setValue(GyanisScribe::Core::kCaptureLastRegion, QVariant(QStringLiteral("1,2,3,4"))).has_value());
     ASSERT_TRUE(settings.setValue(GyanisScribe::Core::kCaptureLastScreen, QVariant(QStringLiteral("FakeScreen-1"))).has_value());
-    settings.sync();
+    ASSERT_TRUE(settings.sync().has_value());
 
     FakeCaptureSource source;
     CaptureService    service(source, settings, *platform);
@@ -331,7 +331,7 @@ TEST_F(CaptureServiceFixture, FailedRegionKeepsPreviouslyRememberedRegion)
     EXPECT_EQ(outcome.error->code, ErrorCode::ScreenUnavailable);
     EXPECT_FALSE(outcome.image.has_value()) << "失败的同时又发成功信号，控制器会拿到两条互相矛盾的收尾";
 
-    settings.sync();
+    ASSERT_TRUE(settings.sync().has_value());
     SettingsStore reopened(m_iniFile);
     EXPECT_EQ(reopened.stringValue(GyanisScribe::Core::kCaptureLastRegion, QString()), QStringLiteral("1,2,3,4")) << "一次失败的抓取把上次的好选区顶掉了";
 }
@@ -1584,7 +1584,7 @@ TEST_F(CaptureServiceFixture, AspectRatioLockLoadsAppliesAndPersists)
 
     SettingsStore settings(m_iniFile);
     ASSERT_TRUE(settings.setValue(GyanisScribe::Core::kCaptureAspectRatio, QVariant(QStringLiteral("2:1"))).has_value());
-    settings.sync();
+    ASSERT_TRUE(settings.sync().has_value());
 
     FakeCaptureSource       source;
     FakePlatformIntegration fake;
@@ -1608,7 +1608,7 @@ TEST_F(CaptureServiceFixture, AspectRatioLockLoadsAppliesAndPersists)
     // 解开：落盘的那一档跟着清
     QKeyEvent unlock{QEvent::KeyPress, Qt::Key_A, Qt::NoModifier};
     QApplication::sendEvent(overlay, &unlock);
-    settings.sync();
+    ASSERT_TRUE(settings.sync().has_value());
     SettingsStore reopened(m_iniFile);
     EXPECT_TRUE(reopened.stringValue(GyanisScribe::Core::kCaptureAspectRatio, QString()).isEmpty()) << "解开没有落盘，下一轮会又锁上";
 }
@@ -1842,7 +1842,7 @@ TEST_F(CaptureServiceFixture, InteractiveRoundCarriesTheCursorToggleFromSettings
 
     SettingsStore settings(m_iniFile);
     ASSERT_TRUE(settings.setValue(GyanisScribe::Core::kCaptureIncludeCursor, QVariant(true)).has_value());
-    settings.sync();
+    ASSERT_TRUE(settings.sync().has_value());
 
     FakeCaptureSource       source;
     FakePlatformIntegration fake;

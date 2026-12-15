@@ -165,9 +165,14 @@ namespace GyanisScribe
                 return {};
             }
 
-            void sync() override
+            [[nodiscard]] Base::Expected<void> sync() override
             {
                 ++syncCalls;
+                if (failOnSync)
+                {
+                    return std::unexpected(Base::Error{Base::ErrorCode::FileWriteFailed, "替身：标记落不了盘"});
+                }
+                return {};
             }
 
             [[nodiscard]] QStringList allKeys() const override
@@ -191,6 +196,7 @@ namespace GyanisScribe
 
             QString markerText;                ///< 当前标记文本；空表示没写过
             bool    failOnMarkerClear = false; ///< 清标记这一档是否交回失败
+            bool    failOnSync        = false; ///< 落盘这一档是否交回失败
             int     syncCalls         = 0;     ///< 落盘被要求了几次
         };
 
@@ -268,6 +274,24 @@ namespace GyanisScribe
             ASSERT_TRUE(guard.clear().has_value());
             EXPECT_FALSE(markerDuringClear.isEmpty()) << "平台清场开始时标记还没写：清场中途被强杀就没人恢复桌面";
             EXPECT_GE(settings.syncCalls, 1) << "清场成功后标记没有落过盘";
+        }
+
+        /**
+         * @brief 清场标记落不了盘时不碰平台：否则中途失败将没有人知道要恢复桌面
+         * @details 标记写入先于平台动作，落盘失败必须直接交回错误，不能让平台清场进入半截状态。
+         */
+        TEST_F(SceneCleanupGuardTest, ClearStopsBeforeThePlatformWhenTheMarkerCannotBeFlushed)
+        {
+            SceneClearIntegrationStub integration;
+            FailingMarkerSettingsStub settings;
+            settings.failOnSync = true;
+            App::SceneCleanupGuard guard{integration, settings};
+
+            const auto cleared = guard.clear();
+            ASSERT_FALSE(cleared.has_value());
+            EXPECT_EQ(cleared.error().code, Base::ErrorCode::FileWriteFailed);
+            EXPECT_TRUE(integration.calls.empty()) << "标记没落盘就动了平台：崩溃后没人知道要恢复桌面";
+            EXPECT_FALSE(guard.isCleared());
         }
 
         /**

@@ -105,7 +105,7 @@ TEST_F(RewindConfigFixture, InRangeValuesRoundTrip)
     SettingsStore store(m_iniFile);
     ASSERT_TRUE(store.setValue(kRewindBufferSeconds, QStringLiteral("20")).has_value());
     ASSERT_TRUE(store.setValue(kRewindFrameRate, QStringLiteral("8")).has_value());
-    store.sync();
+    ASSERT_TRUE(store.sync().has_value());
 
     SettingsStore reopened(m_iniFile);
     const auto    config = readRewindConfig(reopened);
@@ -224,7 +224,7 @@ TEST_F(RewindConfigFixture, EnabledRoundTrips)
 {
     SettingsStore store(m_iniFile);
     ASSERT_TRUE(store.setValue(kRewindEnabled, QVariant(true)).has_value());
-    store.sync();
+    ASSERT_TRUE(store.sync().has_value());
 
     SettingsStore reopened(m_iniFile);
     const auto    config = readRewindConfig(reopened);

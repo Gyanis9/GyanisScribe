@@ -336,7 +336,7 @@ TEST_F(PinLayoutFixture, SaveAndLoadThroughSettingsStore)
     const QVector<PinState> states{sample(15, 25, 2.0, 45.0, 0.6)};
 
     ASSERT_TRUE(saveLayout(settings, states).has_value()) << "布局写入配置失败";
-    settings.sync();
+    ASSERT_TRUE(settings.sync().has_value());
 
     SettingsStore reopened(m_iniFile);
     const auto    loaded = loadLayout(reopened);

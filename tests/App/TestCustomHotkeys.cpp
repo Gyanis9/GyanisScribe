@@ -87,7 +87,7 @@ TEST(CustomHotkeyCollection, OnlyFilledKeysBecomeBindings)
     EXPECT_EQ(bindings[0].token, QStringLiteral("ManagePinGroups"));
     EXPECT_EQ(bindings[0].combination, QStringLiteral("Ctrl+Alt+M")) << "首尾空白没剪：登记那一层不认这种文本";
 
-    settings.sync();
+    ASSERT_TRUE(settings.sync().has_value());
     std::filesystem::remove(ini, ignored);
 }
 

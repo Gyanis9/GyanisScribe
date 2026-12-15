@@ -744,6 +744,10 @@
             <translation>The desktop has been restored, but the scene-clear marker could not be removed; the next launch will try restoring once more.</translation>
         </message>
         <message>
+            <source>桌面已还原，但清场标记没有落盘；下次启动会再试一次恢复</source>
+            <translation>The desktop has been restored, but the scene-clear marker could not be saved; the next launch will try restoring once more.</translation>
+        </message>
+        <message>
             <source>先导出或放弃这次记录</source>
             <translation>Export or discard this recording first</translation>
         </message>
@@ -1894,6 +1898,10 @@
         <message>
             <source>写入配置项失败：键名为空。请传「分组/大驼峰」形式的键，例如 Paths/Screenshot</source>
             <translation>Writing the setting failed: the key name is empty. Pass a key as "Group/PascalCase", for example Paths/Screenshot.</translation>
+        </message>
+        <message>
+            <source>配置落盘失败：写入配置时后端返回访问错误，本次改动可能没写进去，请检查配置目录权限</source>
+            <translation>Saving settings failed: the backend returned an access error, so this change may not have been written. Check that the settings directory is writable.</translation>
         </message>
         <message>
             <source>配置导出文件打不开：{}（{}）。请换一个可写的目录再试</source>

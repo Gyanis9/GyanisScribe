@@ -190,7 +190,7 @@ TEST_F(RegionHistoryFixture, RememberWritesHistoryAndTheLegacyHeadTogether)
     rememberRegion(settings, RegionHistoryEntry{QRect(1, 2, 3, 4), QStringLiteral("S1")});
     rememberRegion(settings, RegionHistoryEntry{QRect(5, 6, 7, 8), QStringLiteral("S2")});
 
-    settings.sync();
+    ASSERT_TRUE(settings.sync().has_value());
     SettingsStore reopened(m_iniFile);
     EXPECT_EQ(reopened.stringValue(GyanisScribe::Core::kCaptureRegionHistory, QString()), QStringLiteral("5,6,7,8,S2;1,2,3,4,S1"));
     EXPECT_EQ(reopened.stringValue(GyanisScribe::Core::kCaptureLastRegion, QString()), QStringLiteral("5,6,7,8")) << "单值键该与历史首条同一条";

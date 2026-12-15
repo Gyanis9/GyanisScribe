@@ -1330,7 +1330,7 @@ TEST_F(ToolbarFixture, PrivacyActionCanBeHiddenByAHostWithoutAPrivacyFlow)
 TEST_F(ToolbarFixture, RecentColorsFromSettingsBecomeSwatches)
 {
     ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kAnnotationRecentColors, QStringList{QStringLiteral("#FF0000"), QStringLiteral("#0078FF")}).has_value());
-    m_settings->sync();
+    ASSERT_TRUE(m_settings->sync().has_value());
     m_settings = std::make_unique<SettingsStore>(m_iniPath);
 
     SignalLog log;
@@ -1364,7 +1364,7 @@ TEST_F(ToolbarFixture, AdjustedWidthAndFontSizeAreRememberedAcrossRestart)
         auto *combo = toolbar->findChild<QComboBox *>();
         ASSERT_NE(combo, nullptr);
         combo->setCurrentIndex(5); // 字号阶梯最后一档 = 24
-        m_settings->sync();
+        ASSERT_TRUE(m_settings->sync().has_value());
     }
 
     m_settings = std::make_unique<SettingsStore>(m_iniPath);
@@ -1386,14 +1386,14 @@ TEST_F(ToolbarFixture, OffLadderStoredDefaultsFallBackWithoutRewriting)
 {
     ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kAnnotationDefaultWidth, 5).has_value());
     ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kAnnotationDefaultFontSize, 15).has_value());
-    m_settings->sync();
+    ASSERT_TRUE(m_settings->sync().has_value());
 
     SignalLog log;
     auto      toolbar = makeToolbarLogged(log);
     EXPECT_EQ(toolbar->currentWidth(), 4) << "阶梯外的 5 应当回默认档 4";
     EXPECT_EQ(toolbar->currentFontSize(), 14) << "字号同理";
 
-    m_settings->sync();
+    ASSERT_TRUE(m_settings->sync().has_value());
     EXPECT_EQ(m_settings->intValue(GyanisScribe::Core::kAnnotationDefaultWidth, -1), 5) << "构造期把坏值改写了";
     EXPECT_EQ(m_settings->intValue(GyanisScribe::Core::kAnnotationDefaultFontSize, -1), 15);
 }
@@ -1709,7 +1709,7 @@ TEST_F(ToolbarFixture, PaletteFromSettingsDrivesTheSwatchRow)
 {
     const QStringList tokens{QStringLiteral("#112233"), QStringLiteral("#445566"), QStringLiteral("#778899")};
     ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kAnnotationPalette, tokens).has_value());
-    m_settings->sync();
+    ASSERT_TRUE(m_settings->sync().has_value());
     m_settings = std::make_unique<SettingsStore>(m_iniPath);
 
     SignalLog log;
@@ -1732,7 +1732,7 @@ TEST_F(ToolbarFixture, PaletteFromSettingsDrivesTheSwatchRow)
 TEST_F(ToolbarFixture, BrokenPaletteFallsBackToTheBuiltinRow)
 {
     ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kAnnotationPalette, QStringList{QStringLiteral("crimson")}).has_value());
-    m_settings->sync();
+    ASSERT_TRUE(m_settings->sync().has_value());
     m_settings = std::make_unique<SettingsStore>(m_iniPath);
 
     SignalLog log;

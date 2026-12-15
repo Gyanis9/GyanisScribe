@@ -18,6 +18,7 @@
 #include <charconv>
 #include <format>
 #include <system_error>
+#include <vector>
 
 namespace GyanisScribe::Core
 {
@@ -217,13 +218,16 @@ namespace GyanisScribe::Core
         return {};
     }
 
-    void SettingsStore::sync()
+    Base::Expected<void> SettingsStore::sync()
     {
         m_settings->sync();
         if (m_settings->status() == QSettings::AccessError)
         {
             Base::Logger::warning("配置落盘失败：后端返回访问错误，本次改动可能没写进去，请检查配置目录权限");
+            return std::unexpected(Base::Error{Base::ErrorCode::FileWriteFailed,
+                                               GyanisScribe::Base::uiTextUtf8("配置落盘失败：写入配置时后端返回访问错误，本次改动可能没写进去，请检查配置目录权限")});
         }
+        return {};
     }
 
     QStringList SettingsStore::allKeys() const
@@ -291,10 +295,21 @@ namespace GyanisScribe::Core
                                                              Base::Paths::toDisplayText(filePath).toStdString(), parseError.errorString().toStdString())});
         }
 
-        const auto root     = document.object();
-        int        imported = 0;
+        const auto root = document.object();
+        struct ImportEntry
+        {
+            QString  keyText;
+            QVariant value;
+        };
+        std::vector<ImportEntry> entries;
+        entries.reserve(static_cast<std::size_t>(root.size()));
         for (const auto &key: root.keys())
         {
+            if (key.isEmpty())
+            {
+                return std::unexpected(Base::Error{Base::ErrorCode::InvalidArgument,
+                                                   GyanisScribe::Base::uiTextUtf8("写入配置项失败：键名为空。请传「分组/大驼峰」形式的键，例如 Paths/Screenshot")});
+            }
             const QJsonValue value = root.value(key);
             QVariant         stored;
             if (value.isArray())
@@ -312,13 +327,35 @@ namespace GyanisScribe::Core
                 // 而不是照原类型存进去，导致两个后端读到不同的东西
                 stored = value.toVariant().toString();
             }
-            if (const auto written = setValue(key.toStdString(), stored); !written)
+            entries.push_back(ImportEntry{key, stored});
+        }
+
+        // 先把所有键翻成待写项并快照旧值，再逐项写：任何一项在写入前被拒时，后端里还一个字节都没动
+        std::vector<QVariant> previous;
+        previous.reserve(entries.size());
+        for (const auto &entry: entries)
+        {
+            previous.push_back(m_settings->value(toKey(entry.keyText.toStdString())));
+        }
+
+        for (std::size_t index = 0; index < entries.size(); ++index)
+        {
+            const auto &entry = entries[index];
+            if (const auto written = setValue(entry.keyText.toStdString(), entry.value); !written)
             {
+                // 前半份已经写下去并通知过订阅者：逐项还原，别让一次失败留下半份配置
+                for (std::size_t back = index + 1; back > 0; --back)
+                {
+                    const auto position = back - 1;
+                    if (const auto restored = setValue(entries[position].keyText.toStdString(), previous[position]); !restored)
+                    {
+                        Base::Logger::warning(std::format("配置导入回滚失败：{}（{}）", entries[position].keyText.toStdString(), restored.error().message));
+                    }
+                }
                 return std::unexpected(written.error());
             }
-            ++imported;
         }
-        return imported;
+        return static_cast<int>(entries.size());
     }
 
 } // namespace GyanisScribe::Core
