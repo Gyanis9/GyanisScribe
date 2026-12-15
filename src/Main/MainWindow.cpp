@@ -571,9 +571,10 @@ namespace
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(GyanisScribe::Gui::kSpacingSmall);
         auto      *editor  = new GyanisScribe::Gui::LineEdit{row};
-        const auto stored  = settings.stringValue(key, QString{});
-        const auto display = stored.isEmpty() ? GyanisScribe::Base::Paths::toDisplayText(fallback) : stored;
-        editor->setText(display);
+        const auto stored = settings.stringValue(key, QString{});
+        editor->setText(stored);
+        // 默认目录只作占位提示：写进输入框会在下次失焦时被当成用户输入再存回配置，以后默认值换了也跟不过来
+        editor->setPlaceholderText(GyanisScribe::Base::Paths::toDisplayText(fallback));
         // setText 会把光标放到末尾，长路径因此只露出最后半截；路径要从盘符/根目录读起
         editor->setCursorPosition(0);
         editor->setClearButtonEnabled(false);
@@ -598,9 +599,10 @@ namespace
 
         QObject::connect(browse, &QPushButton::clicked, row,
                          // row 按值抓：它比这一行活得久，按引用抓会留下一个指回局部指针的引用
-                         [row, editor, title]
+                         [row, editor, title, fallback]
                          {
-                             const auto picked = QFileDialog::getExistingDirectory(row, GyanisScribe::Base::uiText("选择%1").arg(title), editor->text());
+                             const auto start  = editor->text().isEmpty() ? GyanisScribe::Base::Paths::toDisplayText(fallback) : editor->text();
+                             const auto picked = QFileDialog::getExistingDirectory(row, GyanisScribe::Base::uiText("选择%1").arg(title), start);
                              if (!picked.isEmpty())
                              {
                                  editor->setText(picked);
@@ -609,8 +611,7 @@ namespace
 
         // 失焦即写：设置页没有「保存」按钮，改完就看到效果是需求第五节的要求
         QObject::connect(editor, &QLineEdit::editingFinished, row,
-                         // fallback 按值抓：调用点给的多是临时 path，按引用抓会在这一句执行时读已销毁的路径
-                         [&settings, editor, key, title, fallback]
+                         [&settings, editor, key, title]
                          {
                              const auto text = editor->text().trimmed();
                              if (text.isEmpty())
@@ -620,7 +621,6 @@ namespace
                                  {
                                      Logger::warning(std::format("{} 没能写入：{}", title.toStdString(), written.error().message));
                                  }
-                                 editor->setText(GyanisScribe::Base::Paths::toDisplayText(fallback));
                                  return;
                              }
                              if (auto written = settings.setValue(key, text); !written)

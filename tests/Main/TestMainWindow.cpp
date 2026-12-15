@@ -2882,10 +2882,10 @@ TEST_F(MainWindowFixture, PathEditorsShareTheFormFieldLeftEdge)
 }
 
 /**
- * @brief 清空「截图与标注成品目录」后，显示回到默认目录，配置里那一项被删掉
+ * @brief 清空「截图与标注成品目录」后，输入框留空并以占位符提示默认目录，配置里那一项被删掉
  * @details 清空是「用默认目录」的唯一写法：写一个空串进去，读取端每次都要把一条空文本
- *          当坏值记一遍警告；而默认目录那一侧如果按引用抓了调用点的临时 path，
- *          临时对象销毁之后读到的只是碰巧还对的字节。
+ *          当坏值记一遍警告；默认目录若写回输入框，下一次失焦又会被当成用户输入存回配置。
+ *          默认目录那一侧也不能按引用抓调用点的临时 path：临时对象销毁后会读到碰巧还对的字节。
  */
 TEST_F(MainWindowFixture, ClearingPathRowShowsTheDefaultDirectory)
 {
@@ -2904,12 +2904,17 @@ TEST_F(MainWindowFixture, ClearingPathRowShowsTheDefaultDirectory)
     edit->clear();
     emit edit->editingFinished();
 
-    EXPECT_EQ(edit->text(), defaultText) << "清空后没有回到默认目录：默认值可能读自已经销毁的临时 path";
+    EXPECT_TRUE(edit->text().isEmpty()) << "清空后把默认目录写回了输入框：下次失焦又会把它当用户输入存回配置";
+    EXPECT_EQ(edit->placeholderText(), defaultText) << "清空后没有以占位符提示默认目录：默认值可能读自已经销毁的临时 path";
     // 先落盘再读键表：INI 后端会把待删除的键留到冲刷之后才从 allKeys 里消失
     m_store->sync();
     EXPECT_EQ(m_store->stringValue(GyanisScribe::Core::kPathScreenshot, QStringLiteral("missing")), QStringLiteral("missing")) << "删键之后仍能读出原来的目录，清空没有真正落地";
     EXPECT_FALSE(m_store->allKeys().contains(screenshotKey)) << "清空写成了空串而不是删键：读取端会把这条空文本当坏值记警告；现存键："
                                                              << m_store->allKeys().join(QStringLiteral("、")).toStdString();
+    // 清空后再次失焦（用户点了别处）不能把默认目录写进配置
+    emit edit->editingFinished();
+    m_store->sync();
+    EXPECT_FALSE(m_store->allKeys().contains(screenshotKey)) << "清空后的下一次失焦把默认目录固定写进了配置";
 }
 
 /**
