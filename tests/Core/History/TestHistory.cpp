@@ -411,6 +411,48 @@ TEST_F(HistoryFixture, CorruptManifestFailsWithPlaceToFix)
 }
 
 /**
+ * @brief 钉住根对象里 entries 缺失或不是数组时整份报错，不当成空清单覆盖
+ * @details 空清单是一份合法的 entries: []；字段缺失或类型不对时按空数组处理，
+ *          下一次 append/remove 就会把用户原来的记录全写没。
+ */
+TEST_F(HistoryFixture, ManifestWithoutAnEntriesArrayIsRejectedWithoutOverwriting)
+{
+    const auto artifact = makeArtifact("kept.png");
+    const auto cases = {
+            QJsonObject{},
+            QJsonObject{{QStringLiteral("entries"), QJsonValue{QStringLiteral("not-an-array")}}},
+            QJsonObject{{QStringLiteral("entries"), QJsonValue{QJsonObject{}}}},
+    };
+
+    for (const auto &root: cases)
+    {
+        {
+            QFile file{QString::fromStdWString(storePath().wstring())};
+            ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+            file.write(QJsonDocument{root}.toJson());
+        }
+        QFile before{QString::fromStdWString(storePath().wstring())};
+        ASSERT_TRUE(before.open(QIODevice::ReadOnly));
+        const auto original = before.readAll();
+        before.close();
+
+        HistoryStore store{storePath()};
+        const auto   loaded = store.load(kNoLimits, kNow);
+        ASSERT_FALSE(static_cast<bool>(loaded)) << "entries 不是数组却被当成空清单读出来了";
+        EXPECT_NE(loaded.error().message.find("entries"), std::string::npos) << "报错没有说清问题在 entries 字段：" << loaded.error().message;
+
+        const auto appended = store.append(HistoryEntry{.moment = kNow, .kind = HistoryKind::Screenshot, .filePath = artifact, .size = QSize{10, 10}}, kNoLimits, kNow);
+        ASSERT_FALSE(static_cast<bool>(appended)) << "清单形状不对时 append 仍把清单覆盖了";
+        const auto removed = store.remove(artifact);
+        ASSERT_FALSE(static_cast<bool>(removed)) << "清单形状不对时 remove 仍把清单覆盖了";
+
+        QFile after{QString::fromStdWString(storePath().wstring())};
+        ASSERT_TRUE(after.open(QIODevice::ReadOnly));
+        EXPECT_EQ(after.readAll(), original) << "报错之后原来的清单被改写了";
+    }
+}
+
+/**
  * @brief 钉住一条坏记录只被跳过、原因留下，且写回时原样保留
  * @details 一条手改坏的记录不该让整份历史都读不出；坏条目也不能在下次 append 时被吞掉，
  *          否则用户修好那一格的机会也一起没了。只有 clear() 才整份清空。

@@ -184,7 +184,16 @@ namespace GyanisScribe::Core
                             pathToText(m_storagePath)))}};
         }
 
-        const auto array = document.object().value(QLatin1String{kRootKeyEntries}).toArray();
+        const auto entries = document.object().value(QLatin1String{kRootKeyEntries});
+        if (!entries.isArray())
+        {
+            return Expected<RawHistory>{std::unexpected{makeError(
+                    ErrorCode::InvalidArgument,
+                    GyanisScribe::Base::uiFormat(
+                            GyanisScribe::Base::uiTextUtf8("历史清单格式无效：{}。entries 字段缺失或不是数组；可删除该文件让软件重建（输出文件不受影响），或按 {{\"entries\": [...]}} 的结构修复"),
+                            pathToText(m_storagePath)))}};
+        }
+        const auto array = entries.toArray();
         RawHistory raw;
         raw.entries.reserve(static_cast<int>(array.size()));
         // 单条读不懂只跳过这一条：原始 JSON 一并留下，下一次写回时原样接上，用户还有机会修好它
