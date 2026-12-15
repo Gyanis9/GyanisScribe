@@ -68,6 +68,8 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QGuiApplication>
+#include <QLabel>
+#include <QPalette>
 #include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
@@ -4351,6 +4353,48 @@ TEST_F(AppControllerFixture, AnnotationToolbarIconsReResolveWhenTheThemeChangesL
     EXPECT_TRUE(containsColor(rectangle->icon().pixmap(QSize{32, 32}), m_controller->theme().iconTint()))
             << "换到深色档后图标还是旧描边色";
     themeCombo->setCurrentIndex(lightIndex);
+}
+
+/**
+ * @brief 钉住换主题后截图信息面板的说明色被主题刷新冲掉后还能按新色板补回来
+ * @details 主题管理器换档会把全部控件的调色板重设一遍；面板是跨轮次复用的顶层窗，
+ *          不补回的话说明行会从 secondaryText 退化成正文色。
+ */
+TEST_F(AppControllerFixture, InfoPanelLabelColorsSurviveAThemeSwitch)
+{
+    m_themeMode       = QStringLiteral("Light");
+    m_frameScreenName = m_realScreenName;
+    m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+    makeController();
+    ASSERT_TRUE(m_settings->setValue(Core::kCaptureShowInfoPanel, true).has_value()) << "写入信息面板开关失败";
+
+    auto *screen = QGuiApplication::primaryScreen();
+    ASSERT_NE(screen, nullptr);
+    m_source->setFrame(makeFullScreenFrame(*screen));
+    m_controller->capture().startFullScreen(App::CaptureIntent::Annotate);
+    auto &window = m_controller->capture().annotationWindow();
+    ASSERT_TRUE(window.isInfoPanelVisible()) << "信息面板没露出来，判据没有基准";
+    QWidget *panel = window.infoPanelForTesting();
+    ASSERT_NE(panel, nullptr);
+    auto *value = panel->findChild<QLabel *>(QStringLiteral("captureInfoApp"));
+    ASSERT_NE(value, nullptr) << "面板里没有应用名标签";
+    QLabel *caption = nullptr;
+    for (auto *label: panel->findChildren<QLabel *>())
+    {
+        if (label->text() == Base::uiText("应用"))
+        {
+            caption = label;
+            break;
+        }
+    }
+    ASSERT_NE(caption, nullptr) << "面板里没有应用名左侧的说明标签";
+
+    ASSERT_TRUE(m_controller->theme().setTheme(GyanisScribe::Gui::ThemeKind::Dark).has_value());
+    const auto &palette = m_controller->theme().palette();
+    EXPECT_EQ(value->palette().color(QPalette::WindowText).rgb(), palette.text.rgb()) << "换主题后值标签的正文色没回到新色板";
+    EXPECT_EQ(caption->palette().color(QPalette::WindowText).rgb(), palette.secondaryText.rgb()) << "换主题后说明标签的次要色被冲成正文色";
+
+    ASSERT_TRUE(m_controller->theme().setTheme(GyanisScribe::Gui::ThemeKind::Light).has_value());
 }
 
 } // namespace GyanisScribe

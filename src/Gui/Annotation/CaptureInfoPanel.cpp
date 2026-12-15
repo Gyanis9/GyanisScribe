@@ -30,6 +30,29 @@ namespace
     /// 关闭按钮边长，与工具栏图标同一档
     constexpr int kCloseButtonEdge = 20;
 
+    /// 标签文字按哪一档取色
+    enum class LabelTone
+    {
+        Primary,
+        Secondary,
+    };
+
+    /// 标签上记下取色档的动态属性名，换主题后按它重取
+    constexpr char kLabelToneProperty[] = "captureInfoTone";
+
+    /**
+     * @brief 按当前主题色板为一个标签着色，并把取色档记在控件上
+     * @param label 目标标签
+     * @param tone 正文色或次要文字色
+     */
+    void applyLabelTone(QLabel &label, const LabelTone tone)
+    {
+        label.setProperty(kLabelToneProperty, static_cast<int>(tone));
+        QPalette palette = label.palette();
+        palette.setColor(QPalette::WindowText, tone == LabelTone::Secondary ? GyanisScribe::Gui::activePalette().secondaryText : GyanisScribe::Gui::activePalette().text);
+        label.setPalette(palette);
+    }
+
     /**
      * @brief 造一行左侧的说明标签
      * @param text 说明文字
@@ -40,9 +63,7 @@ namespace
     {
         auto *label = new QLabel{text, parent};
         GyanisScribe::Gui::applyTextRole(*label, GyanisScribe::Gui::TextRole::Body);
-        QPalette palette = label->palette();
-        palette.setColor(QPalette::WindowText, GyanisScribe::Gui::activePalette().secondaryText);
-        label->setPalette(palette);
+        applyLabelTone(*label, LabelTone::Secondary);
         return label;
     }
 
@@ -59,9 +80,7 @@ namespace
         label->setTextFormat(Qt::PlainText);
         label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         GyanisScribe::Gui::applyTextRole(*label, GyanisScribe::Gui::TextRole::Body);
-        QPalette palette = label->palette();
-        palette.setColor(QPalette::WindowText, GyanisScribe::Gui::activePalette().text);
-        label->setPalette(palette);
+        applyLabelTone(*label, LabelTone::Primary);
         return label;
     }
 
@@ -107,9 +126,7 @@ namespace GyanisScribe::Gui
         auto *heading = new QLabel{GyanisScribe::Base::uiText("截图信息"), this};
         heading->setAccessibleName(GyanisScribe::Base::uiText("截图信息"));
         GyanisScribe::Gui::applyTextRole(*heading, GyanisScribe::Gui::TextRole::Body);
-        QPalette headingPalette = heading->palette();
-        headingPalette.setColor(QPalette::WindowText, GyanisScribe::Gui::activePalette().text);
-        heading->setPalette(headingPalette);
+        applyLabelTone(*heading, LabelTone::Primary);
         header->addWidget(heading);
         header->addStretch(1);
 
@@ -170,6 +187,20 @@ namespace GyanisScribe::Gui
         // 给一份按内容算的下限，比退化成 0x0 有用
         const auto hinted = sizeHint();
         return hinted.isValid() && !hinted.isEmpty() ? hinted : QSize{kPanelWidth, 132};
+    }
+
+    void CaptureInfoPanel::refreshThemeColors()
+    {
+        // 主题管理器换档时会重设全部控件的调色板，构造时写上的标签色会被冲掉；
+        // 按登记在控件上的取色档补回这一份语义色
+        for (auto *label : findChildren<QLabel *>())
+        {
+            const auto tone = label->property(kLabelToneProperty);
+            if (tone.isValid())
+            {
+                applyLabelTone(*label, static_cast<LabelTone>(tone.toInt()));
+            }
+        }
     }
 
     void CaptureInfoPanel::paintEvent(QPaintEvent *)

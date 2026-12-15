@@ -199,13 +199,23 @@ namespace GyanisScribe::Gui
         // 顶层窗口自己铺底：样式表只给具名的根上底色
         setObjectName(QStringLiteral("appRoot"));
         setAttribute(Qt::WA_StyledBackground, true);
-        // 图标是取色那一刻的快照：识别结果窗可能常开着，换主题后按名字重取
-        QObject::connect(&m_theme, &GyanisScribe::Gui::ThemeManager::themeChanged, this, [this] { m_icons.refreshIcons(*this); });
+        // 图标是取色那一刻的快照：识别结果窗可能常开着，换主题后按名字重取；高亮框也要按新主色重画
+        QObject::connect(&m_theme, &GyanisScribe::Gui::ThemeManager::themeChanged, this,
+                         [this]
+                         {
+                             m_icons.refreshIcons(*this);
+                             if (m_preview != nullptr)
+                             {
+                                 refreshPreview();
+                             }
+                         });
 
         auto *root = new QHBoxLayout{this};
         root->setContentsMargins(GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge);
         root->setSpacing(GyanisScribe::Gui::kSpacingMedium);
-        root->addWidget(m_preview = new Preview, 3);
+        m_preview = new Preview;
+        m_preview->setObjectName(QStringLiteral("ocrPreview"));
+        root->addWidget(m_preview, 3);
 
         auto *right = new QVBoxLayout;
         root->addLayout(right, 2);

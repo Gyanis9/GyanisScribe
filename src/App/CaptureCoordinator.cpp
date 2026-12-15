@@ -96,9 +96,13 @@ namespace GyanisScribe::App
         // 标注一套：引擎跨轮次复用（载入新帧自己会清空），窗口与工具栏也只建一次
         m_annotationWindow = std::make_unique<GyanisScribe::Gui::AnnotationWindow>(
                 *m_annotation, m_dependencies.settings, std::make_unique<GyanisScribe::Gui::AnnotationToolbar>(m_dependencies.settings, m_dependencies.icons));
-        // 工具栏整轮只建一次：换主题时按名字重取图标并重画色块，否则按钮停在启动那一刻的描边上
+        // 工具栏整轮只建一次：换主题时按名字重取图标并重画色块，信息面板的标签色也要按新色板补回
         QObject::connect(&m_dependencies.theme, &GyanisScribe::Gui::ThemeManager::themeChanged, this,
-                         [this] { m_annotationWindow->toolbar().refreshThemeIcons(); });
+                         [this]
+                         {
+                             m_annotationWindow->toolbar().refreshThemeIcons();
+                             m_annotationWindow->refreshThemeColors();
+                         });
 
         QObject::connect(m_capture.get(), &GyanisScribe::Core::ICaptureService::captured, this, &CaptureCoordinator::handleCaptured);
         QObject::connect(m_capture.get(), &GyanisScribe::Core::ICaptureService::captureCancelled, this,

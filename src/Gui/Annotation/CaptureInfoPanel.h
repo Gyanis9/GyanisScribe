@@ -60,6 +60,13 @@ namespace GyanisScribe::Gui
          */
         [[nodiscard]] QSize preferredSize() const;
 
+        /**
+         * @brief 主题切换后按当前色板重取标题、说明与值标签的颜色
+         * @details 主题管理器换档时会重设全部控件的调色板，构造时写在标签上的正文色与次要色会被冲掉，
+         *          由标注窗在 themeChanged 后调用这一处补回。
+         */
+        void refreshThemeColors();
+
     signals:
         /**
          * @brief 用户收起了面板（右上角关闭或 Esc）

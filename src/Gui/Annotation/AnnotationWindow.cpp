@@ -679,6 +679,14 @@ namespace GyanisScribe::Gui
         return *m_toolbar;
     }
 
+    void AnnotationWindow::refreshThemeColors()
+    {
+        if (m_infoPanel != nullptr)
+        {
+            m_infoPanel->refreshThemeColors();
+        }
+    }
+
     const Base::CapturedImage &AnnotationWindow::canvas() const noexcept
     {
         return m_engine.canvas();

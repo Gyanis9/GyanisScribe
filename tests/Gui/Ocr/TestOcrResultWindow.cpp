@@ -17,6 +17,7 @@
 #include <QLabel>
 #include <QTemporaryDir>
 #include <QTextEdit>
+#include <QTextCursor>
 #include <QToolButton>
 
 #include <filesystem>
@@ -35,6 +36,7 @@ using GyanisScribe::Gui::IconProvider;
 using GyanisScribe::Gui::lineIndexForBlock;
 using GyanisScribe::Gui::OcrResultWindow;
 using GyanisScribe::Gui::statusLineFor;
+using GyanisScribe::Gui::ThemeKind;
 using GyanisScribe::Gui::ThemeManager;
 
 namespace
@@ -602,6 +604,57 @@ TEST_F(OcrResultWindowFixture, WindowIconUsesTheBrandMark)
     const auto icon   = window->windowIcon();
     ASSERT_FALSE(icon.isNull()) << "识别结果窗没有窗口图标";
     EXPECT_TRUE(icon.availableSizes().contains(QSize(512, 512))) << "结果窗没走品牌入口：用的还是界面图标";
+}
+
+/**
+ * @brief 钉住换主题后预览里的行高亮框改画新主色，旧主色不残留
+ * @details 高亮框颜色是在刷新预览时取的主题色；主题变化只刷新图标不重取主色时，
+ *          深色主题下还会圈着浅色主题的主色。
+ */
+TEST_F(OcrResultWindowFixture, HighlightFollowsAccentWhenTheThemeChanges)
+{
+    ASSERT_TRUE(m_theme->setTheme(ThemeKind::Light).has_value());
+    auto window = makeWindow(makeTwoLineResult());
+    window->setAttribute(Qt::WA_DontShowOnScreen);
+    window->show();
+    QApplication::processEvents();
+
+    auto *preview = window->findChild<QWidget *>(QStringLiteral("ocrPreview"));
+    ASSERT_NE(preview, nullptr) << "预览控件没有对象名，拿不到像素";
+    auto *text = window->findChild<QTextEdit *>();
+    ASSERT_NE(text, nullptr) << "识别文本区不见了";
+    QTextCursor cursor = text->textCursor();
+    cursor.movePosition(QTextCursor::End);
+    text->setTextCursor(cursor);
+    cursor.movePosition(QTextCursor::Start);
+    text->setTextCursor(cursor);
+    QApplication::processEvents();
+    const auto hasColor = [preview](const QColor &expected)
+    {
+        const auto image = preview->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < image.height(); ++y)
+        {
+            const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            for (int x = 0; x < image.width(); ++x)
+            {
+                if (qAlpha(line[x]) != 0 && qAbs(qRed(line[x]) - expected.red()) <= 2 && qAbs(qGreen(line[x]) - expected.green()) <= 2 &&
+                    qAbs(qBlue(line[x]) - expected.blue()) <= 2)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    const auto lightAccent = m_theme->palette().accent;
+    ASSERT_TRUE(hasColor(lightAccent)) << "浅色主题下预览里没有高亮框";
+    ASSERT_TRUE(m_theme->setTheme(ThemeKind::Dark).has_value());
+    QApplication::processEvents();
+    const auto darkAccent = m_theme->palette().accent;
+    ASSERT_NE(lightAccent.rgb(), darkAccent.rgb()) << "明暗两档主色相同，判据分不清有没有重取";
+    EXPECT_TRUE(hasColor(darkAccent)) << "换到深色档后高亮框没有改画新主色";
+    EXPECT_FALSE(hasColor(lightAccent)) << "旧主色的高亮框还留在预览里";
 }
 
 /// 钉住 XLSX 按钮：对象名、随表格可用性一起显隐、直接导出能落盘

@@ -146,6 +146,13 @@ namespace GyanisScribe::Gui
         [[nodiscard]] AnnotationToolbar &toolbar() const noexcept;
 
         /**
+         * @brief 主题切换后重取界面中由手工调色板着色的文字
+         * @details 信息面板是跨轮次复用的独立顶层窗，标签的正文色与次要色在建面板时写入；
+         *          主题管理器重设全局调色板后要由协调器通知它补回。
+         */
+        void refreshThemeColors();
+
+        /**
          * @brief 开始整体挪窗：记住起始全局点并先关掉视图更新
          * @param globalPressPoint 按下时的全局坐标
          * @details 挪窗时画面一格没变，每帧重绘是把主线程烧在看不见的工作上。
