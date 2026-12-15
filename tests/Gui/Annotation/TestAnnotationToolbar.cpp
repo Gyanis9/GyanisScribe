@@ -1530,11 +1530,43 @@ TEST_F(ToolbarFixture, ThemeRefreshReResolvesIconsAndRepaintsTheSwatch)
     ASSERT_NE(color, nullptr);
     const auto rectKey  = rect->icon().cacheKey();
     const auto colorKey = color->icon().cacheKey();
+    const auto edge     = static_cast<int>(GyanisScribe::Gui::IconSize::Medium);
+    const auto containsColor = [](const QImage &image, const QColor &expected)
+    {
+        for (int y = 0; y < image.height(); ++y)
+        {
+            const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            for (int x = 0; x < image.width(); ++x)
+            {
+                if (qAlpha(line[x]) == 0)
+                {
+                    continue;
+                }
+                const int difference = std::abs(qRed(line[x]) - expected.red()) + std::abs(qGreen(line[x]) - expected.green()) +
+                                       std::abs(qBlue(line[x]) - expected.blue());
+                if (difference <= 2)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    const auto swatchCenter = [color, edge]
+    {
+        return color->icon().pixmap(QSize(edge, edge)).toImage().convertToFormat(QImage::Format_ARGB32).pixelColor(edge / 2, edge / 2);
+    };
+    const auto centerBefore = swatchCenter();
 
-    icons->setTintColor(QColor{240, 240, 240});
+    const QColor darkTint{240, 240, 240};
+    icons->setTintColor(darkTint);
     toolbar->refreshThemeIcons();
     EXPECT_NE(rect->icon().cacheKey(), rectKey) << "换主题后矩形的图标没重取";
     EXPECT_NE(color->icon().cacheKey(), colorKey) << "换主题后颜色按钮的色块没重画";
+    EXPECT_TRUE(containsColor(rect->icon().pixmap(QSize(32, 32)).toImage().convertToFormat(QImage::Format_ARGB32), darkTint)) << "矩形图标换了 key，但画出来仍是旧描边色";
+    EXPECT_TRUE(containsColor(color->icon().pixmap(QSize(edge, edge)).toImage().convertToFormat(QImage::Format_ARGB32), darkTint))
+            << "色块图标换了 key，但边框仍是旧描边色";
+    EXPECT_EQ(swatchCenter().rgb(), centerBefore.rgb()) << "换肤把颜色按钮里的形状色也改了";
     icons->setTintColor(QColor{20, 20, 20});
 }
 
