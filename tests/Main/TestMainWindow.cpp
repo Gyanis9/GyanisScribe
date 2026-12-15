@@ -3611,11 +3611,11 @@ TEST_F(MainWindowFixture, DarkPageCardCornersShowTheWindowTone)
 }
 
 /**
- * @brief 钉住主题下拉四档各带图标、取声与识别语言四行的行标签带图标，且换肤后两处都重取
- * @details 这七枚图标此前都在资源里没人用。只看截图分不清「挂了图标」与「图标是空位图」，
- *          所以按对象名取到行标签，再查它内部那枚子标签上有没有位图；空的与没搭出子标签的一并变红。
+ * @brief 钉住主题下拉四档各带图标，且换肤后按名字重取
+ * @details 只看截图分不清「挂了图标」与「图标是空位图」，所以逐档查 itemIcon 是否为空；
+ *          图标是取色那一刻的快照，换到深色档后还要再查一次是否重取。
  */
-TEST_F(MainWindowFixture, ThemeItemsAndSettingRowsCarryIcons)
+TEST_F(MainWindowFixture, ThemeItemsCarryIconsAndRefreshLive)
 {
     // 先钉在浅色档：这一台机器的系统配色可能是深色，起点不定就分不清「换肤后重取」与「本来就这色」
     ASSERT_TRUE(m_store->setValue(GyanisScribe::Core::kThemeMode, QStringLiteral("Light")).has_value());
@@ -3639,29 +3639,11 @@ TEST_F(MainWindowFixture, ThemeItemsAndSettingRowsCarryIcons)
         EXPECT_FALSE(themeCombo->itemIcon(index).isNull()) << "第 " << index << " 档主题没有图标";
     }
 
-    const std::array<const char *, 4> rows{"icon-Countdown", "icon-OcrLanguage", "icon-Microphone", "icon-SystemAudio"};
-    for (const auto *name: rows)
-    {
-        auto *label = m_window->findChild<QLabel *>(QString::fromLatin1(name));
-        ASSERT_NE(label, nullptr) << "找不到 " << name;
-        auto *glyph = label->findChild<QLabel *>(QStringLiteral("icon-glyph"));
-        ASSERT_NE(glyph, nullptr) << name << " 没搭出图标子标签";
-        EXPECT_FALSE(glyph->pixmap().isNull()) << name << " 的图标是空的";
-    }
-
-    // 图标是取色那一刻的快照：换肤后下拉里那四枚与行标签那枚都要按名字重取，
-    // 否则深色档会停在浅色档的深描边上，在深底里等于看不见
-    const auto glyphOf = [this](const QString &name)
-    {
-        auto *label = m_window->findChild<QLabel *>(name);
-        return label == nullptr ? QPixmap{} : label->findChild<QLabel *>(QStringLiteral("icon-glyph"))->pixmap();
-    };
+    // 图标是取色那一刻的快照：换肤后下拉里那四枚要按名字重取，否则深色档会停在浅色档的深描边上
     const auto lightComboKey = themeCombo->itemIcon(0).cacheKey();
-    const auto lightRowKey   = glyphOf(QStringLiteral("icon-Countdown")).cacheKey();
 
     ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Dark).has_value());
     EXPECT_NE(themeCombo->itemIcon(0).cacheKey(), lightComboKey) << "换主题后主题下拉的图标没重取";
-    EXPECT_NE(glyphOf(QStringLiteral("icon-Countdown")).cacheKey(), lightRowKey) << "换主题后行标签的图标没重取";
 }
 
 /**

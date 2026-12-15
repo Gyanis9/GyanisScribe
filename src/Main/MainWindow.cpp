@@ -42,7 +42,6 @@
 #include "Gui/Theme/CornerStyle.h"
 #include "Gui/Theme/DesignTokens.h"
 #include "Gui/Controls/HotkeyEdit.h"
-#include "Gui/Controls/IconLabel.h"
 #include "Gui/Resources/IconProvider.h"
 #include "Gui/Theme/Language.h"
 #include "Gui/Theme/ThemeManager.h"
@@ -554,19 +553,6 @@ namespace
     }
 
     /**
-     * @brief 设置页的行标签：有图标的用它，没有的仍传纯文字
-     * @param icons 图标来源
-     * @param theme 主题来源，换肤时按名字重取
-     * @param name 图标名
-     * @param text 已经过 uiText 的标签文字
-     * @return 归表单所有的行标签
-     */
-    QWidget *iconRow(GyanisScribe::Gui::IconProvider &icons, GyanisScribe::Gui::ThemeManager &theme, std::string_view name, const QString &text)
-    {
-        return new GyanisScribe::Gui::IconLabel{icons, theme, name, text};
-    }
-
-    /**
      * @brief 一行「可写目录」的设置控件
      * @param settings 配置存储
      * @param key 键名
@@ -749,10 +735,9 @@ namespace
      * @param settings 配置存储
      * @return 归调用方所有的复选框，由 addRow 挂上父对象
      */
-    QCheckBox *makeCursorHighlightCheck(GyanisScribe::Core::ISettingsStore &settings, const GyanisScribe::Gui::IconProvider &icons)
+    QCheckBox *makeCursorHighlightCheck(GyanisScribe::Core::ISettingsStore &settings)
     {
         auto *check = new GyanisScribe::Gui::CheckBox;
-        check->setIcon(icons.icon("CursorHighlight"));
         check->setText(GyanisScribe::Base::uiText("在录制画面中标记光标位置"));
         check->setAccessibleName(GyanisScribe::Base::uiText("光标高亮"));
         check->setToolTip(GyanisScribe::Base::uiText("整屏、区域与窗口录屏均生效；录制窗口时按平台提供的客户区左上角定位，无法获取该位置时不绘制标记。"));
@@ -3070,12 +3055,12 @@ namespace GyanisScribe::Main
         form->addRow(GyanisScribe::Base::uiText("输出格式"), formatCombo);
         auto *frameRateSpin = makeFrameRateSpin(m_settings);
         form->addRow(GyanisScribe::Base::uiText("默认帧率"), frameRateSpin);
-        form->addRow(iconRow(m_icons, m_theme, "Countdown", GyanisScribe::Base::uiText("录制倒计时")), makeCountdownSpin(m_settings));
+        form->addRow(GyanisScribe::Base::uiText("录制倒计时"), makeCountdownSpin(m_settings));
         form->addRow(GyanisScribe::Base::uiText("最长录制时长"), makeMaximumDurationSpin(m_settings));
         form->addRow(GyanisScribe::Base::uiText("画面码率"), makeVideoBitrateSpin(m_settings));
         form->addRow(GyanisScribe::Base::uiText("视频编码器"), makeVideoEncoderCombo(m_settings, *m_videoEncoders));
         form = addSettingsSection(form, GyanisScribe::Base::uiText("光标高亮"));
-        form->addRow(GyanisScribe::Base::uiText("光标高亮"), makeCursorHighlightCheck(m_settings, m_icons));
+        form->addRow(GyanisScribe::Base::uiText("光标高亮"), makeCursorHighlightCheck(m_settings));
         auto *microphoneCombo  = makeAudioDeviceCombo(m_settings, GyanisScribe::Core::kRecordAudioMicrophone, GyanisScribe::Base::uiText("麦克风设备"), *m_audioDevices);
         auto *systemSoundCombo = makeAudioDeviceCombo(m_settings, GyanisScribe::Core::kRecordAudioSystemSound, GyanisScribe::Base::uiText("系统声音设备"), *m_audioDevices);
         // 框内文字写成动作句、标签列写短名：两处都抄「启用麦克风」时窄窗下这一行要挤掉半行（既有用例钉着这一条）
@@ -3087,9 +3072,9 @@ namespace GyanisScribe::Main
                                                   GyanisScribe::Base::uiText("关掉只是本轮录屏不带这一路声音，设备选择不会丢"));
         form                   = addSettingsSection(form, GyanisScribe::Base::uiText("音频"));
         form->addRow(GyanisScribe::Base::uiText("启用麦克风"), microphoneCheck);
-        form->addRow(iconRow(m_icons, m_theme, "Microphone", GyanisScribe::Base::uiText("麦克风")), microphoneCombo);
+        form->addRow(GyanisScribe::Base::uiText("麦克风"), microphoneCombo);
         form->addRow(GyanisScribe::Base::uiText("启用系统声音"), systemSoundCheck);
-        form->addRow(iconRow(m_icons, m_theme, "SystemAudio", GyanisScribe::Base::uiText("系统声音")), systemSoundCombo);
+        form->addRow(GyanisScribe::Base::uiText("系统声音"), systemSoundCombo);
 
         // 选到 GIF 就把取声那两格关掉、把帧率那一格的天花板收到 24：判据与 RecordingService 跳过取声
         // 用的是同一句，帧率上限与 validateRecorderConfig 同源（kMaximumGifFrameRate 一处真源）
@@ -3115,7 +3100,7 @@ namespace GyanisScribe::Main
         page->setHighContrastBorder(true);
         auto *form = makePageForm(page, GyanisScribe::Base::uiText("可识别的文字取决于识别模型。模型随安装包提供，通常不需要修改；目录留空时按程序目录与应用数据目录查找。"),
                              GyanisScribe::Base::uiText("识别设置"));
-        form->addRow(iconRow(m_icons, m_theme, "OcrLanguage", GyanisScribe::Base::uiText("识别语言")), makeOcrLanguageCombo(m_settings));
+        form->addRow(GyanisScribe::Base::uiText("识别语言"), makeOcrLanguageCombo(m_settings));
         form->addRow(GyanisScribe::Base::uiText("模型目录"), makePathRow(m_settings, GyanisScribe::Core::kOcrModelDirectory, GyanisScribe::Base::uiText("模型目录"),
                                                                            GyanisScribe::Base::Paths::applicationDataDirectory() / "ppocr", m_icons));
         return page;
