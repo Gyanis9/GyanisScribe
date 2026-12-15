@@ -858,9 +858,19 @@ namespace GyanisScribe::Platform
 
     Base::Expected<bool> WindowsIntegration::autostartEnabled() const
     {
+        const auto valueName = QString::fromLatin1(kAutostartValueName.data(), static_cast<qsizetype>(kAutostartValueName.size()));
         QSettings  runKey{QStringLiteral(R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run)"), QSettings::NativeFormat};
-        const auto stored = runKey.value(QString::fromLatin1(kAutostartValueName.data(), static_cast<qsizetype>(kAutostartValueName.size()))).toString();
+        const auto stored = runKey.value(valueName).toString();
         if (stored.isEmpty())
+        {
+            return false;
+        }
+
+        // 系统「启动」设置里的关闭不改 Run 值，只在 StartupApproved 写禁用位；只看 Run 值会把
+        // 已被壳层跳过的条目当成开着。首字节最低位为 1 表示禁用（1/3/7），偶数表示允许（0/2/4/6）。
+        QSettings  approvedKey{QStringLiteral(R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run)"),
+                              QSettings::NativeFormat};
+        if (approvedKey.contains(valueName) && isAutostartDisabledByShell(approvedKey.value(valueName).toByteArray()))
         {
             return false;
         }
@@ -890,7 +900,22 @@ namespace GyanisScribe::Platform
             runKey.remove(valueName);
         }
         runKey.sync();
-        if (runKey.status() != QSettings::NoError)
+
+        // 用户可能在系统「启动」设置里关过本条目，禁用位留在 StartupApproved 里；重新开启时
+        // 必须把它摘掉，否则 Run 值写回去也仍会被壳层跳过，界面上的勾就成了假的
+        bool approvedStatusFailed = false;
+        if (enabled)
+        {
+            QSettings approvedKey{QStringLiteral(R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run)"),
+                                  QSettings::NativeFormat};
+            if (approvedKey.contains(valueName))
+            {
+                approvedKey.remove(valueName);
+                approvedKey.sync();
+                approvedStatusFailed = approvedKey.status() != QSettings::NoError;
+            }
+        }
+        if (runKey.status() != QSettings::NoError || approvedStatusFailed)
         {
             return std::unexpected(
                     Base::Error{Base::ErrorCode::FileWriteFailed,

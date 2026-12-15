@@ -27,6 +27,7 @@ using GyanisScribe::Base::ErrorCode;
 using GyanisScribe::Platform::autostartCommandLine;
 using GyanisScribe::Platform::createPlatformIntegration;
 using GyanisScribe::Platform::hotkeyRegistrationFlags;
+using GyanisScribe::Platform::isAutostartDisabledByShell;
 using GyanisScribe::Platform::ScreenWindow;
 using GyanisScribe::Platform::UnsupportedHotkeyBackend;
 
@@ -637,6 +638,23 @@ TEST(Win32Autostart, QuotesTheExecutablePathForTheRunKey)
 
     EXPECT_TRUE(autostartCommandLine(QString{}).isEmpty()) << "取不到路径时交回空串，让调用方去报错";
     EXPECT_TRUE(autostartCommandLine(QStringLiteral("   ")).isEmpty()) << "纯空白不算路径";
+}
+
+/**
+ * @brief 钉住 StartupApproved 状态字节的读法：首字节最低位是禁用位，偶数状态仍允许启动
+ * @details 系统「启动」设置关闭条目时会保留 Run 值，只在 StartupApproved\Run 写状态；首字节
+ *          为 1/3/7 表示禁用，0/2/4/6 表示允许。0x04 在本机 Windows 的 SecurityHealth 条目里
+ *          出现过，不能被误判成禁用。
+ */
+TEST(Win32Autostart, StartupApprovedOddStatesDisableAndEvenStatesStayEnabled)
+{
+    EXPECT_FALSE(isAutostartDisabledByShell(QByteArray{})) << "没写过状态时按系统默认的允许启动";
+    EXPECT_FALSE(isAutostartDisabledByShell(QByteArray::fromHex("020000000000000000000000"))) << "0x02 是启用";
+    EXPECT_FALSE(isAutostartDisabledByShell(QByteArray::fromHex("040000000000000000000000"))) << "0x04 仍是允许启动";
+    EXPECT_FALSE(isAutostartDisabledByShell(QByteArray::fromHex("060000000000000000000000"))) << "0x06 是启用";
+    EXPECT_TRUE(isAutostartDisabledByShell(QByteArray::fromHex("010000000000000000000000"))) << "0x01 是禁用";
+    EXPECT_TRUE(isAutostartDisabledByShell(QByteArray::fromHex("030000000000000000000000"))) << "0x03 是禁用";
+    EXPECT_TRUE(isAutostartDisabledByShell(QByteArray::fromHex("070000000000000000000000"))) << "0x07 是禁用";
 }
 
 /**

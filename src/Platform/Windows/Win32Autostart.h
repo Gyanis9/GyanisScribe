@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <QByteArray>
 #include <QString>
 
 #include <string_view>
@@ -29,5 +30,16 @@ namespace GyanisScribe::Platform
      *          而 Run 项由壳层解析时只认 Windows 的反斜杠路径，正斜杠的条目会被跳过。
      */
     [[nodiscard]] QString autostartCommandLine(const QString &executablePath);
+
+    /**
+     * @brief 按 StartupApproved 的数据判断启动项是否被壳层禁用
+     * @param state StartupApproved\Run 下同名值的数据；空数据或不足一字节按未禁用处理
+     * @return 首字节最低位为 1 时为 true；偶数状态（0、2、4、6）按允许启动处理
+     * @details 用户在系统「启动」设置里关掉条目时，Run 值仍留在原处，壳层只在
+     *          Explorer\StartupApproved\Run 下写一个状态值并跳过执行。状态首字节的最低
+     *          位是禁用标记：0/2/4/6 允许启动，1/3/7 被禁用。空数据说明没有写过状态，
+     *          按系统默认的允许启动处理。
+     */
+    [[nodiscard]] bool isAutostartDisabledByShell(const QByteArray &state);
 
 } // namespace GyanisScribe::Platform
