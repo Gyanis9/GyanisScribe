@@ -725,6 +725,48 @@ TEST_F(MemoryCoordinator, RebuildIndexMovesOldDatabaseAndReopens)
 }
 
 /**
+ * @brief 侧车文件搬不动时，旧主库改回原位并重新打开，索引仍可搜索
+ * @details Windows 上被别的句柄占用且未共享删除的 -wal 无法改名；此时重建不能把旧库留在留档名下、
+ *          让索引保持关闭。用例用 QFile 占住运行中的 -wal，模拟侧车改名失败，验证旧库与旧行都还在。
+ */
+TEST_F(MemoryCoordinator, RebuildRestoresOldDatabaseWhenSidecarMoveFails)
+{
+#ifndef Q_OS_WIN
+    GTEST_SKIP() << "只有 Windows 的文件共享语义会挡住已打开文件的改名";
+#else
+    SettingsStore settings{settingsPath()};
+    ASSERT_TRUE(settings.setValue(kMemoryEnabled, true).has_value());
+
+    auto        engine = std::make_unique<FakeOcrEngine>(std::deque<Expected<OcrResult>>{makeResult(QStringLiteral("旧文本"))});
+    Coordinator coordinator{settings, databasePath(), std::move(engine)};
+    coordinator.start();
+    const auto shot = makeShot(QStringLiteral("before-sidecar-failure.png"), Qt::darkBlue);
+    coordinator.noteScreenshot(shot, QSize{32, 24}, CaptureSourceInfo{});
+    ASSERT_TRUE(waitUntil([&] { return hasStatus(coordinator.index(), shot, QStringLiteral("done")); }));
+
+    std::filesystem::path walPath = databasePath();
+    walPath += L"-wal";
+    QFile wal{displayPath(walPath)};
+    ASSERT_TRUE(wal.open(QIODevice::ReadWrite)) << "运行中的 WAL 应当存在且可打开";
+
+    QSignalSpy databaseErrors(&coordinator, &Coordinator::databaseError);
+    coordinator.rebuildIndex();
+
+    EXPECT_TRUE(coordinator.index().isOpen()) << "侧车搬不动应回滚并重新打开旧库，不能让索引停用";
+    ASSERT_TRUE(findResult(coordinator.index(), shot).has_value()) << "回滚后旧库里的行应当还能查到";
+    ASSERT_FALSE(databaseErrors.isEmpty());
+    EXPECT_FALSE(databaseErrors.last().at(0).toString().isEmpty()) << "重建失败应报错";
+    for (const auto &entry: std::filesystem::directory_iterator(root()))
+    {
+        const QString name = QString::fromStdWString(entry.path().filename().wstring());
+        EXPECT_FALSE(name.startsWith(QStringLiteral("memory-index.corrupt-"))) << "回滚后不应留下改名出去的旧库：" << name.toStdString();
+    }
+
+    wal.close();
+#endif
+}
+
+/**
  * @brief 重建索引复用同一个索引对象，重建前拿到的引用仍能写入与搜索
  */
 TEST_F(MemoryCoordinator, RebuildKeepsSameIndexObject)

@@ -723,17 +723,28 @@ namespace GyanisScribe::App
             return;
         }
 
+        std::vector<std::pair<std::filesystem::path, std::filesystem::path>> movedSidecars;
         for (const wchar_t *suffix: {L"-wal", L"-shm"})
         {
             const std::filesystem::path source = sidecarPath(databasePath, suffix);
             const std::filesystem::path target = sidecarPath(corruptPath, suffix);
             if (!moveFileIfExists(source, target, failure))
             {
+                // 侧车没搬成：把已搬走的旧库与侧车改回原位，重新打开旧库，避免索引停用、旧数据只剩留档
+                std::string rollbackFailure;
+                for (auto item = movedSidecars.rbegin(); item != movedSidecars.rend(); ++item)
+                {
+                    static_cast<void>(moveFileIfExists(item->second, item->first, rollbackFailure));
+                }
+                static_cast<void>(moveFileIfExists(corruptPath, databasePath, rollbackFailure));
+                static_cast<void>(ensureIndexOpen());
+
                 const QString message = Base::uiText("记忆库：重建索引时无法移动旧数据库文件 %1（%2）。旧文件仍可找回，请关闭占用该文件的程序后重试。")
                                                 .arg(displayPath(target), QString::fromStdString(failure));
                 reportDatabaseFailure(Base::Error{Base::ErrorCode::FileWriteFailed, message.toStdString()});
                 return;
             }
+            movedSidecars.emplace_back(source, target);
         }
 
         if (!ensureIndexOpen())
