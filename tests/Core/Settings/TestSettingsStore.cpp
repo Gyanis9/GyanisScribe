@@ -2,6 +2,7 @@
 #include "Core/Settings/SettingsStore.h"
 
 #include <QCoreApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
@@ -382,6 +383,67 @@ TEST_F(SettingsFixture, ImportRejectsAnEmptyKeyWithoutWritingEarlierKeys)
     EXPECT_EQ(changes, 0) << "预检失败却已通知订阅者";
 
     std::filesystem::remove(jsonFile, ignored);
+    std::filesystem::remove(storeFile, ignored);
+}
+
+/**
+ * @brief 钉住导入数组里的非字符串元素被拒，不被静默转成空串写进配置
+ */
+TEST_F(SettingsFixture, ImportRejectsNonStringArrayElementsWithoutWritingAnything)
+{
+    const auto caseName  = "ImportBadArray";
+    const auto storeFile = probePath(caseName, "store");
+    const auto jsonFile  = std::filesystem::temp_directory_path() / std::format("GyanisScribe-Settings-{}.json", caseName);
+    std::error_code ignored;
+    std::filesystem::remove(jsonFile, ignored);
+    std::filesystem::remove(storeFile, ignored);
+
+    SettingsStore store(storeFile);
+    ASSERT_TRUE(store.setValue("Paths/Screenshot", QVariant(QStringLiteral("D:/Old"))).has_value());
+    ASSERT_TRUE(store.sync().has_value());
+
+    QJsonObject root;
+    root.insert(QStringLiteral("History/List"), QJsonArray{1, 2});
+    root.insert(QStringLiteral("Paths/Screenshot"), QStringLiteral("D:/New"));
+    {
+        std::ofstream file(jsonFile, std::ios::binary);
+        const auto    bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
+        file.write(bytes.constData(), bytes.size());
+    }
+
+    const auto imported = store.importFromFile(jsonFile);
+    ASSERT_FALSE(imported.has_value()) << "数字数组被当成字符串数组导入，原配置会被空串覆盖";
+    EXPECT_EQ(imported.error().code, ErrorCode::InvalidArgument);
+    EXPECT_NE(imported.error().message.find("History/List"), std::string::npos) << "要写出坏的是哪个键：" << imported.error().message;
+    EXPECT_EQ(store.stringValue("Paths/Screenshot", QString()), QStringLiteral("D:/Old")) << "预检失败不该动任何键";
+
+    std::filesystem::remove(jsonFile, ignored);
+    std::filesystem::remove(storeFile, ignored);
+}
+
+/**
+ * @brief 钉住损坏的 INI（FormatError）下写入报失败，不通知订阅者
+ */
+TEST_F(SettingsFixture, FormatErrorBackendIsReportedAsWriteFailure)
+{
+    const auto caseName  = "SyncFormat";
+    const auto storeFile = probePath(caseName, "store");
+    std::error_code ignored;
+    std::filesystem::remove(storeFile, ignored);
+    {
+        std::ofstream file(storeFile, std::ios::binary);
+        file << "[Broken\nnot=an ini\n";
+    }
+
+    SettingsStore store(storeFile);
+    int           changes = 0;
+    QObject::connect(&store, &SettingsStore::valueChanged, [&changes](const QString &) { ++changes; });
+
+    const auto written = store.setValue("Paths/Screenshot", QVariant(QStringLiteral("D:/Shots")));
+    ASSERT_FALSE(written.has_value()) << "后端格式损坏时写入没落地，却报成功";
+    EXPECT_EQ(written.error().code, ErrorCode::FileWriteFailed);
+    EXPECT_EQ(changes, 0) << "写入失败却通知了订阅者";
+
     std::filesystem::remove(storeFile, ignored);
 }
 

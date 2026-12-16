@@ -209,7 +209,8 @@ namespace GyanisScribe::Core
         {
             m_settings->setValue(toKey(key), value);
         }
-        if (m_settings->status() == QSettings::AccessError)
+        // 损坏的配置（FormatError）同样没写进去：只看 AccessError 会把失败报成成功
+        if (m_settings->status() != QSettings::NoError)
         {
             return std::unexpected(Base::Error{Base::ErrorCode::FileWriteFailed, storageFailureReason(key).toStdString()});
         }
@@ -221,11 +222,11 @@ namespace GyanisScribe::Core
     Base::Expected<void> SettingsStore::sync()
     {
         m_settings->sync();
-        if (m_settings->status() == QSettings::AccessError)
+        if (m_settings->status() != QSettings::NoError)
         {
-            Base::Logger::warning("配置落盘失败：后端返回访问错误，本次改动可能没写进去，请检查配置目录权限");
+            Base::Logger::warning("配置落盘失败：后端返回错误状态，本次改动可能没写进去，请检查配置目录权限与文件格式");
             return std::unexpected(Base::Error{Base::ErrorCode::FileWriteFailed,
-                                               GyanisScribe::Base::uiTextUtf8("配置落盘失败：写入配置时后端返回访问错误，本次改动可能没写进去，请检查配置目录权限")});
+                                               GyanisScribe::Base::uiTextUtf8("配置落盘失败：写入配置时后端返回错误状态，本次改动可能没写进去，请检查配置目录权限与文件格式")});
         }
         return {};
     }
@@ -315,10 +316,18 @@ namespace GyanisScribe::Core
             if (value.isArray())
             {
                 // QJsonArray 只给逐元素的 QJsonValue，没有一把转 QStringList 的入口（Qt 6.11 实测）
+                const auto  array = value.toArray();
                 QStringList items;
-                for (const auto &element: value.toArray())
+                for (int index = 0; index < array.size(); ++index)
                 {
-                    items << element.toString();
+                    if (!array[index].isString())
+                    {
+                        // 非字符串元素 tostring() 会变成空串：静默把配置写成空白比直接拒绝更糟
+                        return std::unexpected(Base::Error{
+                                Base::ErrorCode::InvalidArgument,
+                                Base::uiFormat(Base::uiTextUtf8("配置导入项的数组元素不是文本：{} 的第 {} 项。请修正导入文件后再试"), key.toStdString(), index + 1)});
+                    }
+                    items << array[index].toString();
                 }
                 stored = items;
             } else
