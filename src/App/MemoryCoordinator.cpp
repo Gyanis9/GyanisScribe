@@ -215,7 +215,11 @@ namespace GyanisScribe::App
         const auto enabledWrite = m_settings.setValue(GyanisScribe::Core::kMemoryEnabled, enabled);
         if (!enabledWrite)
         {
+            // 开关没落盘就不往下走：否则界面、索引队列与重启后的真实状态各说各话
             emit messageForUser(QString::fromStdString(enabledWrite.error().message), Gui::ToastKind::Danger);
+            emit changed();
+            emitStats();
+            return;
         }
         const auto askedWrite = m_settings.setValue(GyanisScribe::Core::kMemoryConsentAsked, true);
         if (!askedWrite)
@@ -254,7 +258,11 @@ namespace GyanisScribe::App
         const auto enabledWrite = m_settings.setValue(GyanisScribe::Core::kMemoryEnabled, enabled);
         if (!enabledWrite)
         {
+            // 同上：开关写不进去就保持现状，不开索引也不停队列
             emit messageForUser(QString::fromStdString(enabledWrite.error().message), Gui::ToastKind::Danger);
+            emit changed();
+            emitStats();
+            return;
         }
 
         if (!enabled)
@@ -427,16 +435,6 @@ namespace GyanisScribe::App
             }
         }
 
-        QStringList previous;
-        for (const QString &process: m_settings.stringListValue(GyanisScribe::Core::kMemoryExcludeProcesses, QStringList{}))
-        {
-            const QString name = normalizedProcessName(process);
-            if (!name.isEmpty() && !previous.contains(name))
-            {
-                previous.append(name);
-            }
-        }
-
         const auto written = m_settings.setValue(GyanisScribe::Core::kMemoryExcludeProcesses, normalized);
         if (!written)
         {
@@ -447,13 +445,9 @@ namespace GyanisScribe::App
 
         if (m_index.isOpen())
         {
+            // 不按 previous 跳过：上次删行失败时名单已经落盘，跳过就再也不会补偿，被排除应用会一直能被搜到
             for (const QString &name: normalized)
             {
-                if (previous.contains(name))
-                {
-                    continue;
-                }
-
                 const auto removed = m_index.removeProcess(name);
                 if (!removed)
                 {

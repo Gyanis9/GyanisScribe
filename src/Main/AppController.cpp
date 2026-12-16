@@ -287,7 +287,7 @@ namespace GyanisScribe::Main
                          [this]
                          {
                              m_memory->setEnabled(true);
-                             m_mainWindow->setMemoryEnabled(true);
+                             m_mainWindow->setMemoryEnabled(m_memory->isEnabled());
                          });
         QObject::connect(m_mainWindow.get(), &MainWindow::memoryRebuildRequested, m_memory.get(), &GyanisScribe::App::MemoryCoordinator::rebuildIndex);
         QObject::connect(m_mainWindow.get(), &MainWindow::memoryRetryPendingRequested, m_memory.get(), &GyanisScribe::App::MemoryCoordinator::retryPending);
@@ -1063,7 +1063,8 @@ namespace GyanisScribe::Main
                                  GyanisScribe::Base::uiText("开启记忆"), GyanisScribe::Base::uiText("暂不")});
 
         m_memory->resolveConsent(enabled);
-        m_mainWindow->setMemoryEnabled(enabled);
+        // 落盘失败时协调器不会真的开启：勾选与横幅照实际状态回显
+        m_mainWindow->setMemoryEnabled(m_memory->isEnabled());
     }
 
 } // namespace GyanisScribe::Main
