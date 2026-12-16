@@ -440,7 +440,9 @@ namespace GyanisScribe::App
         const auto written = m_settings.setValue(GyanisScribe::Core::kMemoryExcludeProcesses, normalized);
         if (!written)
         {
+            // 名单没存下来：别按新名单删索引、清工作，否则重启后名单失效但数据已经没了
             emit messageForUser(QString::fromStdString(written.error().message), Gui::ToastKind::Danger);
+            return;
         }
 
         if (m_index.isOpen())
