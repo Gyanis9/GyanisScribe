@@ -94,7 +94,7 @@ TEST_F(HistoryCoordinatorFixture, RecordEmitsTheGivenSource)
     const QSize             size{640, 480};
     const CaptureSourceInfo source{QStringLiteral("notepad.exe"), QStringLiteral("未命名 - 记事本")};
 
-    m_coordinator->record(path, HistoryKind::Screenshot, size, source);
+    static_cast<void>(m_coordinator->record(path, HistoryKind::Screenshot, size, source));
 
     EXPECT_EQ(m_recordedCount, 1) << "一次记录只该报一声 recorded";
     EXPECT_EQ(m_recordedPath, path);
@@ -114,7 +114,7 @@ TEST_F(HistoryCoordinatorFixture, RecordCarriesTheScreenAndCapturedTime)
     const auto              moment = QDateTime{QDate{2026, 11, 9}, QTime{8, 30, 15}};
     const CaptureSourceInfo source{QStringLiteral("Code.exe"), QStringLiteral("main.cpp"), QStringLiteral("Screen1"), moment};
 
-    m_coordinator->record(m_root / "shots" / "context.png", HistoryKind::Screenshot, QSize{320, 200}, source);
+    static_cast<void>(m_coordinator->record(m_root / "shots" / "context.png", HistoryKind::Screenshot, QSize{320, 200}, source));
 
     ASSERT_EQ(m_recordedCount, 1) << "一次记录只该报一声 recorded";
     EXPECT_EQ(m_recordedSource.screenName, source.screenName) << "屏幕名在传递中丢了";
@@ -128,7 +128,7 @@ TEST_F(HistoryCoordinatorFixture, RecordCarriesTheScreenAndCapturedTime)
 TEST_F(HistoryCoordinatorFixture, RemoveEmitsOnlyWhenTheEntryWasRemoved)
 {
     const auto path = m_root / "shots" / "two.png";
-    m_coordinator->record(path, HistoryKind::Screenshot, QSize{320, 200}, CaptureSourceInfo{});
+    static_cast<void>(m_coordinator->record(path, HistoryKind::Screenshot, QSize{320, 200}, CaptureSourceInfo{}));
 
     m_coordinator->remove(path);
     EXPECT_EQ(m_removedCount, 1) << "删掉了记录却没有报 removed";
@@ -144,7 +144,7 @@ TEST_F(HistoryCoordinatorFixture, RemoveEmitsOnlyWhenTheEntryWasRemoved)
  */
 TEST_F(HistoryCoordinatorFixture, ClearEmitsCleared)
 {
-    m_coordinator->record(m_root / "shots" / "three.png", HistoryKind::Screenshot, QSize{100, 80}, CaptureSourceInfo{});
+    static_cast<void>(m_coordinator->record(m_root / "shots" / "three.png", HistoryKind::Screenshot, QSize{100, 80}, CaptureSourceInfo{}));
 
     m_coordinator->clear();
 
@@ -157,7 +157,7 @@ TEST_F(HistoryCoordinatorFixture, ClearEmitsCleared)
  */
 TEST_F(HistoryCoordinatorFixture, RecordingRecordKeepsAnEmptySource)
 {
-    m_coordinator->record(m_root / "clips" / "one.mp4", HistoryKind::Recording, QSize{1920, 1080});
+    static_cast<void>(m_coordinator->record(m_root / "clips" / "one.mp4", HistoryKind::Recording, QSize{1920, 1080}));
 
     EXPECT_EQ(m_recordedCount, 1);
     EXPECT_EQ(m_recordedKind, HistoryKind::Recording);
@@ -176,7 +176,8 @@ TEST_F(HistoryCoordinatorFixture, RecordFailureDoesNotEmitRecorded)
         broken << "not a history manifest";
     }
 
-    m_coordinator->record(m_root / "shots" / "four.png", HistoryKind::Screenshot, QSize{200, 100}, CaptureSourceInfo{});
+    const auto result = m_coordinator->record(m_root / "shots" / "four.png", HistoryKind::Screenshot, QSize{200, 100}, CaptureSourceInfo{});
 
     EXPECT_EQ(m_recordedCount, 0) << "清单没写进去却报了 recorded";
+    EXPECT_FALSE(result.has_value()) << "清单没写进去却回了成功：调用方会再补一条保存成功把告警顶掉";
 }

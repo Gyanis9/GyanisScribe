@@ -56,10 +56,12 @@ namespace GyanisScribe::App
          * @param kind 归到哪一类（截图/录屏）
          * @param size 像素尺寸
          * @param source 截图时的前台来源；录屏或取不到时为空来源
+         * @return 写进清单返回成功；失败时带回原因（同时仍会发一条给用户的提示）
          * @details 清单写不进去不该让「保存成功」变成假话：成品已经在盘上，只是下次打开找不到它——
-         *          所以这里报一声而不是静默。
+         *          所以这里报一声而不是静默。调用方据此决定不要再补一条「保存成功」把告警顶掉。
          */
-        void record(const std::filesystem::path &filePath, GyanisScribe::Core::HistoryKind kind, const QSize &size, const GyanisScribe::Core::CaptureSourceInfo &source = {});
+        [[nodiscard]] GyanisScribe::Base::Expected<void> record(const std::filesystem::path &filePath, GyanisScribe::Core::HistoryKind kind, const QSize &size,
+                                                                const GyanisScribe::Core::CaptureSourceInfo &source = {});
 
         /// 去掉一条记录（磁盘上的成品保留）
         void remove(const std::filesystem::path &filePath);

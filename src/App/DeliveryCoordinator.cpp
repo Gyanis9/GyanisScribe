@@ -87,7 +87,7 @@ namespace GyanisScribe::App
         }
         GyanisScribe::Base::Logger::info(std::format("成品已保存：{}", GyanisScribe::Base::Paths::toDisplayText(filePath).toStdString()));
         // 历史记的是盘上那份的尺寸：开着装饰时成品比原图大一围，记小了缩略图会裁边
-        m_history.record(filePath, GyanisScribe::Core::HistoryKind::Screenshot, decorated.size(), m_sourceInfo);
+        m_lastSaveHistoryStored = m_history.record(filePath, GyanisScribe::Core::HistoryKind::Screenshot, decorated.size(), m_sourceInfo).has_value();
         // 路径留在成员上，三条落盘路（存文件/快速保存/自动保存）与命令行的交付共用这一处读数：
         // 外部命令的 %file% 与命令行打到标准输出的都是它，两处各算一次就会在装饰开关上分家
         m_writtenFilePath = GyanisScribe::Base::Paths::toDisplayText(filePath);
@@ -100,6 +100,11 @@ namespace GyanisScribe::App
         if (!saved)
         {
             emit messageForUser(QString::fromStdString(saved.error().message), GyanisScribe::Gui::ToastKind::Danger);
+            return;
+        }
+        if (!m_lastSaveHistoryStored)
+        {
+            // 历史那条警告刚发过，别再补一条成功把它顶掉
             return;
         }
         emit messageForUser(QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("已保存为 {}"), saved->toStdString()).c_str()),
@@ -189,6 +194,11 @@ namespace GyanisScribe::App
     const QString &DeliveryCoordinator::writtenFilePath() const noexcept
     {
         return m_writtenFilePath;
+    }
+
+    bool DeliveryCoordinator::lastSaveWasRecordedInHistory() const noexcept
+    {
+        return m_lastSaveHistoryStored;
     }
 
 } // namespace GyanisScribe::App

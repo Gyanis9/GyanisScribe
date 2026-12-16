@@ -21,8 +21,8 @@ namespace GyanisScribe::App
     {
     }
 
-    void HistoryCoordinator::record(const std::filesystem::path &filePath, const GyanisScribe::Core::HistoryKind kind, const QSize &size,
-                                    const GyanisScribe::Core::CaptureSourceInfo &source)
+    GyanisScribe::Base::Expected<void> HistoryCoordinator::record(const std::filesystem::path &filePath, const GyanisScribe::Core::HistoryKind kind, const QSize &size,
+                                                                   const GyanisScribe::Core::CaptureSourceInfo &source)
     {
         const auto entry = GyanisScribe::Core::HistoryEntry{
                 .moment   = QDateTime::currentDateTime(),
@@ -36,11 +36,12 @@ namespace GyanisScribe::App
             GyanisScribe::Base::Logger::warning(std::format("成品没进历史清单：{}", stored.error().message));
             emit messageForUser(QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("输出文件已保存，但未写入历史记录：{}"), stored.error().message).c_str()),
                                 GyanisScribe::Gui::ToastKind::Danger);
-            return;
+            return std::unexpected(stored.error());
         }
         // 只有真的写进清单才报：记忆库按这一声收条目，失败路径报了就会索引一条不存在的成品
         emit recorded(filePath, kind, size, source);
         emit changed();
+        return {};
     }
 
     void HistoryCoordinator::remove(const std::filesystem::path &filePath)

@@ -448,8 +448,12 @@ namespace GyanisScribe::Main
                              m_recordingActive = seconds >= 0;
                              m_tray->setRecordingStatus(seconds, paused);
                          });
-        QObject::connect(m_recording.get(), &GyanisScribe::App::RecordingCoordinator::finished, this, [this](const QString &outputPath, const QSize &frameSize)
-                         { m_history->record(GyanisScribe::Base::Paths::fromDisplayText(outputPath), GyanisScribe::Core::HistoryKind::Recording, frameSize); });
+        QObject::connect(m_recording.get(), &GyanisScribe::App::RecordingCoordinator::finished, this,
+                         [this](const QString &outputPath, const QSize &frameSize)
+                         {
+                             // 记不进去时协调器自己会发提示，这里不再出第二句
+                             static_cast<void>(m_history->record(GyanisScribe::Base::Paths::fromDisplayText(outputPath), GyanisScribe::Core::HistoryKind::Recording, frameSize));
+                         });
 
         // 选区这一层叠在协调器之上：它只负责选区窗与工具条，起录仍交给协调器；
         // 它要说的两句话（没有屏幕、选区没选）也要和协调器同一颗气泡

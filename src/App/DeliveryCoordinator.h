@@ -101,6 +101,9 @@ namespace GyanisScribe::App
         /// 最近一次落盘的成品路径（显示文本）；没落盘时为空
         [[nodiscard]] const QString &writtenFilePath() const noexcept;
 
+        /// 最近一次 saveToDisk 是否也记进了历史清单；记不进时调用方不要再补一条「保存成功」把告警顶掉
+        [[nodiscard]] bool lastSaveWasRecordedInHistory() const noexcept;
+
     signals:
         /// 要说给用户的一句话（由控制器决定用气泡还是落日志）
         void messageForUser(const QString &message, GyanisScribe::Gui::ToastKind kind);
@@ -109,6 +112,7 @@ namespace GyanisScribe::App
         GyanisScribe::Core::ISettingsStore    &m_settings;        ///< 输出档位来源，不拥有
         GyanisScribe::App::HistoryCoordinator &m_history;         ///< 落盘后记账，不拥有
         QString                                m_writtenFilePath; ///< 最近落盘那份的显示路径
+        bool                                   m_lastSaveHistoryStored = true; ///< 最近一次落盘是否记进了历史
         GyanisScribe::Core::CaptureSourceInfo  m_sourceInfo;      ///< 本轮截图的前台来源，随落盘一起进历史
     };
 

@@ -413,6 +413,11 @@ namespace GyanisScribe::App
 
     void CaptureCoordinator::schedule(std::function<void()> begin)
     {
+        if (m_delayTimer != nullptr)
+        {
+            emit messageForUser(GyanisScribe::Base::uiText("上一次延时截图尚未完成，请等待完成后再操作"), GyanisScribe::Gui::ToastKind::Information);
+            return;
+        }
         const auto stored = m_dependencies.settings.intValue(GyanisScribe::Core::kCaptureDelaySeconds, 0);
         const auto delay  = GyanisScribe::App::parseCaptureDelay(stored);
         if (!delay)
@@ -426,12 +431,6 @@ namespace GyanisScribe::App
             // 来源在 begin() 之前现取：抓帧那一刻前台是谁，就记谁
             noteForegroundSource();
             begin();
-            return;
-        }
-
-        if (m_delayTimer != nullptr)
-        {
-            emit messageForUser(GyanisScribe::Base::uiText("上一次延时截图尚未完成，请等待完成后再操作"), GyanisScribe::Gui::ToastKind::Information);
             return;
         }
 
@@ -484,6 +483,7 @@ namespace GyanisScribe::App
         }
         m_dependencies.delivery.beginRound(m_sourceInfo);
         m_lastCapture = image;
+        bool autoSaved = false;
 
         // 音效与自动保存接在「截图完成」这一刻：不管之后去哪一步，先响一声、先在盘上留一份。
         // 自动保存走「存成文件」同一条落盘路（装饰与历史记账都在里面），只是不弹成功提示
@@ -496,6 +496,7 @@ namespace GyanisScribe::App
         {
             if (const auto saved = m_dependencies.delivery.saveToDisk(image.image); saved)
             {
+                autoSaved = true;
                 GyanisScribe::Base::Logger::info(std::format("已自动保存：{}", saved->toStdString()));
             } else
             {
@@ -508,8 +509,7 @@ namespace GyanisScribe::App
         // 已经在这一轮落盘的那几路（存文件、快速保存、自动保存）不重复进——两条指同一张图的历史记录是噪声。
         // 命令行那一次看的是点名的去处里有没有 file：只点 clipboard 时这一轮同样没落盘，那一步该走
         const auto alreadyOnDisk = m_commandLineActive ? GyanisScribe::App::captureOutputsContain(m_commandLineOutputs, GyanisScribe::App::CaptureOutput::File)
-                                                       : (m_intent == GyanisScribe::App::CaptureIntent::SaveToFile || m_intent == GyanisScribe::App::CaptureIntent::QuickSave ||
-                                                          m_dependencies.settings.boolValue(GyanisScribe::Core::kCaptureAutoSave, false));
+                                                       : (m_intent == GyanisScribe::App::CaptureIntent::SaveToFile || m_intent == GyanisScribe::App::CaptureIntent::QuickSave || autoSaved);
         if (m_dependencies.settings.boolValue(GyanisScribe::Core::kHistoryKeepUnsaved, false) && !alreadyOnDisk)
         {
             if (const auto archived = GyanisScribe::Core::archiveUnsavedCapture(image.image, QDateTime::currentDateTime(), GyanisScribe::Base::Paths::unsavedCaptureDirectory(),
@@ -517,7 +517,8 @@ namespace GyanisScribe::App
                 archived)
             {
                 // 记的是像素尺寸而不是逻辑尺寸：历史缩略图与「重新贴图」都按这份文件读回来
-                m_dependencies.history.record(*archived, GyanisScribe::Core::HistoryKind::Screenshot, image.image.size(), m_sourceInfo);
+                // 返回值是有意不看的：记不进历史时协调器自己会发提示，这里不再出第二句
+                static_cast<void>(m_dependencies.history.record(*archived, GyanisScribe::Core::HistoryKind::Screenshot, image.image.size(), m_sourceInfo));
             } else
             {
                 // 开着这一档就是指望这一张还在，静默失败等于骗人
@@ -535,7 +536,13 @@ namespace GyanisScribe::App
             // 命令行那一次也要收个口：脚本的事件循环等的是交付信号，不发出去它就停在「截完了但没人说结束」
             if (m_commandLineActive)
             {
-                emit commandLineCaptureDelivered(m_dependencies.delivery.writtenFilePath());
+                if (GyanisScribe::App::captureOutputsContain(m_commandLineOutputs, GyanisScribe::App::CaptureOutput::File))
+                {
+                    emit commandLineActionFailed(GyanisScribe::Base::uiText("截图所在屏幕已不可用，未能写出文件"));
+                } else
+                {
+                    emit commandLineCaptureDelivered(m_dependencies.delivery.writtenFilePath());
+                }
             }
             // 屏不可用这一路没有标注窗可等：成品已经直接进了剪贴板，这一轮就此收场
             finishCaptureFlow();
@@ -643,8 +650,11 @@ namespace GyanisScribe::App
                     return;
                 }
                 QGuiApplication::clipboard()->setImage(m_dependencies.delivery.decorate(image, false));
-                emit messageForUser(QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("已保存并复制：{}"), saved->toStdString()).c_str()),
-                                    GyanisScribe::Gui::ToastKind::Success);
+                if (m_dependencies.delivery.lastSaveWasRecordedInHistory())
+                {
+                    emit messageForUser(QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("已保存并复制：{}"), saved->toStdString()).c_str()),
+                                        GyanisScribe::Gui::ToastKind::Success);
+                }
                 return;
             }
             case GyanisScribe::App::CaptureIntent::PinToDesk:
