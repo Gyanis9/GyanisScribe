@@ -82,7 +82,15 @@ namespace GyanisScribe::Plugins
             auto worker = std::async(std::launch::async,
                                      [task = std::move(task)]() mutable
                                      {
-                                         winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                                         try
+                                         {
+                                             winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                                         } catch (const winrt::hresult_error &failure)
+                                         {
+                                             // 套间没设成时后续 WinRT 调用会各自抛错，交给 task 内层的 try 转成错误原因
+                                             Base::Logger::warning(std::format("Windows 系统识别线程初始化套间失败：{}（HRESULT 0x{:08X}）",
+                                                                               winrt::to_string(failure.message()), static_cast<uint32_t>(failure.code())));
+                                         }
                                          return task();
                                      });
             return worker.get();
