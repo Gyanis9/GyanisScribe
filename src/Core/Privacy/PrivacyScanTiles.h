@@ -42,13 +42,13 @@ namespace GyanisScribe::Core::Privacy
      * @param merged 之前的累计结果
      * @param tileResult 这一个带的结果，坐标是带内的
      * @param tileOrigin 带左上角在图里的坐标
-     * @param bandHeight 这一带的高度，传带矩形的实际高度；末带常不足一个整带
-     * @param isFirstBand 是不是第一带
-     * @param isLastBand 是不是最后一带
-     * @return 并好的累计结果；被带边切过的行丢掉——非首带丢贴顶、非末带丢贴底
+     * @param bandHeight 这一带的高度，保留接口形状，合并不再按带边丢行
+     * @param isFirstBand 是不是第一带，保留接口形状，合并不再按带边丢行
+     * @param isLastBand 是不是最后一带，保留接口形状，合并不再按带边丢行
+     * @return 并好的累计结果；同一条物理行在两带各出现一次时并成一条完整坐标
      * @details 别的字段（语言）只在累计结果为空时从这一带补上。
-     *          完全落在重叠区里的行两带都看得完整，贴边规则管不到，靠「文本相同且全局框相交」只留先到的一份，
-     *          否则同一个号码会被记两遍。
+     *          同一物理行以「文本相同且全局框相交」认领：重叠区两带都看得完整的行只留一条，
+     *          被带边切过的部分行也保留并并框，否则比重叠区还高的行会被两带一起丢掉、逃过隐私扫描。
      */
     [[nodiscard]] OcrResult mergeTileResult(const OcrResult &merged, const OcrResult &tileResult, QPoint tileOrigin, int bandHeight, bool isFirstBand, bool isLastBand);
 

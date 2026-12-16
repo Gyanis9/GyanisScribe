@@ -1,4 +1,4 @@
-// 长图分带与跨带合并：带表边界、贴边丢行、平移与语言继承。
+// 长图分带与跨带合并：带表边界、带边部分行并框、平移与语言继承。
 
 #include "Core/Ocr/OcrTypes.h"
 #include "Core/Privacy/PrivacyScanTiles.h"
@@ -87,22 +87,36 @@ TEST(PrivacyScanTiles, ShiftsTileBoxesIntoGlobalCoordinates)
     EXPECT_EQ(merged.language, QStringLiteral("zh-Hans")) << "语言该从第一份非空结果里继承";
 }
 
-/// 贴边丢行：非首带丢贴顶、非末带丢贴底，首末带各留另一侧
-TEST(PrivacyScanTiles, DropsLinesClippedByBandEdges)
+/// 贴边丢行：被带边切过的行不丢——两带各留一部分，并回完整坐标
+TEST(PrivacyScanTiles, KeepsLinesClippedByBandEdges)
 {
     const auto tile = resultWith(
             {lineAt(QStringLiteral("top"), QRect{0, 0, 50, 20}), lineAt(QStringLiteral("mid"), QRect{0, 600, 50, 20}), lineAt(QStringLiteral("bottom"), QRect{0, 1185, 50, 15})});
 
     const auto middle = mergeTileResult(OcrResult{}, tile, QPoint{0, 1080}, 1200, false, false);
-    ASSERT_EQ(middle.lines.size(), 1) << "中间带两侧贴边的行都该丢";
-    EXPECT_EQ(middle.lines.front().words.front().text, QStringLiteral("mid"));
+    ASSERT_EQ(middle.lines.size(), 3) << "中间带两侧贴边的行被当成没有这个号码，隐私扫描会漏";
+    EXPECT_EQ(middle.lines.front().words.front().text, QStringLiteral("top"));
 
     const auto first = mergeTileResult(OcrResult{}, tile, QPoint{0, 0}, 1200, true, false);
-    ASSERT_EQ(first.lines.size(), 2) << "首带要留贴顶那一行";
-    EXPECT_EQ(first.lines.front().words.front().text, QStringLiteral("top"));
+    ASSERT_EQ(first.lines.size(), 3) << "首带三行都在带内";
 
     const auto last = mergeTileResult(OcrResult{}, tile, QPoint{0, 1080}, 1200, false, true);
-    ASSERT_EQ(last.lines.size(), 2) << "末带要留贴底那一行";
+    ASSERT_EQ(last.lines.size(), 3) << "末带三行都在带内";
+}
+
+/// 跨带缝的高行：高过重叠区，两带各只认出一半的框与词；并完必须合成一条完整坐标，不能两边都丢
+TEST(PrivacyScanTiles, MergesAHighLineSeenHalfInEachBand)
+{
+    // 物理 y=1120..1320，带缝在 1200，重叠区 120（1080..1200）：上带只到 1200，下带只从 1080 起
+    const auto upper = resultWith({lineAt(QStringLiteral("13800138000"), QRect{10, 1120, 200, 80})});
+    const auto lower = resultWith({lineAt(QStringLiteral("13800138000"), QRect{10, 0, 200, 240})});
+
+    auto merged = mergeTileResult(OcrResult{}, upper, QPoint{0, 0}, 1200, true, false);
+    merged      = mergeTileResult(merged, lower, QPoint{0, 1080}, 1200, false, true);
+
+    ASSERT_EQ(merged.lines.size(), 1) << "跨带高行被两带一起丢了或记成了两条";
+    EXPECT_EQ(merged.lines.front().text(), QStringLiteral("13800138000"));
+    EXPECT_EQ(merged.lines.front().boundingBox, (QRect{10, 1080, 200, 240})) << "两半的框没有并成一条完整行";
 }
 
 /// 同一手机号在重叠区出现两次时只留一条：它两带都看得完整，贴边规则管不到，靠文本与框判重
