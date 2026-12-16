@@ -922,7 +922,7 @@ namespace GyanisScribe::Core
             {
                 // 网络盘断开、共享目录没权限、临时 IO 错误都会让 stat 失败：
                 // 读不到不等于文件不见了，按缺失删掉索引会永久丢掉 OCR 文本等元数据
-                Base::Logger::warning(std::format("检查记忆文件是否存在时出错，跳过清理该条：{}（{}）", path.string(), existsError.message()));
+                Base::Logger::warning(std::format("检查记忆文件是否存在时出错，跳过清理该条：{}（{}）", Base::Paths::toDisplayText(path).toStdString(), existsError.message()));
                 continue;
             }
             if (!exists)
