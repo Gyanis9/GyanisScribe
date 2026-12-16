@@ -1,4 +1,5 @@
 #include "Gui/Share/ShareDialog.h"
+#include "Gui/Controls/MessageDialog.h"
 #include "Base/Paths.h"
 #include "Core/Capture/SourceInfo.h"
 #include "Core/Image/ImageFormat.h"
@@ -156,6 +157,28 @@ TEST_F(ShareDialogFixture, SavesAndDeletesCustomTemplates)
     ASSERT_TRUE(removed.has_value()) << removed.error().message;
     EXPECT_EQ(dialog->selectedTemplateId(), QStringLiteral("light"));
     EXPECT_EQ(m_settings->stringValue(Core::kShareTemplates, QString{}).indexOf(QStringLiteral("我的模板")), -1) << "删掉后设置里还留着这套模板";
+}
+
+/// 删除模板按钮要按确认结果走：点「取消」不许删模板
+TEST_F(ShareDialogFixture, DeleteTemplateButtonCancelKeepsTheTemplate)
+{
+    const auto dialog = makeDialog();
+    ASSERT_TRUE(dialog->saveTemplateAs(QStringLiteral("要保留")).has_value());
+    const auto selectedBefore = dialog->selectedTemplateId();
+
+    auto *const erase = dialog->findChild<QPushButton *>(QStringLiteral("shareDeleteTemplate"));
+    ASSERT_NE(erase, nullptr);
+    QTimer::singleShot(0, dialog.get(),
+                       []
+                       {
+                           auto *confirm = qobject_cast<GyanisScribe::Gui::MessageDialog *>(QApplication::activeModalWidget());
+                           ASSERT_NE(confirm, nullptr) << "点「删除模板」没弹出确认窗";
+                           confirm->reject();
+                       });
+    erase->click();
+
+    EXPECT_EQ(dialog->selectedTemplateId(), selectedBefore) << "点了取消，当前模板却被换掉了";
+    EXPECT_NE(m_settings->stringValue(Core::kShareTemplates, QString{}).indexOf(QStringLiteral("要保留")), -1) << "点了取消，模板却被删掉了";
 }
 
 /// 坏模板名拒绝并给出原因；内置模板不能删

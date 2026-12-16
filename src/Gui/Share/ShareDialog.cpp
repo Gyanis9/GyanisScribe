@@ -667,7 +667,7 @@ namespace GyanisScribe::Gui
                                                                 .confirmText = uiText("删除"),
                                                                 .cancelText  = uiText("取消"),
                                                                 .destructive = true});
-                             if (!confirmed)
+                             if (confirmed)
                              (void) deleteSelectedTemplate();
                          });
 
