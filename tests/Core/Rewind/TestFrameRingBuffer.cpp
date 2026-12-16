@@ -101,6 +101,26 @@ TEST(FrameRingBuffer, SingleOversizedFrameIsRejected)
 }
 
 /**
+ * @brief 钉住缩略图把单帧顶超预算时整帧拒收，已有历史一帧不丢
+ * @details 旧实现先收下再淘汰旧帧、最后撤回新帧，结果串起之前的历史被清空。
+ */
+TEST(FrameRingBuffer, ThumbnailOversizedFrameIsRejectedWithoutDroppingHistory)
+{
+    FrameRingBuffer buffer(10, 5, 1);
+    ASSERT_TRUE(buffer.append(makeSample(1, 0, 10)).has_value());
+
+    auto huge = makeSample(2, 200, 600 * 1024);
+    huge.thumbnail = QImage(512, 512, QImage::Format_ARGB32_Premultiplied);
+    huge.thumbnail.fill(Qt::red);
+    ASSERT_GT(static_cast<qint64>(huge.thumbnail.sizeInBytes()) + 600 * 1024, 1024 * 1024);
+
+    const auto result = buffer.append(huge);
+    EXPECT_FALSE(result.has_value()) << "像素加缩略图已超预算，单帧该被拒收";
+    EXPECT_EQ(buffer.stats().sampleCount, 1) << "拒收新帧时把已有历史也挤掉了";
+    EXPECT_TRUE(buffer.sampleById(1).has_value());
+}
+
+/**
  * @brief 钉住缩短时长上限后立即按新上限淘汰
  */
 TEST(FrameRingBuffer, ReconfigureShorterDurationEvicts)

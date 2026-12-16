@@ -20,24 +20,19 @@ namespace GyanisScribe::Core
         {
             return std::unexpected(Base::Error{Base::ErrorCode::InvalidArgument, Base::uiTextUtf8("回溯帧缓冲拒绝空样本：编码结果是空的")});
         }
-        // 单帧自己就超预算时先算总账再收：收进来再淘汰只会把已有历史一起挤掉
-        if (sample.encodedPixels.size() > m_memoryBudgetBytes)
+        // 单帧自己就超预算时先算总账再收：收进来再淘汰只会把已有历史一起挤掉。
+        // 缩略图也计入这帧的占地：只查像素会在追加后才判超限，那时旧帧已经被淘汰掉了
+        const qint64 sampleBytes = sample.encodedPixels.size() + sample.thumbnail.sizeInBytes();
+        if (sampleBytes > m_memoryBudgetBytes)
         {
             return std::unexpected(Base::Error{Base::ErrorCode::InvalidArgument,
-                                               Base::uiFormat(Base::uiTextUtf8("回溯帧本身超过内存预算（{} 字节）：请降低时长或帧率"), sample.encodedPixels.size())});
+                                               Base::uiFormat(Base::uiTextUtf8("回溯帧本身超过内存预算（{} 字节）：请降低时长或帧率"), sampleBytes)});
         }
 
         m_samples.push_back(std::move(sample));
         evictUntilWithinLimits();
-
-        // 淘汰按「至少留一帧」收手，所以这一帧的缩略图仍可能把总账顶过预算，此时撤回它并如实报错
-        const auto current = stats();
-        if (current.overBudget)
-        {
-            m_samples.pop_back();
-            return std::unexpected(Base::Error{Base::ErrorCode::InvalidArgument, Base::uiFormat(Base::uiTextUtf8("回溯缓冲超过内存预算（{} 字节）：请降低时长或帧率"),
-                                                                                                current.uniquePixelBytes + current.thumbnailBytes)});
-        }
+        // 上面已挡住「这一帧自己就超预算」的情况，淘汰又按至少留一帧收手，
+        // 此时剩下的这一帧必在预算内；不再有追加后再撤回新帧的分支，免得旧历史白白被挤掉
         return {};
     }
 
