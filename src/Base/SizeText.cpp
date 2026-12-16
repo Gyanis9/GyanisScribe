@@ -12,7 +12,7 @@ namespace GyanisScribe::Base
     {
         // 宽度与高度之间允许 x/×/逗号/空白：界面上的读数是「宽 × 高」，用户照着敲、
         // 换一种敲都得认
-        static const QRegularExpression kSeparator{QStringLiteral(R"([x×,\s]+)")};
+        static const QRegularExpression kSeparator{QStringLiteral(R"([xX×,\s]+)")};
         const QStringList               parts = text.trimmed().split(kSeparator, Qt::SkipEmptyParts);
         if (parts.size() != 2)
         {

@@ -535,7 +535,8 @@ TEST(ScreenUtilsSelection, SizeAndAspectTextRoundTrip)
     using GyanisScribe::Core::aspectRatioFromText;
     using GyanisScribe::Core::aspectRatioToText;
 
-    EXPECT_EQ(parseSizeText(QStringLiteral("300x200")), (QSize(300, 200)));
+        EXPECT_EQ(parseSizeText(QStringLiteral("300x200")), (QSize(300, 200)));
+        EXPECT_EQ(parseSizeText(QStringLiteral("300X200")), (QSize(300, 200))) << "大写 X 也该认";
     EXPECT_EQ(parseSizeText(QStringLiteral("300×200")), (QSize(300, 200)));
     EXPECT_EQ(parseSizeText(QStringLiteral("300,200")), (QSize(300, 200)));
     EXPECT_EQ(parseSizeText(QStringLiteral(" 300 200 ")), (QSize(300, 200)));

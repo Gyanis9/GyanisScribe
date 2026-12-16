@@ -129,9 +129,13 @@ namespace GyanisScribe::Platform
         }
 
         // 落在自家窗口上的点击要跳过：记录面板、审核窗与主窗都是本程序自己在响应用户
-        const HWND target    = WindowFromPoint(info->pt);
-        DWORD      processId = 0;
-        GetWindowThreadProcessId(target, &processId);
+        const HWND target = WindowFromPoint(info->pt);
+        // 命中的可能是子/孙窗口：消费方拿窗口句柄与顶层窗口（前台窗口、屏幕窗口清单）比对，
+        // 这里先归到顶层窗口，免得点击事件因归属对不上而丢掉标题、进程与所在屏
+        const HWND root        = target != nullptr ? GetAncestor(target, GA_ROOT) : nullptr;
+        const HWND ownerWindow = root != nullptr ? root : target;
+        DWORD      processId   = 0;
+        GetWindowThreadProcessId(ownerWindow, &processId);
         if (processId == GetCurrentProcessId())
         {
             if (isPress)
@@ -158,7 +162,7 @@ namespace GyanisScribe::Platform
                 const QPoint travel        = releasedPoint - owner->m_pressedPoint;
                 if (std::abs(travel.x()) + std::abs(travel.y()) <= kMaximumClickTravel)
                 {
-                    const StepInputEvent inputEvent{StepInputEvent::Kind::MouseClick, releasedPoint, reinterpret_cast<quintptr>(target), releasedRight,
+                    const StepInputEvent inputEvent{StepInputEvent::Kind::MouseClick, releasedPoint, reinterpret_cast<quintptr>(ownerWindow), releasedRight,
                                                     QDateTime::currentDateTime()};
                     // 回调跑在系统的钩子链上：只排队，抓屏与 UI Automation 留给 GUI 线程的主循环
                     QMetaObject::invokeMethod(owner, [owner, inputEvent] { emit owner->stepEvent(inputEvent); }, Qt::QueuedConnection);
