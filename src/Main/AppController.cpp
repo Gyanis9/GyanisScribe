@@ -840,6 +840,11 @@ namespace GyanisScribe::Main
                 {
                     return;
                 }
+                // 空白画布会直接换掉标注窗里的画布并清空撤销栈：正在标注的那张图不能就这么丢了
+                if (desktopBusy())
+                {
+                    return;
+                }
                 m_capture->startBlankCanvas();
                 return;
             case GyanisScribe::App::TrayAction::PickElement:
