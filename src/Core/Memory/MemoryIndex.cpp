@@ -917,7 +917,15 @@ namespace GyanisScribe::Core
         {
             const std::filesystem::path path = toPath(listing.value(1).toString());
             std::error_code             existsError;
-            if (!std::filesystem::exists(path, existsError))
+            const bool exists = std::filesystem::exists(path, existsError);
+            if (existsError)
+            {
+                // 网络盘断开、共享目录没权限、临时 IO 错误都会让 stat 失败：
+                // 读不到不等于文件不见了，按缺失删掉索引会永久丢掉 OCR 文本等元数据
+                Base::Logger::warning(std::format("检查记忆文件是否存在时出错，跳过清理该条：{}（{}）", path.string(), existsError.message()));
+                continue;
+            }
+            if (!exists)
             {
                 missing.push_back(listing.value(0).toLongLong());
             }
