@@ -64,11 +64,12 @@ namespace GyanisScribe::App
 
     void PinCoordinator::fetchImageUrl(const QUrl &url, std::optional<QPoint> dropPoint)
     {
-        m_pendingFetchPoint = dropPoint;
         // 先把「正在取」说出来：取图是异步的，不说这一句用户会以为「按了没反应」
         emit messageForUser(QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("正在从网页获取图片：{}"), url.toString().toStdString()).c_str()),
                             GyanisScribe::Gui::ToastKind::Information);
         m_fetcher.fetch(url);
+        // 落点放在 fetch 之后写：替换在飞请求时 fetch 会同步发 failed，旧的失败回调会 reset 掉它
+        m_pendingFetchPoint = dropPoint;
     }
 
     void PinCoordinator::pinAt(const QImage &image, const QPoint &anchor)

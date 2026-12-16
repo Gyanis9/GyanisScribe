@@ -928,8 +928,11 @@ namespace GyanisScribe::Gui
         {
             recordClosedPin(**found);
         }
-        (*found)->deleteLater(); // 回调可能来自该窗口自己的事件处理，立即析构会踩在栈上
+        // 先摘出所有权再让容器删条目：erase 会直接析构 unique_ptr 里的窗口，
+        // 而这回调可能就在该窗口自己的事件处理栈上，必须留到事件循环再删
+        auto owned = std::move(*found);
         m_pins.erase(found);
+        owned.release()->deleteLater();
         // 关掉的若正是 Solo 的主角，这一档先落掉：下面的显隐重算才看得见其余几张
         if (m_solo == window)
         {
