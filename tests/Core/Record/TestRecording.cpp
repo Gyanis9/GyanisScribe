@@ -892,3 +892,21 @@ TEST(RecordingFfmpeg, PrefersTheCopyShippedNextToTheExecutable)
 
     std::filesystem::remove_all(root, ignored);
 }
+
+/**
+ * @brief 钉住路径参数按 UTF-16 交给 ffmpeg，非本地码页字符不能丢
+ * @details 走窄串按本地 ANSI 码页转会在装不下的字符上抛异常或替换成 '?'，
+ *          录到一半才发现帧目录打不开。这里用含中文与 emoji 的路径验参数原样保留。
+ */
+TEST(RecordingFfmpeg, ArgumentsKeepNonLocalCodePagePathCharacters)
+{
+    const auto config       = baselineConfig();
+    const auto frameDir     = std::filesystem::path{L"C:/tmp/录屏😀/frames"};
+    const auto outputFile   = std::filesystem::path{L"C:/tmp/录屏😀/成品.mp4"};
+    const auto arguments    = mp4Arguments(config, 0, 0, frameDir, outputFile, {}, "libx264");
+    const auto expectedDir  = QString::fromStdWString(frameDir.wstring());
+    const auto expectedFile = QString::fromStdWString(outputFile.wstring());
+
+    EXPECT_TRUE(arguments.value(4).startsWith(expectedDir)) << arguments.value(4).toStdString();
+    EXPECT_EQ(arguments.last(), expectedFile) << arguments.last().toStdString();
+}

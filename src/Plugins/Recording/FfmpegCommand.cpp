@@ -20,12 +20,12 @@ namespace
     /**
      * @brief 把本地路径换成命令行里的文本
      * @param path 目标路径
-     * @details 走 fromLocal8Bit 而不是 fromUtf8：命令行参数要按操作系统的本地编码交给子进程，
-     *          Windows 上中文目录名只有这条路不丢字。
+     * @details 走 wstring 而不是 narrow string：narrow 按本地 ANSI 码页解释，装不下就抛异常或丢字，
+     *          路径里有非本地文字时 ffmpeg 会找不到文件。QProcess 在 Windows 上按 UTF-16 传命令行。
      */
     QString fromPath(const std::filesystem::path &path)
     {
-        return QString::fromLocal8Bit(path.string().c_str()); // 例外：命令行参数要按本地码页交给子进程，这条路不丢字
+        return GyanisScribe::Base::Paths::toDisplayText(path);
     }
 
     /// 帧序列输入的命令行写法：目录 + 定宽补零的模板
