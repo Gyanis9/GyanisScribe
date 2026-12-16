@@ -677,8 +677,13 @@ namespace GyanisScribe::Platform
         }
         if (cleared)
         {
+            // 先让开窗口再藏图标：让开失败时图标还露着，不用靠调用方补偿撤回
+            if (const auto minimized = shellMinimizeAll(true); !minimized)
+            {
+                return minimized;
+            }
             ShowWindow(icons, SW_HIDE);
-            return shellMinimizeAll(true);
+            return {};
         }
         // 恢复把图标放回来，再撤销这一次「最小化全部」：重启后没有可撤销的那一次，
         // 这条命令什么也不做，不会像切换语义那样反而把窗口全收起来
