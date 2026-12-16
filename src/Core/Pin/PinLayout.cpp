@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
+#include <cmath>
 #include <format>
 #include <string>
 
@@ -114,6 +115,30 @@ namespace GyanisScribe::Core
                     return failWith(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("贴图布局第 {} 项缺少字段 {}。请清除此项后让程序重新记一次"), index + 1,
                                                                  std::string(key)));
                 }
+            }
+            // 数值字段先查类型再取值：toString/toInt 会把 "10"、true 这类坏值静默变成 0，
+            // 贴图的位置或旋转会被悄悄改掉，与后面后加字段的严格校验口径保持一致
+            for (std::string_view key: {kKeyPositionX, kKeyPositionY, kKeyWidth, kKeyHeight, kKeyScale, kKeyRotation, kKeyOpacity})
+            {
+                const auto stored = entry[keyText(key)];
+                if (!stored.isDouble() || !std::isfinite(stored.toDouble()))
+                {
+                    return failWith(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("贴图布局第 {} 项的字段 {} 不是有效数字。请清除此项后让程序重新记一次"),
+                                                                 index + 1, std::string(key)));
+                }
+            }
+            for (std::string_view key: {kKeyPositionX, kKeyPositionY})
+            {
+                const auto value = entry[keyText(key)].toDouble();
+                if (value != std::trunc(value))
+                {
+                    return failWith(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("贴图布局第 {} 项的字段 {} 不是整数。请清除此项后让程序重新记一次"),
+                                                                 index + 1, std::string(key)));
+                }
+            }
+            if (!entry[keyText(kKeyImageFile)].isString())
+            {
+                return failWith(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("贴图布局第 {} 项的图片路径不是文本。请清除此项后让程序重新记一次"), index + 1));
             }
 
             PinState state;

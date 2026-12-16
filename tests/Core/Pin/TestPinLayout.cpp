@@ -176,6 +176,14 @@ TEST_F(PinLayoutFixture, RejectsMalformedEntriesByName)
 
     const auto overOpacity = parseLayout(R"([{"x":1,"y":2,"width":10,"height":10,"scale":1,"rotation":0,"opacity":1.5,"imageFile":"a.png"}])");
     ASSERT_FALSE(overOpacity.has_value()) << "超过 1 的不透明度没有意义";
+
+    // 数值字段写成了文本：toInt/toDouble 会悄悄折成 0，贴图位置与旋转被无声改掉
+    const auto textX = parseLayout(R"([{"x":"10","y":2,"width":10,"height":10,"scale":1,"rotation":0,"opacity":1,"imageFile":"a.png"}])");
+    ASSERT_FALSE(textX.has_value()) << "文本形式的 x 被静默转成 0，贴图会跳到屏幕左上角";
+    EXPECT_NE(textX.error().message.find("x"), std::string::npos) << "要写出坏的是哪个字段：" << textX.error().message;
+
+    const auto textRotation = parseLayout(R"([{"x":1,"y":2,"width":10,"height":10,"scale":1,"rotation":"45","opacity":1,"imageFile":"a.png"}])");
+    ASSERT_FALSE(textRotation.has_value()) << "文本形式的旋转角被静默转成 0 度，用户旋过的贴图会摆正";
 }
 
 /**
