@@ -145,6 +145,22 @@ TEST(MarkdownBuilder, EscapesPipeInsideTableCells)
     EXPECT_TRUE(markdown.contains(QStringLiteral("A\\|B")));
 }
 
+TEST(MarkdownBuilder, EscapesBackslashInsideTableCellsBeforePipes)
+{
+    OcrResult result;
+    result.lines = {line(QStringLiteral("A\\|B"), 10), line(QStringLiteral("1"), 40)};
+    TableDetection table;
+    table.found     = true;
+    table.rows      = 2;
+    table.columns   = 2;
+    table.cells     = {{QStringLiteral("a\\|b"), QStringLiteral("B")}, {QStringLiteral("1"), QStringLiteral("2")}};
+    table.firstLine = 0;
+    table.lastLine  = 1;
+
+    const QString markdown = buildMarkdown(result, table);
+    EXPECT_TRUE(markdown.contains(QStringLiteral("a\\\\\\|b"))) << "反斜杠没先转义会拆列";
+}
+
 TEST(MarkdownBuilder, IgnoresTableCellsWhenTableNotFound)
 {
     OcrResult result;

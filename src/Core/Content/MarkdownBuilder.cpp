@@ -359,6 +359,8 @@ namespace GyanisScribe::Core
             QString cell = value;
             cell.replace(QLatin1Char('\r'), QLatin1Char(' '));
             cell.replace(QLatin1Char('\n'), QLatin1Char(' '));
+            // 先转义反斜杠：单元格原文里的 \| 若只转竖线，会变成「已转义的反斜杠 + 未转义竖线」而拆列
+            cell.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
             cell.replace(QLatin1Char('|'), QStringLiteral("\\|"));
             return cell.trimmed();
         }
