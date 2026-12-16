@@ -1283,6 +1283,50 @@ TEST_F(AnnotationFixture, MagnifierEnlargesTheSourceBesideIt)
 }
 
 /**
+ * @brief 钉住放大镜照的是下层已画完的画面：下方的色块会出现在插图里，不会照出未遮挡的原始像素
+ * @details 源框 (100,20)-(140,60) 原本是白底；先在其下画一块实心红色矩形，再建放大镜覆盖同一块。
+ *          插图中心必须是红色——若仍从原始底图采样，那里会是白色。
+ */
+TEST_F(AnnotationFixture, MagnifierSamplesWhatIsUnderneathNotTheBareSource)
+{
+    ASSERT_TRUE(m_engine.setActiveTool(ToolKind::Rectangle).has_value());
+    ASSERT_TRUE(m_engine.setPenParameters(PenParameters{.color = QColor(255, 0, 0), .lineWidth = 3, .fontSize = 16, .fillStyle = 2}).has_value());
+    m_engine.beginStroke(QPoint(100, 20));
+    m_engine.moveStroke(QPoint(140, 60));
+    ASSERT_TRUE(m_engine.endStroke().has_value());
+
+    ASSERT_TRUE(m_engine.setActiveTool(ToolKind::Magnifier).has_value());
+    m_engine.beginStroke(QPoint(100, 20));
+    m_engine.moveStroke(QPoint(140, 60));
+    ASSERT_TRUE(m_engine.endStroke().has_value());
+
+    const auto inset = magnifierInsetRectFor(QRect{100, 20, 40, 40}, QSize{400, 200});
+    const auto pixel = m_engine.exportImage().pixelColor(inset.center());
+    EXPECT_EQ(pixel, QColor(255, 0, 0)) << "插图照出了原始白底，绕过了下层的遮挡";
+}
+
+/**
+ * @brief 钉住折线在途只给自己接预览尾巴：旧折线不会都被接上一段到当前光标
+ * @details 第一条折线落定后，起第二条并移动预览点；若判据只认 m_previewValid，
+ *          已落定那条会被接上一条到预览点的线，导出图里 (220,95) 就会变红。
+ */
+TEST_F(AnnotationFixture, PendingPolylinePreviewOnlyAppliesToTheShapeBeingDrawn)
+{
+    ASSERT_TRUE(m_engine.setActiveTool(ToolKind::Polyline).has_value());
+    m_engine.beginStroke(QPoint(40, 40));
+    m_engine.beginStroke(QPoint(140, 40));
+    ASSERT_TRUE(m_engine.finishPendingStroke().has_value());
+
+    m_engine.beginStroke(QPoint(40, 150));
+    m_engine.beginStroke(QPoint(60, 150));
+    m_engine.moveStroke(QPoint(300, 150));
+
+    const auto exported = m_engine.exportImage();
+    EXPECT_EQ(exported.pixelColor(220, 95), QColor(255, 255, 255)) << "旧折线被接上了当前预览点的尾巴";
+    EXPECT_NE(exported.pixelColor(50, 150), QColor(255, 255, 255)) << "新折线的预览段没画出来";
+}
+
+/**
  * @brief 钉住高亮的笔迹比普通画笔宽，容差同步放宽
  */
 TEST_F(AnnotationFixture, HighlightIsWiderThanThePen)
@@ -1317,6 +1361,19 @@ TEST_F(AnnotationFixture, HighlightOpacityFollowsEachShape)
     m_engine.moveStroke(QPoint(180, 160));
     ASSERT_TRUE(m_engine.endStroke().has_value());
     EXPECT_EQ(m_engine.exportImage().pixelColor(100, 160), QColor(170, 170, 0)) << "重档在黑底上的读数不是 170";
+}
+
+/**
+ * @brief 钉住高亮单点落笔也留下可见圆点：否则会生成一条看不见却可选可撤的幽灵图形
+ */
+TEST_F(AnnotationFixture, SinglePointHighlightPaintsADot)
+{
+    ASSERT_TRUE(m_engine.setActiveTool(ToolKind::Highlight).has_value());
+    ASSERT_TRUE(m_engine.setPenParameters(PenParameters{.color = QColor(255, 255, 0), .lineWidth = 8, .fontSize = 16, .fillStyle = 0, .highlightAlpha = 170}).has_value());
+    m_engine.beginStroke(QPoint(100, 150));
+    ASSERT_TRUE(m_engine.endStroke().has_value());
+
+    EXPECT_EQ(m_engine.exportImage().pixelColor(100, 150), QColor(170, 170, 0)) << "单点高亮没有画出可见圆点";
 }
 
 /**

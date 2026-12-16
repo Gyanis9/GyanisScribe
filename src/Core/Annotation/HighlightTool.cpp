@@ -21,6 +21,15 @@ namespace GyanisScribe::Core
     {
         if (shape.points.size() < 2)
         {
+            if (shape.points.size() == 1)
+            {
+                auto color = shape.color;
+                color.setAlpha(shape.highlightAlpha);
+                const qreal radius = shape.lineWidth * shape.highlightWidthFactor / 2.0;
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(color);
+                painter.drawEllipse(QPointF(shape.points.front()), radius, radius);
+            }
             return;
         }
 

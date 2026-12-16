@@ -415,6 +415,16 @@ namespace GyanisScribe::Core
         /// 一条选中项到底在不在册
         [[nodiscard]] bool selectionIsValid(const AnnotationSelection &selection) const;
 
+        /**
+         * @brief 烘出排在放大镜下方的图层画面（底图 + 更底层图形）
+         * @param entries 全局层叠表
+         * @param order 放大镜在表里的位置
+         * @param pixelScale 物理/逻辑倍比
+         * @return 物理像素的底图副本；仅放大镜需要
+         * @details 放大镜要照「眼睛看到的那一层」，直接从底图采样会绕过下方已有的马赛克/模糊
+         */
+        [[nodiscard]] QImage backdropBelow(const std::vector<ZEntry> &entries, std::size_t order, qreal pixelScale) const;
+
         /// 每个工具当前的图形数：撤销/重做前后各取一次，用来判断索引会不会整体错位
         [[nodiscard]] std::vector<int> shapeCounts() const;
 

@@ -103,8 +103,9 @@ namespace GyanisScribe::Core
             path.lineTo(shape.points[index]);
         }
         // 在途时把到预览点的那一段也画出来：用户看得见下一段落在哪。
-        // 判据用「预览点有效」而不是「这条是第几条」：落定之后预览点就失效了，已落定的折线不会被接上尾巴
-        if (m_previewValid && m_previewPoint != shape.points.back())
+        // 只给在途那一条接尾巴：已落定折线走的是 paintShapeAt，它们的 shape 不是 m_pending，
+        // 否则画第二条时每条旧折线都会被接上一段到当前光标的尾巴
+        if (&shape == &m_pending && m_previewValid && m_previewPoint != shape.points.back())
         {
             path.lineTo(m_previewPoint);
         }

@@ -26,7 +26,8 @@ namespace GyanisScribe::Core
 
     void MagnifierTool::paintShape(QPainter &painter, const AnnotationShape &shape, const PaintContext &context) const
     {
-        const auto &source = context.source;
+        // 放大镜要照出「眼睛看到的那一层」：下层若已有马赛克/模糊，不能拿原始底图绕过去
+        const auto &source = context.backdrop != nullptr ? *context.backdrop : context.source;
         if (source.isNull() || context.pixelScale <= 0.0 || shape.rect.width() <= 1 || shape.rect.height() <= 1)
         {
             return;

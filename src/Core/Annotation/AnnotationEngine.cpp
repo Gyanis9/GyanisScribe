@@ -499,15 +499,23 @@ namespace GyanisScribe::Core
         // 倍比由「物理宽 ÷ 逻辑宽」现算：拿屏幕的 devicePixelRatio 会在缩放窗口后与画布对不上
         const qreal pixelScale = m_canvas.logicalSize.width() > 0 ? static_cast<qreal>(result.width()) / m_canvas.logicalSize.width() : 1.0;
 
-        // 源图取导出前那份底图：烘图过程中 result 在被改，马赛克要的始终是原始像素
-        const PaintContext bakeContext{m_canvas.image, pixelScale};
         QPainter           painter(&result);
         // 图形记的是逻辑坐标，底图是物理像素：缩放画家让两处用同一套数字，导出与屏显才不会分家
         painter.scale(pixelScale, pixelScale);
         painter.setRenderHint(QPainter::Antialiasing, true);
         // 按全局层叠号排序后逐条烘：后画的压在先画的上面，置顶/置底也在这里生效
-        for (const auto &entry: zOrderedEntries())
+        const auto &entries = zOrderedEntries();
+        for (std::size_t order = 0; order < entries.size(); ++order)
         {
+            const auto &entry = entries[order];
+            QImage      lowerBackdrop;
+            const QImage *backdrop = nullptr;
+            if (entry.tool->kind() == ToolKind::Magnifier)
+            {
+                lowerBackdrop = backdropBelow(entries, order, pixelScale);
+                backdrop = &lowerBackdrop;
+            }
+            const PaintContext bakeContext{m_canvas.image, pixelScale, backdrop};
             entry.tool->paintShapeAt(entry.index, painter, bakeContext);
         }
         painter.end();
@@ -1000,16 +1008,45 @@ namespace GyanisScribe::Core
 
         // 与 exportImage 同一套倍比算法：屏显与导出必须取同样的源像素，否则马赛克会显示在一个位置、保存在另一个位置
         const qreal        pixelScale = m_canvas.logicalSize.width() > 0 ? static_cast<qreal>(m_canvas.image.width()) / m_canvas.logicalSize.width() : 1.0;
-        const PaintContext context{m_canvas.image, pixelScale};
-        for (const auto &entry: zOrderedEntries())
+        const auto &entries = zOrderedEntries();
+        for (std::size_t order = 0; order < entries.size(); ++order)
         {
+            const auto &entry = entries[order];
+            QImage      lowerBackdrop;
+            const QImage *backdrop = nullptr;
+            if (entry.tool->kind() == ToolKind::Magnifier)
+            {
+                lowerBackdrop = backdropBelow(entries, order, pixelScale);
+                backdrop = &lowerBackdrop;
+            }
+            const PaintContext context{m_canvas.image, pixelScale, backdrop};
             entry.tool->paintShapeAt(entry.index, painter, context);
         }
         // 在途图形压在最上层：它是「正在画的那一条」，缩在别的图形下面会看不见自己画的进度
         if (auto *active = toolFor(m_activeTool); active != nullptr)
         {
-            active->paintPending(painter, context);
+            active->paintPending(painter, PaintContext{m_canvas.image, pixelScale, nullptr});
         }
+    }
+
+    QImage AnnotationEngine::backdropBelow(const std::vector<ZEntry> &entries, const std::size_t order, const qreal pixelScale) const
+    {
+        QImage target = m_canvas.image.copy();
+        if (pixelScale <= 0.0)
+        {
+            return target;
+        }
+        {
+            QPainter lowerPainter(&target);
+            lowerPainter.scale(pixelScale, pixelScale);
+            lowerPainter.setRenderHint(QPainter::Antialiasing, true);
+            const PaintContext lowerContext{m_canvas.image, pixelScale, nullptr};
+            for (std::size_t lower = 0; lower < order; ++lower)
+            {
+                entries[lower].tool->paintShapeAt(entries[lower].index, lowerPainter, lowerContext);
+            }
+        }
+        return target;
     }
 
     const std::vector<AnnotationEngine::ZEntry> &AnnotationEngine::zOrderedEntries() const

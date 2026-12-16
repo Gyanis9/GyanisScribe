@@ -53,7 +53,7 @@ namespace GyanisScribe::Core
 
     /**
      * @brief 绘制现场
-     * @details 马赛克要取源图在被盖那一块的像素，其余工具用不上这两个字段。
+     * @details 马赛克要取源图在被盖那一块的像素，放大镜要取下层已画完的画面，其余工具用不上这些字段。
      * @note source 与 painter 画的必须是同一块画布：pixelScale 是「物理像素 ÷ 逻辑坐标」的比值，
      *       高 DPI 屏上不等于 1，标错就会让马赛克偏到别处去。
      */
@@ -61,6 +61,8 @@ namespace GyanisScribe::Core
     {
         const QImage &source;           ///< 标注底图（物理像素）
         qreal         pixelScale = 1.0; ///< 物理像素相对逻辑坐标的倍数
+        /// 供放大镜取样的下层画面（底图 + 位于它下方的已画图层，物理像素）；为空时退回 source
+        const QImage *backdrop = nullptr;
     };
 
     /**
