@@ -212,6 +212,12 @@ namespace GyanisScribe::Plugins
         {
             return std::unexpected(Base::Error{Base::ErrorCode::InvalidArgument, GyanisScribe::Base::uiTextUtf8("当前没有正在进行的录屏")});
         }
+        if (m_session->state() == Core::RecordingState::Done)
+        {
+            // 这一轮已经收过尾、编码正在跑：再停一次会在同一帧目录上起第二轮编码，
+            // 两轮互相删对方还在读的输入
+            return std::unexpected(Base::Error{Base::ErrorCode::InvalidArgument, GyanisScribe::Base::uiTextUtf8("这一轮录屏已经停止并正在编码，不能重复停止")});
+        }
 
         m_timer.stop();
         const auto now    = m_clock.elapsed();

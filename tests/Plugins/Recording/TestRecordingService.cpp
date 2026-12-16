@@ -1102,6 +1102,34 @@ namespace
     }
 
     /**
+     * @brief 钉住「已经收过尾」的第二次 stop() 被拒，不另起第二轮编码
+     * @details 第一轮停止后 state() 已是 Done，会话的 finish() 对 Done 返回成功；
+     *          不拦的话会在同一帧目录上再起一次编码，两轮互相删对方还在读的输入。
+     */
+    TEST_F(RecordingServiceFixture, StopAfterStopIsRefusedAndDoesNotStartASecondEncode)
+    {
+        StubCaptureSource       source;
+        const auto              encoder = std::make_shared<GatedRecordingEncoder>();
+        StubPlatformIntegration platform;
+        RecordingService        service{source, encoder, platform};
+
+        ASSERT_TRUE(static_cast<bool>(service.start(serviceConfig(OutputFormat::Mp4, false), 0)));
+        ASSERT_TRUE(spinFramesIn(service)) << "节拍一直没落下帧";
+        ASSERT_TRUE(static_cast<bool>(service.stop()));
+        ASSERT_TRUE(spinUntil([&] { return encoder->callCount() == 1; }));
+
+        const auto second = service.stop();
+        ASSERT_FALSE(static_cast<bool>(second)) << "重复 stop() 被当成成功，又起了一轮编码";
+        EXPECT_EQ(second.error().code, ErrorCode::InvalidArgument);
+        EXPECT_EQ(encoder->callCount(), 1) << "重复 stop() 后又叫了一次编码器";
+
+        QString product;
+        QObject::connect(&service, &RecordingService::finished, [&product](const QString &path) { product = path; });
+        encoder->release();
+        EXPECT_TRUE(spinUntil([&] { return !product.isEmpty(); })) << "拒绝重复 stop() 后第一轮该照常出成品";
+    }
+
+    /**
      * @brief 钉住抓帧失败时把这一轮完整收掉
      * @details 只停定时器的话，取声的 ffmpeg 还在写 wav、临时帧目录留着，state() 停在录制中，
      *          下一轮会被「上一轮还没收尾」拦住。判据落在三处：状态回空闲、帧目录没了、下一轮能开。
