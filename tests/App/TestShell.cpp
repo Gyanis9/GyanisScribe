@@ -2,16 +2,24 @@
 #include "App/TrayController.h"
 
 #include "Base/Text.h"
+#include "Platform/IPlatformIntegration.h"
 #include "Platform/PlatformCapabilities.h"
+#include "Core/Settings/SettingsStore.h"
 #include "Core/Settings/SettingsKeys.h"
 #include "Gui/Resources/IconProvider.h"
+#include "Gui/Theme/ThemeManager.h"
 
 #include <gtest/gtest.h>
 
+#include <QAction>
+#include <QApplication>
+#include <QMenu>
 #include <QString>
 #include <QStringList>
 
 #include <array>
+#include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -32,9 +40,60 @@ using GyanisScribe::App::visibleTrayMenuEntries;
 using GyanisScribe::Platform::PlatformCapabilities;
 using GyanisScribe::Gui::IconProvider;
 using GyanisScribe::Gui::ThemeKind;
+using GyanisScribe::App::TrayController;
+using GyanisScribe::Core::SettingsStore;
+using GyanisScribe::Gui::ThemeManager;
 
 namespace
 {
+    /// 托盘热键用例用的最小平台替身：只给能力表与显示名，动作接口一律回绝
+    class TrayPlatformStub final : public GyanisScribe::Platform::IPlatformIntegration
+    {
+    public:
+        [[nodiscard]] PlatformCapabilities capabilities() const noexcept override
+        {
+            PlatformCapabilities table;
+            table.globalHotkeys   = true;
+            table.windowDiscovery = true;
+            return table;
+        }
+
+        [[nodiscard]] QString displayName() const override
+        {
+            return QStringLiteral("测试替身");
+        }
+
+        [[nodiscard]] std::unique_ptr<GyanisScribe::Platform::IHotkeyBackend> createHotkeyBackend() override
+        {
+            return {};
+        }
+
+        [[nodiscard]] GyanisScribe::Base::Expected<GyanisScribe::Platform::ForegroundWindow> foregroundWindow() const override
+        {
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::PlatformUnsupported, "测试替身不演取前台窗口这一项"});
+        }
+
+        [[nodiscard]] GyanisScribe::Base::Expected<bool> autostartEnabled() const override
+        {
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::PlatformUnsupported, "测试替身不演开机启动这一项"});
+        }
+
+        [[nodiscard]] GyanisScribe::Base::Expected<void> setAutostart(bool) override
+        {
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::PlatformUnsupported, "测试替身不演开机启动这一项"});
+        }
+
+        [[nodiscard]] GyanisScribe::Base::Expected<std::vector<GyanisScribe::Platform::ScreenWindow>> screenWindows() const override
+        {
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::PlatformUnsupported, "测试替身不演枚举窗口这一项"});
+        }
+
+        [[nodiscard]] GyanisScribe::Base::Expected<std::vector<QRect>> elementChainAtPoint(const QPoint &, const std::vector<quintptr> &) const override
+        {
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::PlatformUnsupported, "测试替身不演界面元素这一项"});
+        }
+    };
+
     /// 表里出现过的动作，用来查「同一个动作被列两次」
     std::vector<TrayAction> actionsInTable()
     {
@@ -196,6 +255,87 @@ TEST(TrayMenuCapabilities, DropsThroughEscapeOnlyWhenThePlatformCannotGoThrough)
     EXPECT_TRUE(hasThroughItem(granted)) << "平台做得到穿透，菜单里却没有这条出口";
     EXPECT_FALSE(hasThroughItem(denied)) << "平台做不到，留着它就是给用户一条按了没用的项";
     EXPECT_EQ(denied.size(), granted.size() - 1) << "过滤这条不该顺带摘掉别的项目";
+}
+
+/**
+ * @brief 托盘菜单热键用例的装置：菜单与主题管理器各要一个应用对象，一套用例共用一个
+ * @details argv 与 argc 的缓冲要有静态存储期：Qt 只存指针不拷贝。
+ */
+class TrayMenuFixture : public ::testing::Test
+{
+protected:
+    static void SetUpTestSuite()
+    {
+        static int   argumentCount  = 1;
+        static char  argumentZero[] = "TestShell";
+        static char *arguments[]    = {argumentZero, nullptr};
+        application                 = std::make_unique<QApplication>(argumentCount, arguments);
+    }
+
+    static void TearDownTestSuite()
+    {
+        application.reset();
+    }
+
+    static std::unique_ptr<QApplication> application;
+};
+
+std::unique_ptr<QApplication> TrayMenuFixture::application;
+
+/**
+ * @brief 钉住热键设置改了之后托盘菜单当场换上新提示
+ * @details 菜单上那一行快捷键提示是 buildMenu 拍下的快照；不在配置变更时重摆，
+ *          设置页改完热键要等换主题或重启才看得到新值。这里按离屏可走的公开接缝
+ *          自建菜单，改配置后同时核对动作文字、悬停提示与菜单项数没有翻倍。
+ */
+TEST_F(TrayMenuFixture, HotkeySettingChangeRefreshesTrayMenuHints)
+{
+    const auto        ini = std::filesystem::temp_directory_path() / "GyanisScribe-TrayMenu-hotkey-refresh.ini";
+    std::error_code   ignored;
+    std::filesystem::remove(ini, ignored);
+    SettingsStore     settings{ini};
+    ThemeManager      theme{settings};
+    IconProvider      icons;
+    TrayPlatformStub  platform;
+    TrayController    tray{icons, theme, settings, platform};
+
+    QMenu   menu;
+    const QStringList screenNames{QStringLiteral("DISPLAY1"), QStringLiteral("DISPLAY2")};
+    tray.buildMenu(menu, screenNames);
+
+    const auto findCapture = [&menu]() -> QAction *
+    {
+        for (QAction *action: menu.actions())
+        {
+            if (action->text().startsWith(QStringLiteral("截图\t")))
+            {
+                return action;
+            }
+        }
+        return nullptr;
+    };
+
+    QAction *capture = findCapture();
+    ASSERT_NE(capture, nullptr) << "菜单里找不到带快捷键提示的截图项";
+    const int actionsBefore = menu.actions().size();
+    EXPECT_EQ(capture->text(), QStringLiteral("截图\tCtrl+Alt+A"));
+
+    ASSERT_TRUE(settings.setValue(GyanisScribe::Core::kHotkeyCapture, QStringLiteral("Ctrl+Shift+9")).has_value());
+
+    QAction *refreshed = findCapture();
+    ASSERT_NE(refreshed, nullptr) << "配置变更后菜单里没有截图项了";
+    EXPECT_EQ(refreshed->text(), QStringLiteral("截图\tCtrl+Shift+9")) << "改完热键，托盘菜单文字还是旧组合";
+    EXPECT_EQ(refreshed->toolTip(), QStringLiteral("快捷键：Ctrl+Shift+9，可在设置页修改")) << "改完热键，托盘菜单悬停提示还是旧组合";
+    EXPECT_EQ(menu.actions().size(), actionsBefore) << "重摆菜单时多出或丢了条目";
+
+    // 不归热键管的键不该惊动菜单：改完别的配置仍是同一份内容
+    ASSERT_TRUE(settings.setValue(GyanisScribe::Core::kThemeMode, QStringLiteral("Dark")).has_value());
+    QAction *afterTheme = findCapture();
+    ASSERT_NE(afterTheme, nullptr);
+    EXPECT_EQ(afterTheme->text(), QStringLiteral("截图\tCtrl+Shift+9"));
+    EXPECT_EQ(menu.actions().size(), actionsBefore);
+
+    std::filesystem::remove(ini, ignored);
 }
 /**
  * @brief 钉住托盘悬停提示里的贴图张数

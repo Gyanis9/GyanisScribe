@@ -139,6 +139,10 @@ namespace GyanisScribe::App
     {
     }
 
+    UpdateChecker::UpdateChecker(QNetworkAccessManager *network, QObject *parent) : QObject(parent), m_network(network)
+    {
+    }
+
     UpdateChecker::~UpdateChecker()
     {
         if (m_reply != nullptr)
@@ -172,6 +176,10 @@ namespace GyanisScribe::App
         QObject::connect(reply, &QNetworkReply::finished, this,
                          [this, reply]
                          {
+                             // 先摘下再通知：槽里 isRunning() 要看这一条已经收场，当场再点一次 check()
+                             // 也不能被还在飞的那一份旧值挡回去。槽里可能已经发出了下一条新的请求，
+                             // 所以 m_reply 只在这里清一次，emit 之后不再回头碰它
+                             m_reply = nullptr;
                              if (reply->error() != QNetworkReply::NoError)
                              {
                                  // 英文原文只进日志：界面上那行要给中文原因与下一步做法

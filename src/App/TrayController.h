@@ -14,6 +14,7 @@
 
 #include <QList>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 
@@ -222,12 +223,20 @@ namespace GyanisScribe::App
          */
         void onActivated(QSystemTrayIcon::ActivationReason reason);
 
+        /**
+         * @brief 按当前配置重摆菜单里的动作与快捷键提示
+         * @param menu 要重摆的菜单，所有权仍在调用方
+         * @details 先收走旧的子菜单再 clear：clear() 只摘动作，子菜单挂在 target 上不先收走会越积越多
+         */
+        void rebuildMenu(QMenu &menu);
+
         GyanisScribe::Gui::IconProvider &m_icons;                   ///< 图标供给器，不拥有
         GyanisScribe::Gui::ThemeManager &m_theme;                   ///< 主题管理器，不拥有
         Core::ISettingsStore            &m_settings;                ///< 配置存储，不拥有
         Platform::IPlatformIntegration  &m_integration;             ///< 平台能力来源，决定菜单放不放哪几项，不拥有
         QSystemTrayIcon                 *m_icon = nullptr;          ///< 托盘图标，父对象是本控制器
         std::unique_ptr<QMenu>           m_menu;                    ///< 右键菜单：QSystemTrayIcon 不接管菜单所有权，由本类持有
+        QPointer<QMenu>                  m_builtMenu;               ///< 最近一次 buildMenu 摆过的菜单，配置变更时只重摆它，不拥有
         int                              m_pinCount        = 0;     ///< 现在挂着的贴图张数，只用于悬停提示
         int                              m_recordedSeconds = -1;    ///< 已录秒数，负数表示没在录
         bool                             m_recordingPaused = false; ///< 录制是否停在暂停那一档

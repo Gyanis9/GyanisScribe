@@ -103,6 +103,13 @@ namespace GyanisScribe::App
          */
         explicit UpdateChecker(QObject *parent = nullptr);
 
+        /**
+         * @brief 用给定的网络入口构造检查器，供用例换上一只离线替身
+         * @param network 网络入口，所有权仍归使用方，寿命必须盖过本对象
+         * @param parent Qt 父对象
+         */
+        explicit UpdateChecker(QNetworkAccessManager *network, QObject *parent = nullptr);
+
         /// 析构：把还在飞的请求收掉
         ~UpdateChecker() override;
 
@@ -121,7 +128,7 @@ namespace GyanisScribe::App
         void finished(const GyanisScribe::App::UpdateVerdict &verdict);
 
     private:
-        QNetworkAccessManager  *m_network = nullptr; ///< 网络入口，随本对象析构
+        QNetworkAccessManager  *m_network = nullptr; ///< 网络入口；默认构造里归本对象，注入构造里不拥有
         QPointer<QNetworkReply> m_reply;             ///< 正在飞的那一条，重入与析构都要看它
     };
 

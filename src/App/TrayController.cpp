@@ -163,6 +163,16 @@ namespace GyanisScribe::App
         // 换主题时把托盘图标与菜单重取一遍：这两样都是 install() 里按当前描边色拍的快照，
         // 不重取的话深色档留着深色描边，等于托盘图标看不见（install() 开头就 clear 菜单，可重复调）
         QObject::connect(&m_theme, &Gui::ThemeManager::themeChanged, this, [this] { install(); });
+        // 热键改了不用等换主题或重启：菜单上那一行快捷键提示是 buildMenu 拍下的快照，
+        // 重建一次才有新值。自定义热键也在 Hotkey/ 前缀下，一起覆盖
+        QObject::connect(&m_settings, &Core::ISettingsStore::valueChanged, this,
+                         [this](const QString &key)
+                         {
+                             if (m_builtMenu != nullptr && key.startsWith(QStringLiteral("Hotkey/")))
+                             {
+                                 rebuildMenu(*m_builtMenu);
+                             }
+                         });
     }
 
     TrayController::~TrayController()
@@ -194,20 +204,7 @@ namespace GyanisScribe::App
         // 菜单图标跟主题重取；托盘本身是固定色品牌图
         m_icons.setTintColor(m_theme.iconTint());
 
-        // clear() 只摘动作，子菜单是 QObject 且挂在 target 上：不先收走，每重跑一次 install()
-        // 就留下一棵没人引用的菜单树（多屏「整屏截图」每次都会新造一个子菜单）
-        const auto staleMenus = m_menu->findChildren<QMenu *>();
-        for (QMenu *stale: staleMenus)
-        {
-            stale->deleteLater();
-        }
-        m_menu->clear();
-        QStringList screenNames;
-        for (const auto *screen: QGuiApplication::screens())
-        {
-            screenNames.append(screen->name());
-        }
-        buildMenu(*m_menu, screenNames);
+        rebuildMenu(*m_menu);
 
         m_icon->setIcon(trayIcon());
         m_icon->setToolTip(trayTooltip(m_pinCount, m_recordedSeconds, m_recordingPaused, rewindStatusText(m_rewindEnabled, m_rewindPaused, m_rewindReason)));
@@ -222,8 +219,28 @@ namespace GyanisScribe::App
         return m_icons.brandIcon();
     }
 
+    void TrayController::rebuildMenu(QMenu &menu)
+    {
+        // clear() 只摘动作，子菜单是 QObject 且挂在 target 上：不先收走，每重跑一次
+        // 就留下一棵没人引用的菜单树（多屏「整屏截图」每次都会新造一个子菜单）
+        const auto staleMenus = menu.findChildren<QMenu *>();
+        for (QMenu *stale: staleMenus)
+        {
+            stale->deleteLater();
+        }
+        menu.clear();
+        QStringList screenNames;
+        for (const auto *screen: QGuiApplication::screens())
+        {
+            screenNames.append(screen->name());
+        }
+        buildMenu(menu, screenNames);
+    }
+
     void TrayController::buildMenu(QMenu &menu, const QStringList &screenNames)
     {
+        // 记下这棵菜单：配置里的快捷键变了要重摆的就是它（托盘与用例自建的菜单都算）
+        m_builtMenu = &menu;
         auto menuFont = menu.font();
         menuFont.setPointSize(GyanisScribe::Gui::kMenuTextPointSize);
         menu.setFont(menuFont);
