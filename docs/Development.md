@@ -12,17 +12,17 @@
 | CMake | ≥ 3.28 | — |
 | Ninja | — | 生成器 |
 | Conan | 2 | 依赖：spdlog 1.17.0、GoogleTest 1.17.0、zxing-cpp 3.1.1（二维码与条形码识别后端）；OCR 模型与 ONNX Runtime 随仓库 vendored，不经 Conan |
-| Qt | 6.11，含 Core / Gui / Widgets / Concurrent / Svg / Network / PrintSupport | 使用 msvc2022_64 套件；LinguistTools 组件可选，安装后才使用 `lrelease` 生成语言包，缺失时整条跳过 |
+| Qt | 6.12.0，含 Core / Gui / Widgets / Concurrent / Svg / Network / PrintSupport 与 LinguistTools | 使用 msvc2022_64 套件；LinguistTools 必需：仓库存在 `.ts` 而找不到 `Qt6::lrelease` 时配置直接 FATAL_ERROR（不再静默跳过 `.qm` 生成） |
 | Python | 3 | 静态门禁脚本 |
 | ffmpeg | 官方静态构建（gyan.dev） | 打包时需要：`scripts/FetchFfmpeg.ps1` 按钉好的 URL 与 SHA-256 取到 `vendor/Ffmpeg/`；开发期 `PATH` 上有一份也可 |
-| NSIS | — | 可选，仅在构建安装器时需要 |
+| NSIS | 3 | 生成安装器必需；`scripts/WindowsPackage.ps1` 找不到 `makensis.exe` 直接失败，不再 `[skip]` 出半成品 |
 
 机器相关的路径只出现在 `scripts/WindowsBuild.bat` 中，工程不写死绝对路径。
 
 ### Windows
 
 ```bat
-set QTDIR=G:\Tools\Qt\6.11.1\msvc2022_64
+set QTDIR=G:\Tools\Qt\6.12.0\msvc2022_64
 scripts\WindowsBuild.bat release
 build\release\bin\GyanisScribe.exe --selftest
 ```
@@ -55,11 +55,11 @@ VC++ 运行库随包分发。可执行体导入 `MSVCP140.dll` 与 `VCRUNTIME140
 
 安装器的卸载登记除名称、版本与发布者外，另写 `DisplayIcon`、`EstimatedSize`、`URLInfoAbout` 与 `InstallLocation`：图标取自可执行体自身的资源，占用由安装时的 `${GetSize}` 现算，主页指向仓库。缺这四条的后果分别是「设置 → 应用」里没有图标、不显示占用、点不出主页、看不到安装位置。
 
-注册表写在 32 位视图（`WOW6432Node`）：安装器是 32 位进程，`HKLM\Software\…` 默认落进重定向视图。`InstallDirRegKey` 与 `WriteRegStr` 读写的是同一个视图，升级能原地复用安装目录；「设置 → 应用」两个视图都枚举，条目照常显示，所以脚本没有加 `SetRegView 64`，`reg query` 复核时要写 `/reg:32`。
+注册表写在 32 位视图（`WOW6432Node`）：安装器是 32 位进程，`HKLM\Software\…` 默认落进重定向视图。「设置 → 应用」两个视图都枚举，条目照常显示，所以脚本没有加 `SetRegView 64`，`reg query` 复核时要写 `/reg:32`。安装脚本不使用 `InstallDirRegKey` 从注册表继承安装目录：目标目录由目录页的默认值 `$PROGRAMFILES64\GyanisScribe` 或用户选择决定，安装与卸载都先校验它非空、为 `X:\…\GyanisScribe` 形式且不在系统/临时目录内，再按 `install-manifest.txt` 逐文件操作，不再整目录递归删除。
 
 入口按全机建：`InstallDir` 在 `$PROGRAMFILES64` 下，`SetShellVarContext` 默认却是 `current`，只给执行安装的那个用户建快捷方式，同一台机器换个用户登录就找不到入口。安装段因此用 `SetShellVarContext all`，`$SMPROGRAMS` 与 `$DESKTOP` 解析到 `ProgramData` 与 `Public`；卸载段先按全机删一遍，再切回 `current` 删一遍——0.1.0 把入口建在用户目录里，少了这一步会留下指向空目录的入口。安装段同样先按 `current` 清一遍，从那一版升级上来桌面与开始菜单才各只有一个「智录」。
 
-上述测量早先针对更换 OCR 载荷之前的版本；换载荷之后按同一路数复测过：把安装器静默装到 `C:\Program Files\GyanisScribe`（全机入口），装完 60 个文件，把 `PATH` 收窄到只剩 `System32` 后跑 `--selftest`，退出码 0，日志里是「智录 0.1.1 启动」与「文字识别后端 PaddleOCR 就绪」；`ffmpeg.exe -version` 退出码同样 0。随后 `Uninstaller.exe /S` 退出码 0，安装目录、两条注册表键与四条快捷方式全清。
+上述测量早先针对更换 OCR 载荷之前的版本；换载荷之后按同一路数复测过：把安装器静默装到 `C:\Program Files\GyanisScribe`（全机入口），把 `PATH` 收窄到只剩 `System32` 后跑 `--selftest`，退出码 0，日志里是「智录 0.1.1 启动」与「文字识别后端 PaddleOCR 就绪」；`ffmpeg.exe -version` 退出码同样 0。随后 `Uninstaller.exe /S` 退出码 0，安装目录、两条注册表键与四条快捷方式全清。这是 0.1.1（当时装完 60 个文件）的实测记录；0.1.2 的包为 59 个文件，安装器已改为按清单卸载并新增路径/进程守卫，新版装—升级—卸流程需按上面的方法重新实跑验收。
 
 当前 `scripts/WindowsPackage.ps1` 部署的是 `ppocr/` 三件模型与 `onnxruntime.dll`（随包清单以该脚本为准）。
 
@@ -107,12 +107,14 @@ GYANISSCRIBE_AUDIO_DEVICE=@device_cm_{...}\wave_{...} # 取声端到端（需使
 
 ### 静态门禁
 
-三条不编译源码的静态门禁作为 ctest 用例注册在 `tests/Style/`：
+四条不编译源码的静态门禁作为 ctest 用例注册在 `tests/Style/`：缺 Python（可传 `-DPYTHON3_EXECUTABLE=<路径>`）时配置直接失败，不再只发 WARNING。
+
 
 | 用例 | 钉住的内容 |
 | --- | --- |
 | `Style.QtStringPlaceholders` | `QString` 占位符不得混用 `{}` 与 `%1`。混用在编译期无声，运行时会把「选择{}的目录」原样展示给用户 |
 | `Style.TranslationCatalog` | 源码中每一条走 `uiText` 的文案都必须在 `.ts` 中有非空译文（`uiText("…")` 字面量、表行标签、按位置对齐的档位标签数组三形均计入），否则英文档下会静默显示中文 |
+| `Style.CopyStyle` | 界面文案体例：正式书面语、术语统一、禁止口语词、感叹号与表情符号 |
 | `Style.SourceConventions` | 五项：路径不得按窄串交给第三方库；按枚举分派的开关须覆盖每个值（MSVC 与 GCC 的默认告警均不报告此类漏项）；声明出的信号须有接收方；`src/` 顶层只允许七个模块目录；仓库根顶层目录一律小写（详见脚本头部的五条判据） |
 
 ### clang-tidy
@@ -275,7 +277,7 @@ Windows、2560×1440 单屏、dpr 1.0；门禁参数为 `GYANISSCRIBE_REWIND_GAT
 4. 新增功能必须附带用例，`tests/` 的目录结构逐级镜像 `src/`。每条用例须说明其钉住的行为，并且可失败：将实现改回缺陷行为，确认该用例失败后再提交。
 5. 提交信息使用中文说明「为什么」而非「做了什么」，一次提交只讲一件事，格式为约定式提交 `<类型>[(范围)]: <描述>`（类型取 `feat`、`fix`、`refactor`、`perf`、`test`、`docs`、`build`、`chore`）。
 
-规范要点如下（需求原文已迁至仓外 `GyanisScribe-Reports/`；可运行的判据见 `tests/Style/` 三条门禁）：
+规范要点如下（需求原文已迁至仓外 `GyanisScribe-Reports/`；可运行的判据见 `tests/Style/` 四条门禁）：
 
 - 文件与类名使用 PascalCase，接口加 `I` 前缀，函数使用 camelCase，成员加 `m_` 前缀，常量加 `k` 前缀，标识符不使用缩写。
 - 声明处写中文 Doxygen 注释，重写的方法须独立写全；实现体在分支、状态流转、加锁与魔法数字处写中文 `//` 注释。注释只保留「为什么」，不写实现历史，也不写「旧实现如何、现在如何」。

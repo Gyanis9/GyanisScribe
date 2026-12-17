@@ -6,7 +6,7 @@
 
 | 组件 | 版本 | 许可证 | 用途 | 分发方式 |
 | --- | --- | --- | --- | --- |
-| Qt 6（Core / Gui / Widgets / Concurrent / Svg / Network） | 6.11.1 | LGPL-3.0（或商业授权） | 界面、图像、SVG 图标、文字识别工作线程、本地套接字 | 动态链接 DLL |
+| Qt 6（Core / Gui / Widgets / Concurrent / Svg / Network / PrintSupport） | 6.12.0 | LGPL-3.0（或商业授权） | 界面、图像、SVG 图标、文字识别工作线程、本地套接字 | 动态链接 DLL |
 | spdlog | 由 `conandata.yml` 钉住 | MIT | 日志 | 静态或动态链接，由 Conan 决定 |
 | GoogleTest | 由 `conandata.yml` 钉住 | BSD-3-Clause | 单元测试 | 仅进入测试可执行体，不随产品分发 |
 | zxing-cpp | 3.1.1（由 `conandata.yml` 钉住） | Apache-2.0 | 二维码与条形码识别 | 静态链接，许可证正文见 `licenses/Zxing-Apache-2.0.txt` |
@@ -61,10 +61,10 @@ Qt 采用 LGPL-3.0 的「动态链接 + 可替换」路线：用户获得的是 
 - 随包内容由 `scripts/WindowsPackage.ps1` 准备，缺少任一件即中止打包，包含：
   - `LICENSE.txt`：本软件的最终用户许可协议，安装器的许可页即为该文件。
   - `licenses/` 下各第三方许可证正文。
-  - `README.md` 与 `docs/` 下的三份参考页（ThirdPartyLicenses、OcrBackends、UiStyleGuide）；内部需求文档不随包分发。
+  - `README.md` 与 `docs/` 下的三份参考页（UserGuide、OcrBackends、ThirdPartyLicenses）；开发说明、路线图与内部需求文档不随包分发。
   - Qt 运行时与插件、英文语言包 `.qm`、`ppocr/`（检测、识别与字表三件）、`onnxruntime.dll`、`ffmpeg.exe`，以及 VC++ 运行库五份（与可执行体同目录）。
 - VC++ 运行库不附带许可证正文文件。本机工具链的 Redist 目录中没有可 vendored 的正文（实测 `find … -iname "*license*"` 无命中），再分发条款允许随应用分发运行库，但未提供可复制的文本。因此该项仅在本页记录条款依据与取件路径，不编造 URL，也不将 Visual Studio 的最终用户许可协议整份放入安装包。
-- `licenses/` 中的正文均已 vendored 入库，打包不依赖联网取件。URL 全部钉到具体版本；缺件或取回内容不是许可证时，由 `scripts/FetchLicenses.ps1` 重新获取。该脚本按每份许可证的标记行判断内容，因此「下载失败留下的 404 页面」会被识别为缺陷，而不是看似正常的文件。
+- `licenses/` 中的正文均已 vendored 入库，打包不依赖联网取件。URL 全部钉到具体版本，每份正文同时钉死 SHA-256；已有文件与重新取回的文件都按哈希与标记行双重校验，不匹配即失败。缺件或取回内容不是 pinned 许可证时，由 `scripts/FetchLicenses.ps1` 重新获取；「下载失败留下的 404 页面」或只含同样标题的截断文件都会被识别为缺陷。
 
 各组件与许可证正文的对应关系如下：
 
