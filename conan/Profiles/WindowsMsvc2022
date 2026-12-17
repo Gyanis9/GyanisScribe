@@ -1,4 +1,4 @@
-# Windows（MSVC + Qt 6.11）侧的 Conan 档位。
+# Windows（MSVC + Qt 6.12）侧的 Conan 档位。
 # 消费者是 scripts/WindowsBuild.bat：它把 -DCONAN_HOST_PROFILE 指到这份文件，
 # 于是 conan_provider 在 configure 期用这一档解析依赖，而不是走「default + auto-cmake」——
 # 后者会在每个构建树里现生成一份 conan_host_profile（看不见的产物，随 CMake 变量飘）。

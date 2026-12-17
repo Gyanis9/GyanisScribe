@@ -23,6 +23,8 @@ jobs:
       # 关掉 pip 的进度条与 conan 的动画：CI 日志里这两样只有噪音
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       CONAN_NON_INTERACTIVE: "1"
+      # Conan 版本钉死：不钉的话 pip 每次都可能换解析器/包 ID 规则，缓存键也随之失真
+      CONAN_VERSION: "2.34.0"
 
     steps:
       - uses: actions/checkout@v4
@@ -30,8 +32,8 @@ jobs:
       - name: 装 Qt
         uses: jurplel/install-qt-action@v4
         with:
-          # 与开发机同一档；版本号写在这里是刻意的：换 Qt 时本机与 CI 一起改
-          version: 6.11.1
+          # 与开发机同一档（WindowsPackage.ps1 默认 QTDIR 与 docs/Development.md 同步写 6.12.0）
+          version: 6.12.0
           arch: win64_msvc2022_64
           # qwebp 插件在 qtimageformats 这个 addon 里（默认档不带），而 DeployQtRuntime 要把它
           # 跟 Qt 运行库一起拷进 bin/——开发机装的是完整 Qt 所以一直没暴露，CI 上少了它就拷失败
@@ -46,19 +48,13 @@ jobs:
       - name: 装 Conan 2 与 Ninja
         shell: pwsh
         run: |
-          python -m pip install --upgrade "conan>=2,<3"
+          python -m pip install --upgrade "conan==${{ env.CONAN_VERSION }}"
           choco install ninja --no-progress -y
           conan --version
           cmake --version
           ninja --version
 
-      - name: 缓存 Conan 包（键里带 conandata 与档位，依赖一改就重建）
-        uses: actions/cache@v4
-        with:
-          path: ~/.conan2/p
-          key: conan-${{ runner.os }}-${{ hashFiles('conandata.yml', 'conanfile.py', 'conan/Profiles/WindowsMsvc2022') }}
-
-      - name: 解析 MSVC 的 vcvars64（本机脚本里这一行是写死的，CI 上按 vswhere 找）
+      - name: 解析 MSVC 的 vcvars64 与工具链版本（本机脚本里这一行是写死的，CI 上按 vswhere 找）
         shell: pwsh
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
@@ -66,8 +62,17 @@ jobs:
           if (-not $vsPath) { throw "这台 runner 上找不到带 C++ 工具的 Visual Studio" }
           $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
           if (-not (Test-Path $vcvars)) { throw "找不到 vcvars64：$vcvars" }
+          $toolset = (Get-ChildItem -LiteralPath (Join-Path $vsPath "VC\Tools\MSVC") -Directory | Sort-Object { [version]$_.Name } | Select-Object -Last 1).Name
+          if (-not $toolset) { throw "找不到 MSVC 工具链版本目录" }
           "VCVARS=$vcvars" >> $env:GITHUB_ENV
-          Write-Host "vcvars64 = $vcvars"
+          "MSVC_TOOLSET_VERSION=$toolset" >> $env:GITHUB_ENV
+          Write-Host "vcvars64 = $vcvars, MSVC toolset = $toolset"
+
+      - name: 缓存 Conan 包（键里带 conandata、档位、MSVC 工具链与 Conan 版本）
+        uses: actions/cache@v4
+        with:
+          path: ~/.conan2/p
+          key: conan-${{ runner.os }}-msvc-${{ env.MSVC_TOOLSET_VERSION }}-conan-${{ env.CONAN_VERSION }}-${{ hashFiles('conandata.yml', 'conanfile.py', 'conan/Profiles/WindowsMsvc2022') }}
 
       - name: 准备 Conan 档位（只换编译器版本那一行）
         shell: pwsh
@@ -106,6 +111,7 @@ jobs:
     env:
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       CONAN_NON_INTERACTIVE: "1"
+      CONAN_VERSION: "2.34.0"
 
     steps:
       - uses: actions/checkout@v4
@@ -113,7 +119,7 @@ jobs:
       - name: 装 Qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: 6.11.1
+          version: 6.12.0
           arch: win64_msvc2022_64
           cache: true
           # 与 debug job 同一处补偿，理由写在那一步里（6.11 起 Qt 仓库目录改布局，3.3.0 认不出）
@@ -122,19 +128,13 @@ jobs:
       - name: 装 Conan 2、Ninja 与 LLVM
         shell: pwsh
         run: |
-          python -m pip install --upgrade "conan>=2,<3"
+          python -m pip install --upgrade "conan==${{ env.CONAN_VERSION }}"
           choco install ninja --no-progress -y
           choco install llvm --no-progress -y
           conan --version
           clang-tidy --version
 
-      - name: 缓存 Conan 包（键里带 conandata 与档位，依赖一改就重建）
-        uses: actions/cache@v4
-        with:
-          path: ~/.conan2/p
-          key: conan-${{ runner.os }}-${{ hashFiles('conandata.yml', 'conanfile.py', 'conan/Profiles/WindowsMsvc2022') }}
-
-      - name: 解析 MSVC 的 vcvars64
+      - name: 解析 MSVC 的 vcvars64 与工具链版本
         shell: pwsh
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
@@ -142,7 +142,16 @@ jobs:
           if (-not $vsPath) { throw "这台 runner 上找不到带 C++ 工具的 Visual Studio" }
           $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
           if (-not (Test-Path $vcvars)) { throw "找不到 vcvars64：$vcvars" }
+          $toolset = (Get-ChildItem -LiteralPath (Join-Path $vsPath "VC\Tools\MSVC") -Directory | Sort-Object { [version]$_.Name } | Select-Object -Last 1).Name
+          if (-not $toolset) { throw "找不到 MSVC 工具链版本目录" }
           "VCVARS=$vcvars" >> $env:GITHUB_ENV
+          "MSVC_TOOLSET_VERSION=$toolset" >> $env:GITHUB_ENV
+
+      - name: 缓存 Conan 包（键里带 conandata、档位、MSVC 工具链与 Conan 版本）
+        uses: actions/cache@v4
+        with:
+          path: ~/.conan2/p
+          key: conan-${{ runner.os }}-msvc-${{ env.MSVC_TOOLSET_VERSION }}-conan-${{ env.CONAN_VERSION }}-${{ hashFiles('conandata.yml', 'conanfile.py', 'conan/Profiles/WindowsMsvc2022') }}
 
       - name: 准备 Conan 档位（只换编译器版本那一行）
         shell: pwsh
