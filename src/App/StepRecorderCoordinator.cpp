@@ -338,7 +338,8 @@ namespace GyanisScribe::App
 
         const auto captured = m_dependencies.captureSource.grabScreen(QString{});
 
-        if (hudVisible)
+        // 抓屏期间可能已经停止录制：控制条只在仍在录时恢复，不能把收场时藏掉的控制条重新亮出来
+        if (hudVisible && m_recording)
         {
             m_hud->show();
         }

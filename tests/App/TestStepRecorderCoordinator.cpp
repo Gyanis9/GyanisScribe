@@ -1083,6 +1083,32 @@ TEST_F(StepRecorderCoordinatorFixture, ManualStepFromReviewUsesTheCaptureLambda)
     EXPECT_EQ(list->count(), 2);
 }
 
+/// 停录后补步抓屏期间控制条即便还亮着，也不该在抓完后被重新摆回屏幕
+TEST_F(StepRecorderCoordinatorFixture, ManualStepDoesNotResurrectHudWhenNotRecording)
+{
+    auto coordinator = makeCoordinator();
+    coordinator->toggleRecording();
+    m_source->emitClick(kClickPoint);
+    coordinator->flushPendingForTesting();
+    coordinator->toggleRecording();
+    ASSERT_FALSE(coordinator->isRecording());
+    auto *review = coordinator->reviewWindowForTesting();
+    ASSERT_NE(review, nullptr);
+    auto *hud = coordinator->hudForTesting();
+    ASSERT_NE(hud, nullptr);
+    ASSERT_FALSE(hud->isVisible());
+
+    // 模拟抓屏入口看到控制条还可见的瞬间：录制已经停了，抓完后不能再把它亮出来
+    hud->show();
+    ASSERT_TRUE(hud->isVisible());
+    review->addManualStepForTesting();
+
+    EXPECT_FALSE(coordinator->isRecording());
+    EXPECT_FALSE(hud->isVisible()) << "已停录时补步抓屏不能把控制条重新显示出来";
+    EXPECT_EQ(coordinator->stepCount(), 2);
+    EXPECT_TRUE(review->isVisible());
+}
+
 /// 放弃后清掉临时截图、协调器放掉引用，审核窗自己销毁
 TEST_F(StepRecorderCoordinatorFixture, DiscardCleansTempAndClosesReview)
 {
