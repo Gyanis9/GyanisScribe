@@ -16,6 +16,7 @@
 #include <QGuiApplication>
 #include <QSysInfo>
 #include <QWidget>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <format>
 #include <utility>
@@ -26,15 +27,23 @@ namespace GyanisScribe::App
     BugReportCoordinator::BugReportCoordinator(GyanisScribe::Core::ISettingsStore &settings, GyanisScribe::Platform::IPlatformIntegration &integration, QObject *parent) :
         QObject(parent), m_settings(settings), m_integration(&integration), m_barcodeReader([](const QImage &image) { return GyanisScribe::Plugins::readBarcodes(image); })
     {
+        QObject::connect(&m_barcodeWatcher, &QFutureWatcher<BarcodeOutcome>::finished, this, [this] { handleBarcodeFinished(); });
     }
 
     BugReportCoordinator::BugReportCoordinator(GyanisScribe::Core::ISettingsStore &settings, std::unique_ptr<GyanisScribe::Core::IOcrEngine> engine, BarcodeReader barcodeReader,
                                                QObject *parent) :
         QObject(parent), m_settings(settings), m_injectedEngine(std::move(engine)), m_barcodeReader(std::move(barcodeReader))
     {
+        QObject::connect(&m_barcodeWatcher, &QFutureWatcher<BarcodeOutcome>::finished, this, [this] { handleBarcodeFinished(); });
     }
 
-    BugReportCoordinator::~BugReportCoordinator() = default;
+    BugReportCoordinator::~BugReportCoordinator()
+    {
+        // 先拆回接的线再等：等待期间码识别结果落地的话，finished 会打在正在析构的对象上
+        // 任务体只持有码识别函数的副本与图的读数，不碰本对象，所以等到它返回即可
+        QObject::disconnect(&m_barcodeWatcher, nullptr, this, nullptr);
+        m_barcodeWatcher.waitForFinished();
+    }
 
     void BugReportCoordinator::openReport(QImage reportImage, QImage detectionImage, GyanisScribe::Core::BugReport::BugReportCaptureContext context, QWidget *parent)
     {
@@ -93,9 +102,12 @@ namespace GyanisScribe::App
         // 关掉就自毁，协调器只持 QPointer：下一次打开会重新建一扇，迟到的结果也不会写进已析构的对象
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         m_dialog = dialog;
+        // 新窗新一代：上一扇窗还在飞的码识别结果回来时凭代次认不出这扇窗，不会落进来
+        ++m_generation;
         QObject::connect(dialog, &QObject::destroyed, this,
                          [this]
                          {
+                             ++m_generation;
                              m_dialog          = nullptr;
                              m_dialogKey       = 0;
                              m_queuedDetection = QImage{};
@@ -146,7 +158,12 @@ namespace GyanisScribe::App
 
     bool BugReportCoordinator::isScanningForTesting() const noexcept
     {
-        return (m_scanner != nullptr && m_scanner->isScanning()) || m_inFlightKey != 0;
+        return (m_scanner != nullptr && m_scanner->isScanning()) || m_inFlightKey != 0 || m_runningBarcode.has_value() || m_pendingBarcode.has_value();
+    }
+
+    bool BugReportCoordinator::hasQueuedBarcodeForTesting() const noexcept
+    {
+        return m_pendingBarcode.has_value();
     }
 
     void BugReportCoordinator::ensureScanner()
@@ -200,31 +217,81 @@ namespace GyanisScribe::App
         // 两道对号：这次结果确实是刚发出的那次，且它属于眼前这扇窗；关窗后迟到的结果落不进来
         if (m_dialog && wasLive && key == m_dialogKey)
         {
-            std::vector<QRect> boxes;
             if (m_barcodeReader)
             {
-                if (const auto readings = m_barcodeReader(image); readings)
-                {
-                    boxes.reserve(readings->size());
-                    for (const auto &reading: *readings)
-                    {
-                        const QRect box = reading.matrix ? reading.box.normalized().intersected(image.rect())
-                                                         : GyanisScribe::Core::Privacy::expandBarcodeScanline(reading.box, image.size(), m_scanLogicalSize);
-                        if (!box.isEmpty())
-                        {
-                            boxes.push_back(box);
-                        }
-                    }
-                } else
-                {
-                    // 码识别后端不在场不该拖住文本检测：记下原因，清单里不出现二维码项
-                    GyanisScribe::Base::Logger::warning(std::format("Bug 报告里的二维码识别已跳过：{}", readings.error().message));
-                }
+                // 码识别要整图扫一遍所有码制，耗时随面积长：交给线程池，结果回到界面线程再并进清单
+                startBarcodeScan(image, result);
+                return;
             }
-
-            m_dialog->setScanResult(GyanisScribe::Core::Privacy::detectPii(result, boxes, image.size()));
+            // 没有码识别可跑时不必绕一趟后台：文字结果当场落地
+            m_dialog->setScanResult(GyanisScribe::Core::Privacy::detectPii(result, {}, image.size()));
         }
 
+        startQueuedScan();
+    }
+
+    void BugReportCoordinator::startBarcodeScan(const QImage &image, const GyanisScribe::Core::OcrResult &result)
+    {
+        BarcodeJob job{image, result, m_scanLogicalSize, static_cast<quint64>(image.cacheKey()), m_generation};
+        if (m_runningBarcode.has_value())
+        {
+            // 单飞：同一个时刻只用一条码识别；忙时只攒最新这一条，后到的说了算
+            m_pendingBarcode = std::move(job);
+            return;
+        }
+        launchBarcode(std::move(job));
+    }
+
+    void BugReportCoordinator::launchBarcode(BarcodeJob job)
+    {
+        const QImage image = job.image;
+        m_runningBarcode   = std::move(job);
+        // 码识别函数与图按值带进闭包：整个调用发生在线程池那一边，任务体不碰本对象
+        m_barcodeWatcher.setFuture(QtConcurrent::run([reader = m_barcodeReader, image] { return reader(image); }));
+    }
+
+    void BugReportCoordinator::handleBarcodeFinished()
+    {
+        const BarcodeOutcome outcome = m_barcodeWatcher.result();
+        const auto           job     = std::exchange(m_runningBarcode, std::nullopt);
+
+        // 两道对号：这份码识别属于眼前这扇窗的这一代，且等的就是这张图；关窗或换帧后迟到的结果不落
+        if (job && m_dialog && job->generation == m_generation && job->key == m_dialogKey)
+        {
+            std::vector<QRect> boxes;
+            if (outcome)
+            {
+                boxes.reserve(outcome->size());
+                for (const auto &reading: *outcome)
+                {
+                    // 二维码取夹回图内的码框；一维码给的是细扫描线，按那一轮定格的逻辑尺寸扩张到码体
+                    const QRect box = reading.matrix ? reading.box.normalized().intersected(job->image.rect())
+                                                     : GyanisScribe::Core::Privacy::expandBarcodeScanline(reading.box, job->image.size(), job->logicalSize);
+                    if (!box.isEmpty())
+                    {
+                        boxes.push_back(box);
+                    }
+                }
+            } else
+            {
+                // 码识别后端不在场不该拖住文本检测：记下原因，清单里不出现二维码项
+                GyanisScribe::Base::Logger::warning(std::format("Bug 报告里的二维码识别已跳过：{}", outcome.error().message));
+            }
+
+            m_dialog->setScanResult(GyanisScribe::Core::Privacy::detectPii(job->ocrResult, boxes, job->image.size()));
+        }
+
+        // 攒着的那一条只有在它等的那扇窗还在时才值得再排一趟；过期的不白跑
+        if (m_pendingBarcode && m_dialog && m_pendingBarcode->generation == m_generation && m_pendingBarcode->key == m_dialogKey)
+        {
+            BarcodeJob next = std::move(*m_pendingBarcode);
+            m_pendingBarcode.reset();
+            launchBarcode(std::move(next));
+            return;
+        }
+        m_pendingBarcode.reset();
+
+        // 这一轮的码识别收工后，扫描器空下来才轮到攒下的下一张检测图
         startQueuedScan();
     }
 

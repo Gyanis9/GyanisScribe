@@ -11,9 +11,11 @@
 
 #include "Base/Types.h"
 #include "Core/BugReport/BugReport.h"
+#include "Core/Ocr/OcrTypes.h"
 #include "Gui/BugReport/BugReportDialog.h"
 #include "Plugins/Barcode/BarcodeDecoder.h"
 
+#include <QFutureWatcher>
 #include <QImage>
 #include <QObject>
 #include <QPointer>
@@ -21,6 +23,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class QWidget;
@@ -29,7 +32,6 @@ namespace GyanisScribe::Core
 {
     class IOcrEngine;
     class ISettingsStore;
-    struct OcrResult;
 } // namespace GyanisScribe::Core
 
 namespace GyanisScribe::Platform
@@ -46,7 +48,9 @@ namespace GyanisScribe::App
      * @details 报告窗自己不做识别：本类把截图来源组装成报告里的环境，懒建一个隐私扫描器，
      *          把识别结果与码框交给检测器，再把命中项推进对话框。全链只开一扇窗，
      *          再次打开时就地抬起；扫描结果按请求时那张图的 cacheKey 对号入座，
-     *          关掉旧窗之后迟到的结果不会落进新窗。
+     *          关掉旧窗之后迟到的结果不会落进新窗。码识别交给线程池跑，结果由
+     *          QFutureWatcher 送回界面线程；它带着发起时的窗代次与图 key，
+     *          旧一代的结果即使迟到也不会并进重开的窗。
      *          不接扫描器的 messageForUser：检查状态只落在报告窗里，不再额外弹全局气泡。
      */
     class BugReportCoordinator : public QObject
@@ -78,8 +82,8 @@ namespace GyanisScribe::App
         /**
          * @brief 析构
          * @note 声明在头、定义在 .cpp：扫描器与引擎只前向声明，内联析构会在别的 TU 里对不完整类型求 sizeof
-         * @note 析构会等在飞的识别结束（扫描器的搬运工在析构里等线程池收场）：应用退出路径上有界，
-         *       但不要在界面线程上频繁重建本对象
+         * @note 析构会等在飞的识别结束（扫描器的搬运工在析构里等线程池收场），码识别任务同样会被等到返回：
+         *       应用退出路径上有界，但不要在界面线程上频繁重建本对象
          */
         ~BugReportCoordinator() override;
 
@@ -102,11 +106,30 @@ namespace GyanisScribe::App
 
         /**
          * @brief 当前有没有一次扫描在跑或排着
-         * @return true 表示识别还没回来，或已排进队列
+         * @return true 表示文字识别或码识别还没回来，或已有下一张排进队列
          */
         [[nodiscard]] bool isScanningForTesting() const noexcept;
 
+        /**
+         * @brief 有没有一次码识别正攒着等前一条收工
+         * @return true 表示已有码识别跑在线程池上，最新这一条排进了待跑位
+         */
+        [[nodiscard]] bool hasQueuedBarcodeForTesting() const noexcept;
+
     private:
+        /// 码识别一次的结果类型：成功带回认出的码，失败带回后端原因
+        using BarcodeOutcome = GyanisScribe::Base::Expected<std::vector<GyanisScribe::Plugins::BarcodeReading>>;
+
+        /// 一次等后端回话的码识别：连同它所属的窗代次与那一帧一起带着，结果回来时按它们对号
+        struct BarcodeJob
+        {
+            QImage                        image;             ///< 检测图，码框与它同系
+            GyanisScribe::Core::OcrResult ocrResult;         ///< 同一帧已回来的文字识别结果
+            QSize                         logicalSize;       ///< 那一轮检查的逻辑尺寸，一维码扩张用
+            quint64                       key        = 0;    ///< 检测图的 cacheKey
+            quint64                       generation = 0;    ///< 发起时报告窗的代次
+        };
+
         /// 第一次扫描前把隐私扫描器建起来：引擎按注入或平台能力选一次
         void ensureScanner();
 
@@ -129,6 +152,20 @@ namespace GyanisScribe::App
          */
         void handleScanFailed(const GyanisScribe::Base::Error &error);
 
+        /**
+         * @brief 把码识别交给线程池：手上已有一条在跑时只攒最新这一条
+         * @param image 检测图，码框与它同系；按值带进工作线程
+         * @param result 已回来的文字识别结果，等码框到齐后一起送进检测器
+         * @details 任务只持有码识别函数的副本与图的读数，不碰本对象；析构等它收尾即可
+         */
+        void startBarcodeScan(const QImage &image, const GyanisScribe::Core::OcrResult &result);
+
+        /// 真正把一条码识别任务排进线程池，任务体不碰本对象
+        void launchBarcode(BarcodeJob job);
+
+        /// 码识别收尾：只有当前窗、当前代次的那份结果才并进对话框，再接着跑攒下的或排队的扫描
+        void handleBarcodeFinished();
+
         GyanisScribe::Core::ISettingsStore                    &m_settings;              ///< 配置来源，不拥有
         GyanisScribe::Platform::IPlatformIntegration          *m_integration = nullptr; ///< 平台能力来源，不拥有
         std::unique_ptr<GyanisScribe::Core::IOcrEngine>        m_injectedEngine;        ///< 用例注入的识别后端；生产路径为空
@@ -139,6 +176,10 @@ namespace GyanisScribe::App
         QSize                                                  m_scanLogicalSize;       ///< 本轮检查对应的逻辑尺寸，码框扩张用
         quint64                                                m_dialogKey   = 0;       ///< 当前窗等的结果所属图的 cacheKey
         quint64                                                m_inFlightKey = 0;       ///< 正在扫的那张图的 cacheKey
+        QFutureWatcher<BarcodeOutcome>                         m_barcodeWatcher;        ///< 后台码识别的回接点
+        std::optional<BarcodeJob>                              m_runningBarcode;        ///< 线程池上正在跑的那一次
+        std::optional<BarcodeJob>                              m_pendingBarcode;        ///< 忙时攒下的最新一次，后到的说了算
+        quint64                                                m_generation = 0;        ///< 报告窗代次；每开一扇新窗与关一扇窗都递增
     };
 
 } // namespace GyanisScribe::App

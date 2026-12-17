@@ -4,6 +4,7 @@
 // 空底图与空成品两条拒绝面各自拦住，析构还要等在飞的识别收场；
 // 扫描吃的是检查底图，码框并入命中清单（矩阵与一维扩张）；
 // 拒收的窗不认旧图迟到的结果、同一帧重开不扫两遍，迟到的失败不翻转它。
+// 码识别走后台线程：与文字识别接力而不占界面线程，旧窗迟到的码结果不落新窗，析构等它收工。
 
 #include "App/BugReportCoordinator.h"
 
@@ -39,12 +40,14 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <expected>
 #include <filesystem>
 #include <format>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -379,6 +382,174 @@ namespace
 
     private:
         FakeOcrEngine &m_engine; ///< 要放行的引擎，不拥有
+    };
+
+    /**
+     * @brief 可注入的码识别替身
+     * @details 每次调用在入口取走队列里的下一条结果（队列空则给一个码都没认出的成功结果），
+     *          记下调用次数、调用线程与收到的图；按次放行的闸门让用例单独卡住某一次调用，
+     *          把「旧窗那一次先回来、新窗那一次还在跑」这个次序钉死。字段由同一把锁保护，
+     *          测试线程与工作线程各读一侧。
+     */
+    class FakeBarcodeReader final
+    {
+    public:
+        /// 一次码识别的返回值类型
+        using Outcome = Expected<std::vector<BarcodeReading>>;
+
+        /**
+         * @brief 摆好下一次（或接下来几次）调用要返回的结果
+         * @param outcome 这一次调用的返回值，先进先出
+         */
+        void enqueueOutcome(Outcome outcome)
+        {
+            std::scoped_lock lock(m_mutex);
+            m_outcomes.push_back(std::move(outcome));
+        }
+
+        /// 打开闸门：之后的每次调用都停在入口，直到该次调用被 release()
+        void setGated()
+        {
+            std::scoped_lock lock(m_mutex);
+            m_gated = true;
+        }
+
+        /// 让识别睡一会儿再返回，并在返回前给用例的计数器加一：析构等待用例靠它判先后
+        void setSlowCompletion(std::chrono::milliseconds delay, std::shared_ptr<std::atomic<int>> finishedCounter)
+        {
+            std::scoped_lock lock(m_mutex);
+            m_completionDelay = delay;
+            m_finishedCounter = std::move(finishedCounter);
+        }
+
+        /**
+         * @brief 线程池那边真正跑的码识别体
+         * @param image 收到的检测图，记下来给用例断言
+         * @return 入口取走的结果
+         * @details 先置调用次数并通知再进闸门：测试线程要能等到「这一次已经压在闸门里」。
+         *          睡眠放在锁外——睡着的时候用例还要读调用次数与收到的图。
+         */
+        [[nodiscard]] Outcome read(const QImage &image)
+        {
+            Outcome                           outcome{std::vector<BarcodeReading>{}};
+            std::chrono::milliseconds         delay{0};
+            std::shared_ptr<std::atomic<int>> finished;
+            {
+                std::unique_lock lock(m_mutex);
+                ++m_calls;
+                if (m_calls == 1)
+                {
+                    m_firstCallThread = std::this_thread::get_id();
+                }
+                m_lastImage = image;
+                if (!m_outcomes.empty())
+                {
+                    outcome = std::move(m_outcomes.front());
+                    m_outcomes.pop_front();
+                }
+                delay    = m_completionDelay;
+                finished = m_finishedCounter;
+                m_condition.notify_all();
+
+                // 闸门按次放行：放了一次之后下一次仍会停住，用例可以把两次调用的先后分开摆
+                if (m_gated && m_released.count(m_calls) == 0)
+                {
+                    const int waitingCall = m_calls;
+                    m_condition.wait(lock, [this, waitingCall] { return !m_gated || m_released.count(waitingCall) != 0; });
+                }
+            }
+            if (delay.count() > 0)
+            {
+                std::this_thread::sleep_for(delay);
+            }
+            if (finished != nullptr)
+            {
+                finished->fetch_add(1, std::memory_order_relaxed);
+            }
+            return outcome;
+        }
+
+        /// 放行闸门里的第 callId 次调用（从 1 起数）；其他还压在闸门里的调用不受影响
+        void release(int callId)
+        {
+            {
+                std::scoped_lock lock(m_mutex);
+                m_released.insert(callId);
+            }
+            m_condition.notify_all();
+        }
+
+        /// 彻底打开闸门并放行所有压在里面的调用
+        void openGate()
+        {
+            {
+                std::scoped_lock lock(m_mutex);
+                m_gated = false;
+            }
+            m_condition.notify_all();
+        }
+
+        /// 已进入识别体的次数
+        [[nodiscard]] int calls() const
+        {
+            std::scoped_lock lock(m_mutex);
+            return m_calls;
+        }
+
+        /// 第一次调用所在的线程
+        [[nodiscard]] std::thread::id firstCallThread() const
+        {
+            std::scoped_lock lock(m_mutex);
+            return m_firstCallThread;
+        }
+
+        /// 最近一次收到的图
+        [[nodiscard]] QImage lastImage() const
+        {
+            std::scoped_lock lock(m_mutex);
+            return m_lastImage;
+        }
+
+    private:
+        std::deque<Outcome>               m_outcomes;              ///< 还没被取走的结果，先进先出
+        bool                              m_gated = false;         ///< 是否逐次停在入口等 release()
+        std::set<int>                     m_released;              ///< 已被放行的调用序号（从 1 起）
+        int                               m_calls = 0;             ///< 进入识别体的累计次数
+        std::thread::id                   m_firstCallThread;       ///< 第一次调用所在线程
+        QImage                            m_lastImage;             ///< 最近一次收到的检测图
+        std::chrono::milliseconds         m_completionDelay{0};    ///< 慢完成档的睡眠时长
+        std::shared_ptr<std::atomic<int>> m_finishedCounter;       ///< 慢完成档返回前递增的计数器
+        mutable std::mutex                m_mutex;                 ///< 保护上面全部字段
+        std::condition_variable           m_condition;             ///< 进入与逐次放行的通知
+    };
+
+    /**
+     * @brief 用例提前返回时也放行码识别闸门
+     * @details 与 GateReleaseGuard 同一条理由：协调器析构会等工作线程回来，
+     *          守卫声明在协调器之后，先于它析构，保证退出路径都会放行。
+     */
+    class BarcodeGateReleaseGuard final
+    {
+    public:
+        /**
+         * @brief 绑一个假码识别器
+         * @param reader 要放行的替身
+         */
+        explicit BarcodeGateReleaseGuard(FakeBarcodeReader &reader) : m_reader(reader)
+        {
+        }
+
+        /// 析构即彻底打开闸门
+        ~BarcodeGateReleaseGuard()
+        {
+            m_reader.openGate();
+        }
+
+        BarcodeGateReleaseGuard(const BarcodeGateReleaseGuard &)            = delete;
+        BarcodeGateReleaseGuard &operator=(const BarcodeGateReleaseGuard &) = delete;
+
+    private:
+        FakeBarcodeReader &m_reader; ///< 要放行的替身，不拥有
     };
 
     class BugReportCoordinatorFixture : public ::testing::Test
@@ -833,4 +1004,118 @@ TEST_F(BugReportCoordinatorFixture, ARejectedWindowKeepsItsOwnReasonWhenAnOldSca
     EXPECT_EQ(second->redactionForTesting().state, RedactionState::Unavailable);
     EXPECT_EQ(second->redactionForTesting().unavailableReason, ownReason) << "旧图迟到的失败把被拒窗的原因换掉了";
     EXPECT_EQ(fake->recognizeCalls(), 1) << "尺寸对不上的窗不该再发起识别";
+}
+
+/**
+ * @brief 钉住码识别在后台线程里跑：文字识别可以先收工，界面线程不被整图扫码占住
+ * @details 判据一：码识别调用所在的线程不是用例线程（界面线程）；判据二：
+ *          OCR 已给出手机号而码识别还压在闸门里时，窗仍是扫描中，没有被提前当成结果落地；
+ *          放行后才出现遮罩。用的是先后关系，不是秒表。
+ */
+TEST_F(BugReportCoordinatorFixture, BarcodeRunsOffTheGuiThreadWhileOcrCanFinishFirst)
+{
+    auto  engine = std::make_unique<FakeOcrEngine>(Expected<OcrResult>{makePhoneResult()});
+    auto *ocr    = engine.get();
+    FakeBarcodeReader barcode;
+    barcode.setGated();
+    BugReportCoordinator coordinator{*m_settings, std::move(engine), [&barcode](const QImage &image) { return barcode.read(image); }};
+    BarcodeGateReleaseGuard guard{barcode};
+    QWidget              parent;
+
+    const QImage reportImage    = makeImage(QSize{200, 100}, QColor{180, 20, 20});
+    const QImage detectionImage = makePatternImage(QSize{200, 100});
+    coordinator.openReport(reportImage, detectionImage, makeContext(), &parent);
+    auto *dialog = coordinator.dialogForTesting();
+    ASSERT_NE(dialog, nullptr);
+    // 码识别由界面线程上回来的文字结果发起，等它必须一边抽事件一边等：直接阻塞会卡住发起它的那一步
+    ASSERT_TRUE(waitUntil([&barcode] { return barcode.calls() >= 1; }, 10'000)) << "码识别没有进入识别体";
+    EXPECT_NE(barcode.firstCallThread(), std::this_thread::get_id()) << "码识别跑在了界面线程上";
+    EXPECT_TRUE(ocr->recognizeCalls() >= 1) << "前提取样：文字识别得先起跑";
+    EXPECT_EQ(dialog->redactionForTesting().state, RedactionState::Pending) << "码识别还没回来就落了结果";
+    EXPECT_TRUE(coordinator.isScanningForTesting()) << "码识别在飞时扫描状态却是闲的";
+    const auto received = barcode.lastImage();
+    EXPECT_EQ(received.pixel(5, 5), detectionImage.pixel(5, 5)) << "码识别吃的不是检查底图";
+    EXPECT_NE(received.pixel(5, 5), reportImage.pixel(5, 5)) << "前提：两张图必须不同内容";
+
+    barcode.release(1);
+    ASSERT_TRUE(waitUntil([dialog] { return dialog->redactionForTesting().state == RedactionState::Masked; })) << "放行后文字打码没有落地";
+    EXPECT_EQ(dialog->redactionForTesting().maskedCount, 1);
+    EXPECT_FALSE(coordinator.isScanningForTesting());
+    EXPECT_EQ(barcode.calls(), 1);
+}
+
+/**
+ * @brief 钉住关窗重开后，上一扇窗迟到的码结果不落进新窗，也不丢新窗那一次
+ * @details 第一轮码识别压在闸门里时关窗、开第二扇：新窗的文字识别先完成，它的码任务只能攒着
+ *          （同一时刻只跑一条码识别）。放行旧的：它凭窗代次被丢掉，攒着的新任务立刻补跑；
+ *          新任务还压在闸门里时窗仍是扫描中，最后才拿到自己那份空结果。
+ */
+TEST_F(BugReportCoordinatorFixture, LateBarcodeFromAClosedWindowDoesNotLandInTheNextOne)
+{
+    auto  engine = std::make_unique<FakeOcrEngine>(Expected<OcrResult>{OcrResult{}});
+    auto *ocr    = engine.get();
+    FakeBarcodeReader barcode;
+    barcode.setGated();
+    barcode.enqueueOutcome(Expected<std::vector<BarcodeReading>>{std::vector<BarcodeReading>{
+            BarcodeReading{QStringLiteral("https://old.example"), QStringLiteral("QR Code"), true, QRect{0, 0, 60, 60}}}});
+    BugReportCoordinator coordinator{*m_settings, std::move(engine), [&barcode](const QImage &image) { return barcode.read(image); }};
+    BarcodeGateReleaseGuard guard{barcode};
+    QWidget              parent;
+
+    const QImage frameA = makeImage(QSize{200, 100}, QColor{20, 40, 60});
+    coordinator.openReport(frameA, frameA, makeContext(), &parent);
+    auto *first = coordinator.dialogForTesting();
+    ASSERT_NE(first, nullptr);
+    ASSERT_TRUE(waitUntil([&barcode] { return barcode.calls() >= 1; }, 10'000)) << "第一扇窗的码识别没有进入识别体";
+    ASSERT_TRUE(ocr->recognizeCalls() >= 1);
+    first->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    ASSERT_EQ(coordinator.dialogForTesting(), nullptr) << "关掉的报告窗还挂在协调器上";
+
+    const QImage frameB = makePatternImage(QSize{200, 100});
+    coordinator.openReport(frameB, frameB, makeContext(), &parent);
+    auto *second = coordinator.dialogForTesting();
+    ASSERT_NE(second, nullptr);
+    ASSERT_TRUE(waitUntil([ocr] { return ocr->recognizeCalls() >= 2; }, 10'000)) << "新窗的文字识别没有起跑";
+    ASSERT_TRUE(waitUntil([&coordinator] { return coordinator.hasQueuedBarcodeForTesting(); }, 10'000)) << "新窗的码任务没有被攒下";
+    EXPECT_EQ(barcode.calls(), 1) << "同一时刻只该跑一条码识别";
+    EXPECT_EQ(second->redactionForTesting().state, RedactionState::Pending);
+
+    barcode.release(1);
+    ASSERT_TRUE(waitUntil([&barcode] { return barcode.calls() >= 2; }, 10'000)) << "旧任务回来后没有补跑攒着的新任务";
+    EXPECT_EQ(second->redactionForTesting().state, RedactionState::Pending) << "旧窗迟到的码落进了新窗";
+    EXPECT_TRUE(coordinator.isScanningForTesting());
+    EXPECT_FALSE(coordinator.hasQueuedBarcodeForTesting());
+
+    barcode.release(2);
+    ASSERT_TRUE(waitUntil([second] { return second->redactionForTesting().state == RedactionState::NoHits; }, 10'000)) << "第二扇窗没有拿到自己的结果";
+    EXPECT_EQ(second->redactionForTesting().maskedCount, 0) << "旧窗那一条码被当成了新窗的命中";
+    EXPECT_EQ(barcode.calls(), 2);
+    EXPECT_FALSE(coordinator.isScanningForTesting());
+    EXPECT_EQ(parent.findChildren<BugReportDialog *>().size(), 1);
+}
+
+/**
+ * @brief 钉住协调器析构会等在飞的码识别收场再返回
+ * @details 与文字识别那条同形：假码识别睡一会儿，返回前给用例手里的计数器加一；
+ *          协调器连同引擎一起析构之后仍读得到。判的是先后关系，不是秒表。
+ */
+TEST_F(BugReportCoordinatorFixture, DestroyingDuringABarcodeScanWaitsForTheWorker)
+{
+    auto finished = std::make_shared<std::atomic<int>>(0);
+    FakeBarcodeReader barcode;
+    barcode.setSlowCompletion(std::chrono::milliseconds{200}, finished);
+    QWidget parent;
+
+    {
+        auto engine = std::make_unique<FakeOcrEngine>(Expected<OcrResult>{OcrResult{}});
+        BugReportCoordinator coordinator{*m_settings, std::move(engine), [&barcode](const QImage &image) { return barcode.read(image); }};
+        const QImage frame = makePatternImage(QSize{200, 100});
+        coordinator.openReport(frame, frame, makeContext(), &parent);
+        ASSERT_NE(coordinator.dialogForTesting(), nullptr);
+        ASSERT_TRUE(waitUntil([&barcode] { return barcode.calls() >= 1; }, 10'000)) << "码识别没有进入识别体，这一条判不出析构等不等";
+    }
+
+    EXPECT_EQ(finished->load(), 1) << "析构没等在飞码识别收完就返回了";
+    EXPECT_EQ(barcode.calls(), 1);
 }
