@@ -22,6 +22,7 @@ namespace GyanisScribe::Gui
      * @details 提示窗与下拉弹层由 Qt 在显示时现建，透明属性晚一步整窗就落到不透明表面上；
      *          同时 Windows 对这类弹出窗口的透明合成并不可靠，圆角外仍会显出黑块。
      *          掩膜由系统裁掉四角，任何合成路径下都不会再露出黑角。
+     *          重复调用只更新角色：档位变化时立即按新形状重裁，尺寸与档位未变时不重算路径。
      */
     void preparePopupSurface(QWidget *window, Core::CornerRole role);
 } // namespace GyanisScribe::Gui

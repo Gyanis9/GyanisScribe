@@ -61,6 +61,61 @@ namespace
 
 namespace GyanisScribe::Gui
 {
+    namespace
+    {
+        /**
+         * @brief 弹簧位移进入稳定带的指数包络上界（毫秒）
+         * @details 三种阻尼分支各有一个单调递减的解析包络 E(t)，保证 |1 - 进度| <= E(t)；
+         *          找到 E(t) &&lt; band 的时刻即可从那里向前扫描，不必从 0 扫到 2000。
+         *          规格退化（刚度非正、阻尼非正、非有限值）时退回 2000ms 全程扫描，语义与逐毫秒结果一致。
+         * @param spec 弹簧参数
+         * @param band 稳定带半宽
+         * @return 起始扫描毫秒，范围 [0, 2000]
+         */
+        [[nodiscard]] int settleScanStartMs(const SpringSpec &spec, const qreal band)
+        {
+            constexpr int kScanLimitMs = 2000;
+            if (!(band > 0.0) || !std::isfinite(band) || !(spec.stiffness > 0.0) || !(spec.damping > 0.0) || !std::isfinite(spec.stiffness) || !std::isfinite(spec.damping))
+            {
+                return kScanLimitMs;
+            }
+            const qreal m  = spec.mass <= 0.0 || !std::isfinite(spec.mass) ? 1.0 : spec.mass;
+            const qreal wn = std::sqrt(spec.stiffness / m);
+            const qreal z  = spec.damping / (2.0 * std::sqrt(spec.stiffness * m));
+
+            qreal boundSeconds = 0.0;
+            if (z < 1.0)
+            {
+                // 欠阻尼：|exp(-z wn t) (cos + (z/sqrt(1-z^2)) sin)| <= exp(-z wn t) / sqrt(1-z^2)
+                const qreal envelope = band * std::sqrt(1.0 - z * z);
+                boundSeconds = envelope >= 1.0 ? 0.0 : std::log(1.0 / envelope) / (z * wn);
+            } else if (std::abs(z - 1.0) < 1e-6)
+            {
+                // 临界阻尼：(1 + x) exp(-x) <= 2 exp(-x/2)，取 2 exp(-wn t/2) <= band
+                boundSeconds = band >= 2.0 ? 0.0 : 2.0 * std::log(2.0 / band) / wn;
+            } else
+            {
+                // 过阻尼：1 - y = a exp(r1 t) + b exp(r2 t)，系数 a、b 与 responseAt 同解；
+                // b 为负时误差 <= a exp(r1 t)，否则（极大阻尼比下两系数同号）按 b 项估计
+                const qreal root = wn * std::sqrt(z * z - 1.0);
+                const qreal r1   = -z * wn + root;
+                const qreal r2   = -z * wn - root;
+                const qreal a    = -r2 / (r1 - r2);
+                const qreal b    = r1 / (r1 - r2);
+                const qreal slowA = a > 0.0 ? std::log(a / band) / (-r1) : 0.0;
+                const qreal slowB = b > 0.0 ? std::log(b / band) / (-r2) : 0.0;
+                boundSeconds = std::max(slowA, slowB);
+            }
+            if (!std::isfinite(boundSeconds) || boundSeconds <= 0.0)
+            {
+                return 0;
+            }
+            // 多留 2ms 吸收浮点舍入，确保上界时刻之后一定在带内
+            const qreal boundMs = std::ceil(boundSeconds * 1000.0) + 2.0;
+            return boundMs >= static_cast<qreal>(kScanLimitMs) ? kScanLimitMs : static_cast<int>(boundMs);
+        }
+    } // namespace
+
     qreal springProgress(const SpringSpec &spec, const qreal elapsedSeconds)
     {
         // 起点之前没有位移，负时间一律按 0 处理
@@ -69,13 +124,15 @@ namespace GyanisScribe::Gui
 
     int springSettleMs(const SpringSpec &spec, const qreal band)
     {
-        // 逐毫秒找最后一次落在稳定带外的时刻；总时长要覆盖到它之后，不能提前跳目标
+        // 从解析包络保证已经进带的时刻起向前逐毫秒找最后一次越界；结果与从 0 扫描到 2000 完全一致。
+        // ms=0 时进度为 0，任何 band <= 1 都在带外，因此找不到越界点时默认 0 也与原实现一致。
         int lastOutside = 0;
-        for (int ms = 0; ms <= 2000; ++ms)
+        for (int ms = settleScanStartMs(spec, band); ms >= 0; --ms)
         {
             if (std::abs(1.0 - springProgress(spec, ms / 1000.0)) >= band)
             {
                 lastOutside = ms;
+                break;
             }
         }
         // 再加一帧让动画走到越界时刻之后；80ms 下限避免极硬弹簧的过渡短到看不见

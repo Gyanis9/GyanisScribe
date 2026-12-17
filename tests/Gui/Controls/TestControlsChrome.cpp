@@ -5,12 +5,15 @@
 #include "Gui/Controls/HotkeyEdit.h"
 #include "Gui/Controls/SpinBox.h"
 #include "Gui/Theme/DesignTokens.h"
+#include "Gui/Theme/PopupSurface.h"
 #include "Gui/Theme/SquircleStyle.h"
 
+#include "Core/Geometry/ContinuousCorner.h"
 #include "Core/Settings/SettingsStore.h"
 
 #include <gtest/gtest.h>
 
+#include <QAbstractAnimation>
 #include <QAbstractButton>
 #include <QAbstractItemView>
 #include <QApplication>
@@ -19,6 +22,8 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QPointer>
+#include <QRegion>
 
 #include <filesystem>
 #include <format>
@@ -353,5 +358,98 @@ TEST(PopupSurfaceFixture, PopupRevealFadesInWhenEffectsAreEnabled)
     }
     EXPECT_DOUBLE_EQ(popup->windowOpacity(), 1.0) << "动效结束后没有回到完全不透明";
     EXPECT_EQ(popup->pos(), target) << "动效结束后没有落在最终位置";
+    combo.hidePopup();
+}
+
+/**
+ * @brief 钉住同一窗口重复准备浮层表面时会按新角色立刻重裁
+ * @details 旧实现只看一次「准备过」的标记就直接返回：同一个弹层窗口换成另一种圆角角色时
+ *          掩膜停在旧档位。这里先用 Control 档准备一个面，再改成 Compact 档，掩膜必须换形；
+ *          同角色重复调用不改变掩膜，改尺寸后掩膜跟着放大。
+ */
+TEST(PopupSurfaceFixture, PrepareAgainRecutsWhenRoleChangesAndCachesStableMask)
+{
+    QWidget panel;
+    panel.resize(160, 96);
+    // 隐藏的窗口会把改尺寸事件攒到显示时再送；这些掩膜是给可见弹层用的，这里让窗口真的上屏
+    panel.show();
+    QCoreApplication::processEvents();
+
+    GyanisScribe::Gui::preparePopupSurface(&panel, GyanisScribe::Core::CornerRole::Control);
+    EXPECT_TRUE(panel.testAttribute(Qt::WA_TranslucentBackground));
+    const QRegion controlMask = panel.mask();
+    ASSERT_FALSE(controlMask.isEmpty());
+    EXPECT_EQ(controlMask.boundingRect().size(), panel.size());
+    EXPECT_FALSE(controlMask.contains(QPoint{0, 0})) << "Control 档左上角没被切掉";
+    EXPECT_TRUE(controlMask.contains(panel.rect().center()));
+
+    GyanisScribe::Gui::preparePopupSurface(&panel, GyanisScribe::Core::CornerRole::Control);
+    EXPECT_EQ(panel.mask(), controlMask) << "同角色重复准备改动了掩膜";
+
+    GyanisScribe::Gui::preparePopupSurface(&panel, GyanisScribe::Core::CornerRole::Compact);
+    EXPECT_NE(panel.mask(), controlMask) << "换角色后仍套着 Control 档的掩膜";
+    EXPECT_FALSE(panel.mask().isEmpty());
+    EXPECT_EQ(panel.mask().boundingRect().size(), panel.size());
+    EXPECT_FALSE(panel.mask().contains(QPoint{0, 0})) << "Compact 档左上角没被切掉";
+    EXPECT_TRUE(panel.mask().contains(panel.rect().center()));
+    const QRegion compactMask = panel.mask();
+
+    GyanisScribe::Gui::preparePopupSurface(&panel, GyanisScribe::Core::CornerRole::Compact);
+    EXPECT_EQ(panel.mask(), compactMask) << "同角色重复准备改动了掩膜";
+
+    panel.resize(240, 140);
+    QCoreApplication::processEvents();
+    EXPECT_EQ(panel.mask().boundingRect().size(), panel.size()) << "改尺寸后掩膜没有跟着重裁";
+    EXPECT_FALSE(panel.mask().contains(QPoint{0, 0})) << "改尺寸后左上角没被切掉";
+    EXPECT_TRUE(panel.mask().contains(panel.rect().center()));
+}
+
+/**
+ * @brief 钉住弹层重新弹出时上一轮的淡入动画被停掉并释放
+ * @details 旧实现每次 showPopup 都 new 一个 QVariantAnimation 并 DeleteWhenStopped，
+ *          旧动画仍会继续改同一弹层的透明度与位置。这里连弹两次：旧动画对象必须已停或已删，
+ *          窗口最终只剩一条过渡的结果——完全不透明并落在第二次弹层的目标位置。
+ */
+TEST(PopupSurfaceFixture, ReopeningThePopupStopsThePreviousRevealAnimation)
+{
+    if (!QApplication::isEffectEnabled(Qt::UI_AnimateCombo))
+    {
+        GTEST_SKIP() << "系统关闭了界面动效，过渡按设计不播放";
+    }
+    GyanisScribe::Gui::ComboBox combo;
+    combo.addItems({QStringLiteral("中文"), QStringLiteral("English")});
+    combo.show();
+    QCoreApplication::processEvents();
+    combo.showPopup();
+    QCoreApplication::processEvents();
+
+    auto *popup = combo.view() != nullptr ? combo.view()->window() : nullptr;
+    ASSERT_NE(popup, nullptr);
+    const auto old = popup->property("gyanisPopupRevealAnimation").value<QObject *>();
+    if (old == nullptr)
+    {
+        GTEST_SKIP() << "机器太慢，第一次淡入在重新弹出前已经播完";
+    }
+    QPointer<QAbstractAnimation> previousAnimation{qobject_cast<QAbstractAnimation *>(old)};
+    ASSERT_FALSE(previousAnimation.isNull()) << "第一次弹出挂上的不是动画对象";
+
+    combo.hidePopup();
+    combo.showPopup();
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCoreApplication::processEvents();
+
+    EXPECT_TRUE(previousAnimation.isNull() || previousAnimation->state() == QAbstractAnimation::Stopped) << "上一轮淡入动画还在跑";
+    EXPECT_NE(popup->property("gyanisPopupRevealAnimation").value<QObject *>(), old) << "新弹层仍指着上一轮的动画";
+    EXPECT_LE(popup->findChildren<QAbstractAnimation *>().size(), 1) << "弹层上还留着上一轮的动画对象";
+    const QPoint target = popup->pos() - QPoint{0, 6};
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 300)
+    {
+        QCoreApplication::processEvents();
+    }
+    EXPECT_DOUBLE_EQ(popup->windowOpacity(), 1.0) << "重开后淡入没有回到完全不透明";
+    EXPECT_EQ(popup->pos(), target) << "重开后没有落在最终位置";
     combo.hidePopup();
 }

@@ -245,3 +245,39 @@ TEST_F(LanguageFixture, BuiltEnglishPackTranslatesKnownString)
 
     removeEveryTranslator();
 }
+
+/**
+ * @brief 钉住多次调用 applyLanguage 不会把旧翻译器留在应用上
+ * @details 旧实现每次 installTranslator 都新建一份且从不摘旧的：英文切回中文后旧包仍生效，
+ *          重装英文也会越挂越多。这里走英文 -> 中文 -> 英文一个来回，逐段核对应用上的翻译器
+ *          数量与一条已知译文的实际取值；没有构建出语言包时跳过。
+ */
+TEST_F(LanguageFixture, SwitchingBackToChineseRemovesTheInstalledEnglishPack)
+{
+    const auto dirs  = defaultTranslationDirectories();
+    const auto packs = findTranslationFiles(AppLanguage::English, dirs);
+    if (packs.isEmpty())
+    {
+        removeEveryTranslator();
+        GTEST_SKIP() << "这一档没有构建出英文语言包（没装 lrelease，或翻译目录还没落地）";
+    }
+    const QString source{"浅色"};
+    const QString expectedEnglish{QStringLiteral("Light")};
+
+    const auto english = applyLanguage(AppLanguage::English, dirs);
+    ASSERT_TRUE(english.has_value()) << english.error().message;
+    EXPECT_EQ(application->findChildren<QTranslator *>().size(), 1) << "英文包装载后应用上应恰有一份翻译器";
+    EXPECT_EQ(QCoreApplication::translate("GyanisScribe", source.toUtf8().constData()), expectedEnglish) << "英文包没有生效";
+
+    const auto chinese = applyLanguage(AppLanguage::Chinese, dirs);
+    ASSERT_TRUE(chinese.has_value()) << chinese.error().message;
+    EXPECT_TRUE(application->findChildren<QTranslator *>().isEmpty()) << "切回中文后旧的英文翻译器还挂在应用上";
+    EXPECT_EQ(QCoreApplication::translate("GyanisScribe", source.toUtf8().constData()), source) << "中文档仍返回英文译文";
+
+    const auto englishAgain = applyLanguage(AppLanguage::English, dirs);
+    ASSERT_TRUE(englishAgain.has_value()) << englishAgain.error().message;
+    EXPECT_EQ(application->findChildren<QTranslator *>().size(), 1) << "重装英文后翻译器累加了多份";
+    EXPECT_EQ(QCoreApplication::translate("GyanisScribe", source.toUtf8().constData()), expectedEnglish) << "重装英文没有生效";
+
+    removeEveryTranslator();
+}

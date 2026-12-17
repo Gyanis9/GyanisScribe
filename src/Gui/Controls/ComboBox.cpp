@@ -50,17 +50,52 @@ namespace
     /// 弹层出现的过渡时长与上浮距离：短到不挡操作，长到看得出方向
     constexpr int kPopupRevealMilliseconds = 120;
     constexpr int kPopupRiseDistance       = 6;
+    /// 正在播放的淡入动画挂在弹层窗口上：重复弹出时先停掉旧动画，避免两个动画抢透明度与位置
+    constexpr auto kPopupRevealAnimationProperty = "gyanisPopupRevealAnimation";
+
+    /**
+     * @brief 停掉弹层上残留的淡入动画并释放它
+     * @param popup 弹层窗口；为空或没有动画时什么也不做
+     * @details 先断开旧动画到窗口的信号再 stop，旧动画的 finished 回调就不会把刚显示的新弹层
+     *          拉回上一次的位置或改回不透明；DeleteWhenStopped 由 stop/deleteLater 收尾
+     */
+    void stopPopupReveal(QWidget *popup)
+    {
+        if (popup == nullptr)
+        {
+            return;
+        }
+        const auto old = popup->property(kPopupRevealAnimationProperty).value<QObject *>();
+        if (old == nullptr)
+        {
+            return;
+        }
+        popup->setProperty(kPopupRevealAnimationProperty, QVariant{});
+        old->disconnect(popup);
+        if (auto *animation = qobject_cast<QAbstractAnimation *>(old))
+        {
+            animation->stop();
+        }
+        old->deleteLater();
+    }
 
     /**
      * @brief 让刚显示的弹层从下方 6px 淡入回位
      * @param popup 弹层窗口
      * @details 动画只在系统开启「界面动效」时播放；窗口透明度会强制 Windows 走分层窗口，
-     *          圆角掩膜已由 PopupSurface 在首帧前落好，二者互不改写
+     *          圆角掩膜已由 PopupSurface 在首帧前落好，二者互不改写。重入时旧动画先被停掉，
+     *          同一窗口任一时刻只有一条淡入在改透明度和位置
      */
     void playPopupReveal(QWidget *popup)
     {
-        if (popup == nullptr || !QApplication::isEffectEnabled(Qt::UI_AnimateCombo))
+        if (popup == nullptr)
         {
+            return;
+        }
+        stopPopupReveal(popup);
+        if (!QApplication::isEffectEnabled(Qt::UI_AnimateCombo))
+        {
+            popup->setWindowOpacity(1.0);
             return;
         }
         const QPoint target = popup->pos();
@@ -70,6 +105,7 @@ namespace
         animation->setStartValue(0.0);
         animation->setEndValue(1.0);
         animation->setEasingCurve(QEasingCurve::OutCubic);
+        popup->setProperty(kPopupRevealAnimationProperty, QVariant::fromValue<QObject *>(animation));
         QObject::connect(animation, &QVariantAnimation::valueChanged, popup,
                          [popup, target](const QVariant &value)
                          {
@@ -78,8 +114,12 @@ namespace
                              popup->move(target + QPoint{0, qRound((1.0 - progress) * kPopupRiseDistance)});
                          });
         QObject::connect(animation, &QVariantAnimation::finished, popup,
-                         [popup, target]
+                         [popup, target, animation]
                          {
+                             if (popup->property(kPopupRevealAnimationProperty).value<QObject *>() == animation)
+                             {
+                                 popup->setProperty(kPopupRevealAnimationProperty, QVariant{});
+                             }
                              popup->setWindowOpacity(1.0);
                              popup->move(target);
                          });
@@ -98,8 +138,10 @@ namespace GyanisScribe::Gui
 
     void ComboBox::showPopup()
     {
-        // 首帧必须是透明的：先置 0 再显示，避免淡入之前闪一帧不透明弹层
+        // 重入先停掉上一次弹层的淡入：旧动画的透明度与位移回调不能落到这次刚显示的弹层上
         QWidget *popupWindow = view() != nullptr ? view()->window() : nullptr;
+        stopPopupReveal(popupWindow);
+        // 首帧必须是透明的：先置 0 再显示，避免淡入之前闪一帧不透明弹层
         if (popupWindow != nullptr && QApplication::isEffectEnabled(Qt::UI_AnimateCombo))
         {
             popupWindow->setWindowOpacity(0.0);
@@ -144,6 +186,7 @@ namespace GyanisScribe::Gui
     void FontComboBox::showPopup()
     {
         QWidget *popupWindow = view() != nullptr ? view()->window() : nullptr;
+        stopPopupReveal(popupWindow);
         if (popupWindow != nullptr && QApplication::isEffectEnabled(Qt::UI_AnimateCombo))
         {
             popupWindow->setWindowOpacity(0.0);

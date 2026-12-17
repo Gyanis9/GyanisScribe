@@ -14,6 +14,7 @@ using GyanisScribe::Gui::kAnnotationWidths;
 using GyanisScribe::Gui::kDarkPalette;
 using GyanisScribe::Gui::kFontSizes;
 using GyanisScribe::Gui::kLightPalette;
+using GyanisScribe::Gui::kTextRolePointSizeBody;
 using GyanisScribe::Gui::paletteFor;
 using GyanisScribe::Gui::stepIndexOf;
 using GyanisScribe::Gui::TextRole;
@@ -137,6 +138,18 @@ TEST(DesignTokens, TextRoleSpecKeepsBodyAndTitleAtTheirFixedWeights)
     EXPECT_FALSE(titleDark.variableFamily);
     EXPECT_EQ(titleAscii.weight, 600);
     EXPECT_FALSE(titleAscii.variableFamily);
+
+    // 对话框标题：字号跟正文同档（15 会撑行），字重与标题一样是半粗 600，且不随档位或字符集换字族
+    for (const auto kind : {ThemeKind::Light, ThemeKind::Dark, ThemeKind::HighContrast})
+    {
+        for (const auto script : {TextScript::Mixed, TextScript::AsciiOnly})
+        {
+            const auto dialog = textRoleSpec(TextRole::DialogTitle, kind, true, script);
+            EXPECT_EQ(dialog.pointSize, kTextRolePointSizeBody);
+            EXPECT_EQ(dialog.weight, 600);
+            EXPECT_FALSE(dialog.variableFamily);
+        }
+    }
 }
 
 /**

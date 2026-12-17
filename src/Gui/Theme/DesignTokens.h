@@ -227,6 +227,7 @@ namespace GyanisScribe::Gui
     enum class TextRole
     {
         PageTitle, ///< 页标题：一类的名字，每页只有一处
+        DialogTitle, ///< 对话框标题：字号与正文同档，只加半粗字重，避免长标题在窄框里吃行
         Body,      ///< 正文、控件文字与说明行——说明行只靠次要色弱化，不再另开更小的一档
         Metric,    ///< 时长、计数这类数字读数，走等宽数字以免读数跳动
     };
@@ -286,7 +287,7 @@ namespace GyanisScribe::Gui
      * @return 角色规格；高对比度与浅色档走同一套固定字重
      * @details 只有暗色档、可变字族可用且字符集为纯 ASCII 的 Metric 换成 560 与可变字族。
      *          Mixed 的 Metric 可能含中文，换字族会把中文回退映射到 Bold，因此留在默认字族 600；
-     *          PageTitle 与 Body 在任何档、任何字符集下都不换字族。
+     *          PageTitle、DialogTitle 与 Body 在任何档、任何字符集下都不换字族。
      */
     [[nodiscard]] constexpr TextRoleSpec textRoleSpec(const TextRole role, const ThemeKind kind, const bool variableFamilyAvailable, const TextScript script)
     {
@@ -294,6 +295,8 @@ namespace GyanisScribe::Gui
         {
             case TextRole::PageTitle:
                 return {kTextRolePointSizePageTitle, 600, false};
+            case TextRole::DialogTitle:
+                return {kTextRolePointSizeBody, 600, false};
             case TextRole::Body:
                 return {kTextRolePointSizeBody, 400, false};
             case TextRole::Metric:
@@ -485,7 +488,8 @@ namespace GyanisScribe::Gui
         {
             // 正文与标题不换字族：同一句里的中文与西文必须落在同一个字族上
             restoreBaseFont(widget, font);
-            font.setWeight(role == TextRole::PageTitle ? QFont::DemiBold : QFont::Normal);
+            // 字重取自角色规格：标题的半粗必须随角色一起被重放，手工 setWeight 会在主题刷新时被覆盖
+            font.setWeight(static_cast<QFont::Weight>(spec.weight));
         }
         widget.setFont(font);
     }

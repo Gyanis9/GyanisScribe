@@ -48,7 +48,7 @@ namespace GyanisScribe::Gui
      * @param spec 弹簧参数
      * @param band 稳定带半宽，按 |1 - 进度| 判定
      * @return 动画总时长，按帧对齐且不小于 80ms
-     * @note 只扫描前 2 秒；更慢的弹簧按扫描终点计。
+     * @note 只扫描前 2 秒；更慢的弹簧按扫描终点计。从指数包络给出的上界向前扫描，结果与逐毫秒全扫一致。
      */
     [[nodiscard]] int springSettleMs(const SpringSpec &spec, qreal band = 0.01);
 

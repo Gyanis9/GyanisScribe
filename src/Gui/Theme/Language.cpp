@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QLibraryInfo>
+#include <QPointer>
 #include <QTranslator>
 
 #include <algorithm>
@@ -27,6 +28,9 @@ namespace
      * @details 中文档留空：源码文案就是中文，装一份同文的包只会多一次失败机会。
      */
     constexpr std::array<std::string_view, 2> kTranslationFiles = {"", "GyanisScribe_en.qm"};
+
+    /// 当前装进应用的翻译器：applyLanguage 再调一次时先摘掉它，避免旧包继续生效
+    QPointer<QTranslator> g_installedTranslator;
 } // namespace
 
 namespace GyanisScribe::Gui
@@ -114,6 +118,15 @@ namespace GyanisScribe::Gui
 
     Base::Expected<void> applyLanguage(const AppLanguage language, const QStringList &directories)
     {
+        // 换档先摘掉上一次装进去的包：只调 installTranslator 会让旧包留在应用上，切回中文或
+        // 重装另一份包时旧译文仍参与查找
+        if (g_installedTranslator != nullptr)
+        {
+            QCoreApplication::removeTranslator(g_installedTranslator);
+            delete g_installedTranslator;
+            g_installedTranslator = nullptr;
+        }
+
         const auto candidates = findTranslationFiles(language, directories);
         if (candidates.isEmpty())
         {
@@ -147,6 +160,7 @@ namespace GyanisScribe::Gui
         }
 
         QCoreApplication::installTranslator(translator);
+        g_installedTranslator = translator;
         Base::Logger::info(std::format("界面语言装载完成：{}", candidates.first().toStdString()));
         return {};
     }
