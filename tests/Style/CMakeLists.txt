@@ -30,6 +30,8 @@ if (PYTHON3_EXECUTABLE)
             COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check-copy-style.py
                     --catalog ${CMAKE_SOURCE_DIR}/src/Gui/translations/GyanisScribe_en.ts)
 else ()
-    # 没有 Python 就当场说明而不是静默不跑：一条永远不会运行的检查比没有检查更糟
-    message(WARNING "没找到 python3：Style.TranslationCatalog 与 Style.SourceConventions 这两条门禁不会注册，界面文案对照与路径窄串没人管")
+    # 没有 Python 就当场配置失败，不再 WARNING 后放行：以前三条 Python 门禁（文案译文对照、
+    # 路径窄串/枚举分派约定、文案体例）全部静默缺席，configure 仍然绿。
+    # 显式传 -DPYTHON3_EXECUTABLE=<python 路径> 可以指定解释器。
+    message(FATAL_ERROR "没找到 python3/python：Style.TranslationCatalog、Style.SourceConventions、Style.CopyStyle 这三条 Python 门禁无法注册；请安装 Python 3 并加入 PATH，或传 -DPYTHON3_EXECUTABLE=<python 路径>")
 endif ()

@@ -58,34 +58,37 @@ foreach (QtModule Core Gui Widgets Svg Network PrintSupport Sql)
             "$<TARGET_FILE_DIR:GyanisScribe>/")
 endforeach ()
 
-add_custom_command(TARGET DeployQtRuntime POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE_DIR:Qt6::Gui>/../plugins/platforms/qwindows${QT_DEBUG_SUFFIX}.dll"
-        "$<TARGET_FILE_DIR:GyanisScribe>/plugins/platforms/")
-
-# SQLite 驱动是插件：记忆索引靠 QSQLITE 打开数据库，缺 qsqlite.dll 时 QSqlDatabase 报驱动未加载
-add_custom_command(TARGET DeployQtRuntime POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory
-        "$<TARGET_FILE_DIR:GyanisScribe>/sqldrivers"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE_DIR:Qt6::Sql>/../plugins/sqldrivers/qsqlite${QT_DEBUG_SUFFIX}.dll"
-        "$<TARGET_FILE_DIR:GyanisScribe>/sqldrivers/")
-
-# 图像格式插件：PNG 编在 Qt6Gui 里，JPG、WebP、GIF 与 SVG 是插件。设置页摆出来的档必须真写得出来，
-# 否则用户选了那一档就得到一次失败（实测开发树里 imageformats 没摆时 jpg 就是写不出）。
-# GIF 是读的一侧要的：「识别图片文件…」的文件过滤器列着 gif，历史里的动图贴图也要读得回来——
-# 少这一份时那些入口在开发树与绿色版上都只会报「读不出图」，而官方安装包走 windeployqt（它默认全拷）看不出问题。
-# SVG 是 QSS 的 image: url 要的：控件的静态图标都是 .svg，缺 qsvg 时它们不报错，只是静默不画；
-# 复选框用例里「静态勾图被抑制」这条判据也要有 qsvg 才不是空转。
-# 打包那一路不用管：windeployqt 默认就把 imageformats 带上（这条链没开 --no-imageformats）。
-add_custom_command(TARGET DeployQtRuntime POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory
-        "$<TARGET_FILE_DIR:GyanisScribe>/plugins/imageformats")
-foreach (ImageFormatPlugin jpeg webp gif svg)
+# 插件清单唯一出处：packaging/qt-plugins.txt。打包脚本（scripts/WindowsPackage.ps1）读的是同一份文件，
+# 所以开发树、测试和产品包对「运行时带哪些 Qt 插件」只有一个答案；新增插件改清单，不在这里加第二份循环。
+# 清单缺失、为空或列出的插件在本机 Qt 安装里不存在时，copy_if_different 直接让构建失败，不会静默少拷。
+# PNG 编在 Qt6Gui 里；JPG、WebP、GIF、SVG 是插件，设置页摆出来的图片档、识别图片文件过滤器、
+# QSS 的 image: url 静态图标和历史动图贴图都依赖它们；qsqlite 是记忆索引的 QSQLITE 驱动；
+# qschannelbackend 供 HTTPS 更新检查与图片拉取；qsvgicon 供 QIcon 读 svg；qmodernwindowsstyle 是 Win11 默认样式；
+# qnetworklistmanager 是 windeployqt 为 Qt6Network 一并部署的网络状态后端。
+set(GYANIS_QT_PLUGIN_MANIFEST "${CMAKE_SOURCE_DIR}/packaging/qt-plugins.txt")
+if (NOT EXISTS "${GYANIS_QT_PLUGIN_MANIFEST}")
+    message(FATAL_ERROR "缺少 Qt 插件清单 ${GYANIS_QT_PLUGIN_MANIFEST}：运行时插件清单不能是空的")
+endif ()
+# CMake 的正则不支持在 [] 里嵌 [:space:]（实测匹配 0 条），这里明确写空白字符类
+file(STRINGS "${GYANIS_QT_PLUGIN_MANIFEST}" GYANIS_QT_PLUGIN_ENTRIES REGEX "^[^# \t]")
+if (NOT GYANIS_QT_PLUGIN_ENTRIES)
+    message(FATAL_ERROR "packaging/qt-plugins.txt 里没有任何 Qt 插件条目：运行时插件清单不能是空的")
+endif ()
+foreach (QtPlugin ${GYANIS_QT_PLUGIN_ENTRIES})
+    get_filename_component(QtPluginType "${QtPlugin}" DIRECTORY)
+    get_filename_component(QtPluginName "${QtPlugin}" NAME)
+    # 开发树的落点保持原样：platforms / imageformats 在 <bin>/plugins/<type>，SQL 驱动在 <bin>/sqldrivers；
+    # 产品包由 WindowsPackage.ps1 按同一份清单铺到 staging 根下的 <type>/（windeployqt 的布局）。
+    if (QtPluginType STREQUAL "sqldrivers")
+        set(QtPluginDest "$<TARGET_FILE_DIR:GyanisScribe>/sqldrivers")
+    else ()
+        set(QtPluginDest "$<TARGET_FILE_DIR:GyanisScribe>/plugins/${QtPluginType}")
+    endif ()
     add_custom_command(TARGET DeployQtRuntime POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${QtPluginDest}"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "$<TARGET_FILE_DIR:Qt6::Gui>/../plugins/imageformats/q${ImageFormatPlugin}${QT_DEBUG_SUFFIX}.dll"
-            "$<TARGET_FILE_DIR:GyanisScribe>/plugins/imageformats/")
+            "$<TARGET_FILE_DIR:Qt6::Gui>/../plugins/${QtPluginType}/${QtPluginName}${QT_DEBUG_SUFFIX}.dll"
+            "${QtPluginDest}/")
 endforeach ()
 
 # 离屏平台只给开发树用：会真建窗口的用例（贴图、遮罩）把 QT_QPA_PLATFORM 设成 offscreen，
@@ -103,10 +106,15 @@ endif ()
 # lrelease 从 Qt 的 LinguistTools 组件取（Qt6::lrelease 导入目标），不用 find_program：
 # Qt 的 bin 目录不在 PATH 上，find_program 会静默找不到，于是这条门变成一个永远空操作的目标——
 # 实测「207 条用例全绿」的同时语言包根本没生成。
-# 没装 LinguistTools 的 Qt（QUIET + 目标存在判断）整条跳过：
-# 语言包缺席时应用照旧按中文跑，Gui::Language 会报出该把包放在哪儿。
+# 仓库里有 .ts 却找不到 Qt6::lrelease 时必须当场 FATAL_ERROR：以前整条跳过，构建照样绿，
+# 运行目录里留着上一份旧 .qm（或干脆没有），英文界面用旧译文或回退中文，没人会发现。
+# 只有仓库里根本没有 .ts 时，缺 LinguistTools 才允许无操作。
 file(GLOB TRANSLATION_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/Gui/translations/*.ts")
 find_package(Qt6 COMPONENTS LinguistTools QUIET)
+
+if (TRANSLATION_SOURCES AND NOT TARGET Qt6::lrelease)
+    message(FATAL_ERROR "找到 .ts 语言包但 Qt 没有提供 LinguistTools（Qt6::lrelease）：请安装完整的 Qt LinguistTools 组件并确认 QTDIR 指向的 Qt 6.12.0 安装带 bin/lrelease.exe；缺 lrelease 时 .qm 不会刷新")
+endif ()
 
 add_custom_target(DeployTranslations ALL
         COMMENT "生成语言包并刷进可执行体所在的目录")

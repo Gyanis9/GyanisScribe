@@ -7,10 +7,10 @@
 # Why a fetch step instead of committing the binary: a 100 MB exe in git history is paid for by
 # every clone forever, while the *installer* is the artifact that has to be self-contained.
 #
-# The SHA-256 of the zip is pinned in this file and a verified extraction leaves a stamp next to the
-# executable. Both are required, so neither of these can happen silently: shipping a binary that is
-# not the one this repository was tested with, or reusing a vendor/Ffmpeg/ffmpeg.exe that somebody
-# dropped in without ever verifying it.
+# The SHA-256 of the zip, the SHA-256 and byte length of the ffmpeg.exe member inside it are all
+# pinned in this file, and a verified extraction leaves a stamp next to the executable. The fast
+# path re-hashes the installed executable every time, so reusing a vendor/Ffmpeg/ffmpeg.exe that
+# somebody dropped in (or a tampered one) is refused instead of trusted because a stamp exists.
 #
 # Offline fallback: put the zip at vendor/Ffmpeg/<pinned file name> by hand; the checksum still
 # has to match before anything is extracted.
@@ -30,6 +30,10 @@ $url     = "https://www.gyan.dev/ffmpeg/builds/packages/$zipName"
 # Pinned from the upstream sidecar ($url.sha256) and re-checked against the bytes actually
 # downloaded here -- the two agreed, so this is the release the packager was tested with.
 $expectedSha256 = '60F467265B1E312373DBCD92200C2618A74850F98D3D078E94296BB3FA2047BA'
+# Pinned from the vendored ffmpeg.exe that was extracted from the zip above and used for release
+# validation. Size is checked alongside the hash so a truncated member never reaches the vendor dir.
+$expectedExeSha256 = '3256173F3F8BFFD7DF12227C68ADF68025EDB1832273A9530688A7BB1ED8EDEC'
+$expectedExeLength = 105423872
 
 $vendor = Join-Path 'vendor' 'Ffmpeg'
 $zip    = Join-Path $vendor $zipName
@@ -46,10 +50,18 @@ if ([string]::IsNullOrWhiteSpace($expectedSha256)) {
     throw '$expectedSha256 is not pinned. Run this script with -ShowChecksum once the zip is on disk, put the printed hash into the script, then re-run -- packaging without a pinned hash is refused.'
 }
 
-$alreadyVerified = (Test-Path $exe) -and (Test-Path $stamp) -and `
-                   ((Get-Content -Raw -LiteralPath $stamp).Trim() -eq $expectedSha256)
-if ($alreadyVerified) {
-    Write-Output "[ok] ffmpeg already vendored and verified: $exe"
+if ([string]::IsNullOrWhiteSpace($expectedExeSha256)) {
+    throw '$expectedExeSha256 is not pinned; refusing to trust any ffmpeg.exe without its own hash.'
+}
+
+if ((Test-Path $exe) -and (Test-Path $stamp) -and ((Get-Content -Raw -LiteralPath $stamp).Trim() -eq $expectedSha256)) {
+    # Recompute, never trust the stamp alone: the stamp only says which zip was once extracted.
+    $installedLength = (Get-Item -LiteralPath $exe).Length
+    $installedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+    if (($installedHash -ne $expectedExeSha256) -or ($installedLength -ne $expectedExeLength)) {
+        throw "vendored $exe does not match the pinned ffmpeg.exe (expected $expectedExeSha256 / $expectedExeLength bytes, got $installedHash / $installedLength bytes); delete it and re-run to restore the verified binary"
+    }
+    Write-Output "[ok] ffmpeg already vendored and verified (re-hashed): $exe"
     exit 0
 }
 
@@ -71,12 +83,27 @@ if ($actual -ne $expectedSha256) {
 Write-Output "[ok] checksum verified ($actual)"
 
 $expanded = Join-Path ([System.IO.Path]::GetTempPath()) "gyanisscribe-ffmpeg-$version"
-if (Test-Path $expanded) { Remove-Item -Recurse -Force $expanded }
-Expand-Archive -Path $zip -DestinationPath $expanded
-$extracted = Get-ChildItem -Path $expanded -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1
-if (-not $extracted) { throw "ffmpeg.exe not found inside $zip" }
-Copy-Item $extracted.FullName $exe -Force
-# The stamp records *which zip* this executable came from, so the fast path above stays honest.
-Set-Content -LiteralPath $stamp -Value $actual -NoNewline
-Remove-Item -Recurse -Force $expanded
+$staged = "$exe.new"
+try {
+    if (Test-Path $expanded) { Remove-Item -Recurse -Force $expanded }
+    Expand-Archive -Path $zip -DestinationPath $expanded
+    $extracted = Get-ChildItem -Path $expanded -Recurse -Filter 'ffmpeg.exe' -File | Select-Object -First 1
+    if (-not $extracted) { throw "ffmpeg.exe not found inside $zip" }
+    # Verify the extracted member itself, not just the archive around it.
+    $memberHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $extracted.FullName).Hash
+    if (($memberHash -ne $expectedExeSha256) -or ($extracted.Length -ne $expectedExeLength)) {
+        throw "ffmpeg.exe inside $zip does not match the pinned binary (expected $expectedExeSha256 / $expectedExeLength bytes, got $memberHash / $($extracted.Length) bytes)"
+    }
+    # Stage next to the destination and swap only after the staged copy hashes correctly.
+    if (Test-Path $staged) { Remove-Item -Force -LiteralPath $staged }
+    Copy-Item -LiteralPath $extracted.FullName -Destination $staged -Force
+    $stagedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $staged).Hash
+    if ($stagedHash -ne $expectedExeSha256) { throw "staged $staged hashes to $stagedHash, expected $expectedExeSha256" }
+    Move-Item -LiteralPath $staged -Destination $exe -Force
+    # The stamp records *which zip* this executable came from; the fast path re-hashes $exe.
+    Set-Content -LiteralPath $stamp -Value $actual -NoNewline
+} finally {
+    if (Test-Path $staged) { Remove-Item -Force -LiteralPath $staged }
+    if (Test-Path $expanded) { Remove-Item -Recurse -Force $expanded }
+}
 Write-Output "[ok] ffmpeg vendored: $exe"

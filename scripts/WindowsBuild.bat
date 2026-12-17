@@ -5,7 +5,7 @@ rem Overridable per machine: set QTDIR / VCVARS before calling.
 rem Keep this file ASCII-only: cmd.exe decodes batch files in the console codepage, so Chinese here garbles output.
 setlocal
 
-if not defined QTDIR set "QTDIR=G:\Tools\Qt\6.11.1\msvc2022_64"
+if not defined QTDIR set "QTDIR=G:\Tools\Qt\6.12.0\msvc2022_64"
 if not defined VCVARS set "VCVARS=G:\Tools\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
 set "PATH=G:\Tools\CMake\bin;G:\Tools\ninja;G:\Tools\Python\Python314\Scripts;%PATH%"
 rem Pinned Conan host profile: compiler/runtime/arch/generator come from the file instead of per-machine
@@ -24,6 +24,10 @@ rem package (vendor/Ffmpeg) when it is there, so the gate exercises the binary u
 rem instead of whatever happens to be on this machine's PATH. An operator-set value always wins.
 rem Forward slashes on purpose: cmd accepts them, and the file name is then safe to write literally.
 if not defined GYANISSCRIBE_FFMPEG if exist "%CD%/vendor/Ffmpeg/ffmpeg.exe" set "GYANISSCRIBE_FFMPEG=%CD%/vendor/Ffmpeg/ffmpeg.exe"
-if exist "build\%PRESET%\CTestTestfile.cmake" ctest --preset %PRESET% || exit /b 1
-if not exist "build\%PRESET%\CTestTestfile.cmake" echo [skip] no ctest list in this build tree yet
+rem A missing ctest list means configure did not enable testing: report failure, never a fake green.
+if not exist "build\%PRESET%\CTestTestfile.cmake" (
+    echo [error] missing build\%PRESET%\CTestTestfile.cmake: testing is not enabled for preset %PRESET%
+    exit /b 1
+)
+ctest --preset %PRESET% || exit /b 1
 echo [ok] preset %PRESET% built

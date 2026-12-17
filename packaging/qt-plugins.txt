@@ -1,0 +1,24 @@
+# Qt runtime plugin manifest: the single explicit list shared by the dev-tree deployment
+# (src/CMakeLists.txt -> build/<preset>/bin/plugins/<entry><d>.dll) and the release packager
+# (scripts/WindowsPackage.ps1 -> <stage>/<entry>.dll, every other windeployqt plugin is pruned).
+# One entry per line: <plugin type>/<plugin base name>, no debug suffix and no extension.
+# Necessary plugins and why they stay:
+#   platforms/qwindows                       the only platform plugin a user session needs
+#   styles/qmodernwindowsstyle               default Windows 11 style, without it Qt falls back to Fusion
+#   iconengines/qsvgicon                     QIcon loads the bundled .svg icons through this engine
+#   imageformats/qjpeg,qwebp,qgif,qsvg       image formats a user can pick / read (PNG is inside Qt6Gui)
+#   sqldrivers/qsqlite                       memory index opens QSQLITE databases
+#   tls/qschannelbackend                     HTTPS update check / image fetch on Windows
+#   networkinformation/qnetworklistmanager   QNetworkInformation backend windeployqt deploys for Qt6Network
+# platforms/qoffscreen is dev/test-only and is added by src/CMakeLists.txt outside this list.
+# Unlisted plugin files are NOT shipped; comment lines and blank lines are ignored.
+platforms/qwindows
+styles/qmodernwindowsstyle
+iconengines/qsvgicon
+imageformats/qjpeg
+imageformats/qwebp
+imageformats/qgif
+imageformats/qsvg
+sqldrivers/qsqlite
+tls/qschannelbackend
+networkinformation/qnetworklistmanager
