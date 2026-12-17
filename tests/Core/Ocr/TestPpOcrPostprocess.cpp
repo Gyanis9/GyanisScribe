@@ -96,3 +96,81 @@ TEST_F(PpOcrPostprocessFixture, DecodesTheTrailingSpaceClassAsSpace)
     const auto decoded = Core::decodeCtc(logits.data(), 3, 3, dict);
     EXPECT_EQ(decoded.text, QStringLiteral("a a"));
 }
+
+TEST_F(PpOcrPostprocessFixture, JoinsTransitivelyOverlappingBoxesIntoSortedRow)
+{
+    // 高框同时压住左上与右上的矮框：两个矮框彼此不重叠，仍属同一行，并按左边界排序
+    std::vector<float> map(60 * 48, 0.0F);
+    fillBlock(map, 60, 24, 4, 6, 18, 0.9F);  // 高框，顶 4 底 21
+    fillBlock(map, 60, 44, 5, 6, 5, 0.9F);   // 右上矮框，顶 5 底 9
+    fillBlock(map, 60, 4, 14, 6, 5, 0.9F);   // 左下矮框，顶 14 底 18
+    fillBlock(map, 60, 4, 38, 6, 4, 0.9F);   // 隔开的下一行
+
+    const auto boxes = Core::extractTextBoxes(map.data(), 60, 48);
+    ASSERT_EQ(boxes.size(), 4);
+    EXPECT_EQ(boxes[0].rect, QRect(2, 12, 10, 9));   // 同一行先按左边界排
+    EXPECT_EQ(boxes[1].rect, QRect(22, 2, 10, 22));
+    EXPECT_EQ(boxes[2].rect, QRect(42, 3, 10, 9));
+    EXPECT_EQ(boxes[3].rect, QRect(2, 36, 10, 8));   // 下一行仍在最后
+}
+
+TEST_F(PpOcrPostprocessFixture, KeepsNormallySeparatedBoxesInDifferentRows)
+{
+    // 回归：行分组不能把不同高度的普通两行并到一起
+    std::vector<float> map(40 * 40, 0.0F);
+    fillBlock(map, 40, 4, 4, 6, 5, 0.9F);   // 顶 4 底 8 -> 框 y 2..10
+    fillBlock(map, 40, 20, 4, 6, 5, 0.9F);  // 同一行右侧
+    fillBlock(map, 40, 4, 24, 6, 5, 0.9F);  // 顶 24 底 28 -> 框 y 22..30
+
+    const auto boxes = Core::extractTextBoxes(map.data(), 40, 40);
+    ASSERT_EQ(boxes.size(), 3);
+    EXPECT_EQ(boxes[0].rect, QRect(2, 2, 10, 9));
+    EXPECT_EQ(boxes[1].rect, QRect(18, 2, 10, 9));
+    EXPECT_EQ(boxes[2].rect, QRect(2, 22, 10, 9));
+}
+
+TEST_F(PpOcrPostprocessFixture, DecodesManyGlyphsAcrossWideClassTable)
+{
+    // 真模型字表 18708 条、时间步数百：拆块拼接的结果必须和逐字追加一致
+    constexpr int kClasses = 500;
+    constexpr int kSteps   = 60;
+    QStringList dict;
+    for (int index = 0; index < kClasses - 2; ++index)
+    {
+        dict.append(QStringLiteral("字") + QString::number(index));
+    }
+    std::vector<float> logits(static_cast<size_t>(kSteps) * static_cast<size_t>(kClasses), 0.0F);
+    QString expected;
+    double confidenceSum = 0.0;
+    int kept = 0;
+    for (int step = 0; step < kSteps; ++step)
+    {
+        const int glyphClass = 1 + (step * 7) % (kClasses - 2); // 每步不同字，避开重复合并
+        const float peak     = 0.5F + 0.005F * static_cast<float>(step);
+        setPeak(logits, kSteps, kClasses, step, glyphClass, peak);
+        expected += dict.at(glyphClass - 1);
+        confidenceSum += peak;
+        ++kept;
+        if (step % 10 == 9)
+        {
+            setPeak(logits, kSteps, kClasses, step, kClasses - 1, 0.95F); // 空格类覆盖该步
+            expected.chop(dict.at(glyphClass - 1).size());
+            expected += QLatin1Char(' ');
+            confidenceSum -= peak;
+            confidenceSum += 0.95F;
+        }
+    }
+    const auto decoded = Core::decodeCtc(logits.data(), kSteps, kClasses, dict);
+    EXPECT_EQ(decoded.text, expected);
+    EXPECT_NEAR(decoded.confidence, confidenceSum / kept, 1e-5);
+}
+
+TEST_F(PpOcrPostprocessFixture, TieOnTopScoreKeepsEarlierClass)
+{
+    const QStringList dict{"a", "b"};
+    std::vector<float> logits(2 * 4, 0.0F);
+    logits[0 * 4 + 2] = 0.8F; logits[0 * 4 + 1] = 0.8F; // 类 1 与类 2 平分，取较早的 'a'
+    logits[1 * 4 + 3] = 0.7F;                           // 空格
+    const auto decoded = Core::decodeCtc(logits.data(), 2, 4, dict);
+    EXPECT_EQ(decoded.text, QStringLiteral("a "));
+}

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <vector>
 
 namespace GyanisScribe::Core
@@ -80,6 +81,61 @@ namespace GyanisScribe::Core
             const int shorter = std::min(lhs.height(), rhs.height());
             return overlap * 2 > shorter;
         }
+
+        /**
+         * @brief 行聚合用的并查集
+         * @details 纵向重叠关系按传递闭包连成一行（连通分量）：很高的框可以把上下多行串成一行，与 OcrBackends.md 记载的口径一致；
+         * 路径压缩让多次合并近似常数时间，按 top 扫一遍只在活跃框上找边，已不可能再重叠的框及时移除
+         */
+        class RowUnionFind
+        {
+        public:
+            explicit RowUnionFind(const size_t count) : m_parent(count)
+            {
+                std::iota(m_parent.begin(), m_parent.end(), size_t{0});
+            }
+
+            /// 查找所在集合的根
+            size_t find(const size_t index)
+            {
+                size_t root = index;
+                while (m_parent[root] != root)
+                {
+                    root = m_parent[root];
+                }
+                size_t current = index;
+                while (m_parent[current] != root)
+                {
+                    const size_t next = m_parent[current];
+                    m_parent[current]  = root;
+                    current            = next;
+                }
+                return root;
+            }
+
+            /// 合并两个元素所在集合
+            void unite(const size_t lhs, const size_t rhs)
+            {
+                const size_t leftRoot  = find(lhs);
+                const size_t rightRoot = find(rhs);
+                if (leftRoot == rightRoot)
+                {
+                    return;
+                }
+                // 下标小的当根，根即该行在 top 排序里最早的框；输出行按根的升序排列，行内按 left 稳定排序
+                if (leftRoot < rightRoot)
+                {
+                    m_parent[rightRoot] = leftRoot;
+                }
+                else
+                {
+                    m_parent[leftRoot] = rightRoot;
+                }
+            }
+
+        private:
+            std::vector<size_t> m_parent;
+        };
     } // namespace
 
     QVector<PpOcrTextBox> extractTextBoxes(const float *map, const int width, const int height, const float threshold, const float minArea, const float unclipRatio)
@@ -141,33 +197,42 @@ namespace GyanisScribe::Core
             return lhs.rect.left() < rhs.rect.left();
         });
 
-        // 按 top 排好序后逐行聚合：与已入行的任一框纵向重叠超过较矮框一半即视为同一行，行内再按 left 排序
-        std::vector<char>   grouped(found.size(), 0);
-        std::vector<size_t> row;
-        for (size_t i = 0; i < found.size(); ++i)
+        // 按 top 排好序后逐行聚合：纵向重叠超过较矮框一半即视为同一行，取传递闭包；行内再按 left 排序。
+        // 框已按 top 升序，bottom 小于当前框 top 的活跃框与后面的框都不可能再重叠，可从活跃表移除
+        RowUnionFind        rows(found.size());
+        std::vector<size_t> active;
+        active.reserve(found.size());
+        for (size_t j = 0; j < found.size(); ++j)
         {
-            if (grouped[i] != 0)
+            std::erase_if(active, [&found, j](const size_t member)
             {
-                continue;
-            }
-            grouped[i] = 1;
-            row.assign(1, i);
-            for (size_t j = i + 1; j < found.size(); ++j)
+                return found[member].rect.bottom() < found[j].rect.top();
+            });
+            for (const size_t member : active)
             {
-                if (grouped[j] != 0)
+                if (overlapsVertically(found[member].rect, found[j].rect))
                 {
-                    continue;
-                }
-                const bool sameRow = std::any_of(row.begin(), row.end(), [&found, j](const size_t member)
-                {
-                    return overlapsVertically(found[member].rect, found[j].rect);
-                });
-                if (sameRow)
-                {
-                    grouped[j] = 1;
-                    row.push_back(j);
+                    rows.unite(member, j);
                 }
             }
+            active.push_back(j);
+        }
+
+        // 根是最小下标，按根的自然顺序收集即得各行的输出顺序；每个集合内下标升序收集，再按 left 稳定排序
+        std::vector<std::vector<size_t>> groupedRows;
+        std::vector<size_t>              rowOfRoot(found.size(), std::numeric_limits<size_t>::max());
+        for (size_t j = 0; j < found.size(); ++j)
+        {
+            const size_t root = rows.find(j);
+            if (rowOfRoot[root] == std::numeric_limits<size_t>::max())
+            {
+                rowOfRoot[root] = groupedRows.size();
+                groupedRows.emplace_back();
+            }
+            groupedRows[rowOfRoot[root]].push_back(j);
+        }
+        for (std::vector<size_t> &row : groupedRows)
+        {
             std::stable_sort(row.begin(), row.end(), [&found](const size_t lhs, const size_t rhs)
             {
                 return found[lhs].rect.left() < found[rhs].rect.left();
@@ -188,20 +253,15 @@ namespace GyanisScribe::Core
             return decoded;
         }
 
+        QStringList glyphs;
         int    previousIndex = -1;
         double confidenceSum = 0.0;
         int    keptSteps     = 0;
         for (int t = 0; t < timeSteps; ++t)
         {
-            const float *row  = logits + static_cast<size_t>(t) * static_cast<size_t>(classes);
-            int          best = 0;
-            for (int c = 1; c < classes; ++c)
-            {
-                if (row[c] > row[best])
-                {
-                    best = c;
-                }
-            }
+            const float *row     = logits + static_cast<size_t>(t) * static_cast<size_t>(classes);
+            const float *bestIt  = std::max_element(row, row + classes);
+            const int    best    = static_cast<int>(bestIt - row);
 
             // blank 也参与相邻比较：同一字符被 blank 隔开时两次都要输出
             if (best != previousIndex && best != 0)
@@ -217,7 +277,7 @@ namespace GyanisScribe::Core
                 }
                 if (!glyph.isEmpty())
                 {
-                    decoded.text += glyph;
+                    glyphs.append(glyph);
                     confidenceSum += static_cast<double>(row[best]);
                     ++keptSteps;
                 }
@@ -225,6 +285,8 @@ namespace GyanisScribe::Core
             previousIndex = best;
         }
 
+        // 一次性拼接，避免每个字符都触发一次 QString 重分配
+        decoded.text = glyphs.join(QString());
         if (keptSteps > 0)
         {
             decoded.confidence = confidenceSum / static_cast<double>(keptSteps);

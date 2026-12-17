@@ -10,6 +10,7 @@
 #pragma once
 
 #include <QImage>
+#include <QRect>
 
 #include <vector>
 
@@ -59,5 +60,18 @@ namespace GyanisScribe::Core
      * @return 像素映射到 [-1, 1] 的三通道张量；空图返回空张量
      */
     [[nodiscard]] PpOcrTensor buildRecInput(const QImage &crop, int height = kPpOcrRecHeight, int maxWidth = kPpOcrRecMaxWidth);
+
+    /**
+     * @brief 直接从原图的裁剪区域构造识别网络输入，不复制整张裁剪图
+     * @details 对常见的 32 位 RGB 格式用只读视图代替 image.copy(region)，缩放结果直接写进 input 复用已有容量，
+     * 适合逐框识别时反复调用。region 必须完整落在 image 内。
+     * @param image 原图，任意格式
+     * @param region 行文本区域；必须是 image.rect() 的子矩形，越界或为空即失败
+     * @param input 输出张量；成功时写入结果，失败时清空
+     * @param height 目标高度，按此等比换算宽度
+     * @param maxWidth 宽度上限，超出时把宽夹到上限而不是继续拉伸
+     * @return 区域为空、越界或 image 为空时返回 false
+     */
+    [[nodiscard]] bool buildRecInputFromRegion(const QImage &image, const QRect &region, PpOcrTensor &input, int height = kPpOcrRecHeight, int maxWidth = kPpOcrRecMaxWidth);
 
 } // namespace GyanisScribe::Core

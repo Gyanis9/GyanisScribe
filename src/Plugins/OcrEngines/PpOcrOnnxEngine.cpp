@@ -1,12 +1,12 @@
 #include "Plugins/OcrEngines/PpOcrOnnxEngine.h"
 
+#include "Base/Logger.h"
 #include "Base/Paths.h"
 #include "Base/Text.h"
 #include "Core/Ocr/OcrLanguage.h"
 #include "Core/Ocr/PpOcrInput.h"
 #include "Core/Ocr/PpOcrPostprocess.h"
 
-#include <QCoreApplication>
 #include <QFile>
 #include <QStringList>
 
@@ -20,8 +20,11 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <optional>
+#include <cwctype>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -121,12 +124,14 @@ namespace GyanisScribe::Plugins
         }
 
         /**
-         * @brief 按「环境变量、程序目录、系统搜索路径」的顺序加载运行库并取接口表
+         * @brief 按「环境变量、可执行体目录下的绝对路径」加载运行库并取接口表
          * @param library 成功时接受运行库句柄，调用方负责 FreeLibrary
          * @param api 成功时接受接口表
          * @return 失败返回中文原因；成功返回空串
          * @note 环境变量设了就走它一条路，文件不在场直接失败，不回落：用户显式指定的运行库
-         *       被悄悄换掉，排查时看到的版本与用户以为的不是同一个
+         *       被悄悄换掉，排查时看到的版本与用户以为的不是同一个。环境变量没有时只加载
+         *       可执行体目录下的绝对路径，用 LoadLibraryExW 把依赖搜索限定在 DLL 所在目录
+         *       与系统目录，不按裸模块名回落，也不依赖 QCoreApplication
          */
         QString openRuntimeLibrary(HMODULE &library, const OrtApi *&api)
         {
@@ -149,20 +154,15 @@ namespace GyanisScribe::Plugins
             }
             else
             {
-                if (QCoreApplication::instance() != nullptr)
+                const std::filesystem::path bundled = ppOcrBundledRuntimeLibraryPath();
+                if (bundled.empty())
                 {
-                    const std::filesystem::path bundled = Base::Paths::applicationDirectory() / kRuntimeLibraryFileName;
-                    std::error_code             error;
-                    if (std::filesystem::is_regular_file(bundled, error))
-                    {
-                        attemptedPath = Base::Paths::toDisplayText(bundled);
-                        loaded        = LoadLibraryW(bundled.c_str());
-                    }
+                    SetLastError(ERROR_MOD_NOT_FOUND);
                 }
-                if (loaded == nullptr)
+                else
                 {
-                    attemptedPath = QString::fromLatin1(kRuntimeLibraryFileName);
-                    loaded        = LoadLibraryW(L"onnxruntime.dll");
+                    attemptedPath = Base::Paths::toDisplayText(bundled);
+                    loaded        = LoadLibraryExW(bundled.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
                 }
             }
 
@@ -243,6 +243,36 @@ namespace GyanisScribe::Plugins
         };
     } // namespace
 
+    std::filesystem::path ppOcrExecutableDirectory()
+    {
+        std::wstring buffer(MAX_PATH, L'\0');
+        for (;;)
+        {
+            const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+            if (length == 0)
+            {
+                return {};
+            }
+            if (static_cast<std::size_t>(length) < buffer.size())
+            {
+                buffer.resize(length);
+                return std::filesystem::path(buffer).parent_path();
+            }
+            // 缓冲区不够时系统返回的 length 等于缓冲区长，按实际映像路径扩一次再取
+            buffer.resize(buffer.size() * 2U);
+        }
+    }
+
+    std::filesystem::path ppOcrBundledRuntimeLibraryPath()
+    {
+        const std::filesystem::path directory = ppOcrExecutableDirectory();
+        if (directory.empty())
+        {
+            return {};
+        }
+        return directory / kRuntimeLibraryFileName;
+    }
+
     struct PpOcrOnnxEngine::Impl
     {
         /**
@@ -261,8 +291,34 @@ namespace GyanisScribe::Plugins
         Impl &operator=(const Impl &) = delete;
 
         /**
-         * @brief 首次调用时创建环境、两个会话与字表，之后原样复用
-         * @return 成功返回空载荷；失败返回原因并记住它，不再反复读坏模型
+         * @brief 进程级后端注册表；条目只持弱引用，最后一个引擎释放后自动退场
+         */
+        struct Registry;
+
+        /**
+         * @brief 取同目录已有后端，没有就按目录建一个并登记
+         * @param directory 模型目录
+         * @return 共享的后端；构造期就不可用的后端不登记，下次重新探测
+         */
+        [[nodiscard]] static std::shared_ptr<Impl> acquire(const std::filesystem::path &directory);
+
+        /**
+         * @brief 取进程级注册表
+         * @return 注册表引用
+         */
+        [[nodiscard]] static Registry &registry();
+
+        /**
+         * @brief 当前仍被引擎持有的后端数
+         * @return 存活后端的数量，顺带清掉已过期的弱引用
+         */
+        [[nodiscard]] static std::size_t liveCount() noexcept;
+
+        /**
+         * @brief 首次成功时创建环境、两个会话与字表，之后原样复用
+         * @return 成功返回空载荷；失败返回原因并清掉半成品，下次调用重试
+         * @details 共享后多线程会同时进来，整段初始化在 initMutex 下完成；失败不缓存，
+         *          模型文件被临时占用或内存不足这类瞬时原因恢复后重试能成功
          */
         [[nodiscard]] Base::Expected<void> ensureSessions();
 
@@ -285,6 +341,18 @@ namespace GyanisScribe::Plugins
          */
         [[nodiscard]] Base::Expected<void> createSession(const char *modelFileName, OrtHandle<OrtSession> &session, std::string &inputName,
                                                          std::string &outputName, std::vector<std::int64_t> &inputShape);
+
+        /**
+         * @brief 用预处理好的输入张量跑一次单输入单输出推理
+         * @param modelFileName 出错时写进原因的模型文件名
+         * @param session 已创建的会话
+         * @param inputName 输入名
+         * @param outputName 输出名
+         * @param input 输入数据；张量直接引用它的缓冲区，调用期间保持有效
+         * @return 成功返回输出值，由调用方释放；失败返回带模型文件名的原因
+         */
+        [[nodiscard]] Base::Expected<OrtHandle<OrtValue>> runSingle(const char *modelFileName, OrtSession *session, const std::string &inputName,
+                                                                   const std::string &outputName, Core::PpOcrTensor &input);
 
         /**
          * @brief 把一个输出值按 FLOAT 张量打开
@@ -325,9 +393,86 @@ namespace GyanisScribe::Plugins
         /// 识别字表，解码时按索引取字
         QStringList dictionary;
 
-        /// 第一次建会话失败的原因；有值时后续调用直接回它
-        std::optional<Base::Error> sessionFailure;
+        /// 保护首次初始化的互斥量；共享后可能有多个线程同时调进来
+        std::mutex initMutex;
     };
+
+    struct PpOcrOnnxEngine::Impl::Registry
+    {
+        std::mutex mutex;
+        std::unordered_map<std::wstring, std::weak_ptr<Impl>> entries;
+    };
+
+    PpOcrOnnxEngine::Impl::Registry &PpOcrOnnxEngine::Impl::registry()
+    {
+        static Registry shared;
+        return shared;
+    }
+
+    std::shared_ptr<PpOcrOnnxEngine::Impl> PpOcrOnnxEngine::Impl::acquire(const std::filesystem::path &directory)
+    {
+        std::error_code       error;
+        std::filesystem::path normalized = std::filesystem::weakly_canonical(directory, error);
+        if (error)
+        {
+            normalized = std::filesystem::absolute(directory, error).lexically_normal();
+        }
+        std::wstring key = normalized.native();
+        // Windows 路径不分大小写，键也折成小写，避免同一目录因大小写不同各建一份后端
+        std::transform(key.begin(), key.end(), key.begin(), [](const wchar_t character) { return static_cast<wchar_t>(std::towlower(character)); });
+
+        Registry          &table = registry();
+        const std::lock_guard lock(table.mutex);
+        for (auto it = table.entries.begin(); it != table.entries.end();)
+        {
+            if (it->second.expired())
+            {
+                it = table.entries.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        if (const auto found = table.entries.find(key); found != table.entries.end())
+        {
+            if (std::shared_ptr<Impl> existing = found->second.lock(); existing != nullptr)
+            {
+                return existing;
+            }
+        }
+        std::shared_ptr<Impl> created = std::make_shared<Impl>(directory);
+        if (created->available)
+        {
+            table.entries.insert_or_assign(key, created);
+        }
+        return created;
+    }
+
+    std::size_t PpOcrOnnxEngine::Impl::liveCount() noexcept
+    {
+        Registry          &table = registry();
+        const std::lock_guard lock(table.mutex);
+        std::size_t count = 0;
+        for (auto it = table.entries.begin(); it != table.entries.end();)
+        {
+            if (it->second.expired())
+            {
+                it = table.entries.erase(it);
+            }
+            else
+            {
+                ++count;
+                ++it;
+            }
+        }
+        return count;
+    }
+
+    std::size_t ppOcrLiveBackendCount() noexcept
+    {
+        return PpOcrOnnxEngine::Impl::liveCount();
+    }
 
     PpOcrOnnxEngine::Impl::Impl(std::filesystem::path directory) : modelDirectory(std::move(directory))
     {
@@ -465,6 +610,37 @@ namespace GyanisScribe::Plugins
         return {};
     }
 
+    Base::Expected<OrtHandle<OrtValue>> PpOcrOnnxEngine::Impl::runSingle(const char *modelFileName, OrtSession *session, const std::string &inputName,
+                                                                         const std::string &outputName, Core::PpOcrTensor &input)
+    {
+        OrtValue          *rawTensor     = nullptr;
+        const std::int64_t inputShape[4] = {1, 3, input.height, input.width};
+        if (const QString message = consumeStatus(takeStatus(api->CreateTensorWithDataAsOrtValue(memoryInfo.get(), input.data.data(), input.data.size() * sizeof(float),
+                                                                                                inputShape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &rawTensor),
+                                                                             api),
+                                                 api);
+            !message.isEmpty())
+        {
+            return std::unexpected(modelFailure(modelFileName, message));
+        }
+        const OrtHandle<OrtValue> inputTensor(rawTensor, OrtDeleter<OrtValue>{api->ReleaseValue});
+
+        const char     *inputNames[]   = {inputName.c_str()};
+        const OrtValue *inputValues[]  = {inputTensor.get()};
+        const char     *outputNames[]  = {outputName.c_str()};
+        OrtValue       *outputValues[] = {nullptr};
+        if (const QString message = consumeStatus(takeStatus(api->Run(session, nullptr, inputNames, inputValues, 1, outputNames, 1, outputValues), api), api);
+            !message.isEmpty())
+        {
+            return std::unexpected(modelFailure(modelFileName, message));
+        }
+        if (outputValues[0] == nullptr)
+        {
+            return std::unexpected(modelFailure(modelFileName, QString::fromStdString(Base::uiTextUtf8("输出张量为空"))));
+        }
+        return OrtHandle<OrtValue>(outputValues[0], OrtDeleter<OrtValue>{api->ReleaseValue});
+    }
+
     Base::Expected<FloatTensorView> PpOcrOnnxEngine::Impl::floatTensorView(OrtValue *value, const char *modelFileName) const
     {
         OrtTensorTypeAndShapeInfo *rawInfo = nullptr;
@@ -522,19 +698,23 @@ namespace GyanisScribe::Plugins
 
     Base::Expected<void> PpOcrOnnxEngine::Impl::ensureSessions()
     {
-        if (sessionFailure.has_value())
-        {
-            return std::unexpected(*sessionFailure);
-        }
+        const std::lock_guard lock(initMutex);
         if (detSession != nullptr && recSession != nullptr)
         {
             return {};
         }
 
+        // 失败时把这次已经建好的句柄按依赖逆序清掉，状态回到未初始化，下次调用从头再试
         const auto fail = [this](Base::Error error) -> Base::Expected<void>
         {
-            sessionFailure = error;
-            return std::unexpected(error);
+            recSession.reset();
+            detSession.reset();
+            memoryInfo.reset();
+            environment.reset();
+            dictionary.clear();
+            detMaxSide = Core::kPpOcrDetMaxSide;
+            recHeight  = Core::kPpOcrRecHeight;
+            return std::unexpected(std::move(error));
         };
 
         OrtEnv *rawEnvironment = nullptr;
@@ -606,6 +786,50 @@ namespace GyanisScribe::Plugins
             return fail(internalError(Base::uiFormat(Base::uiTextUtf8("PP-OCR 字表 {} 是空文件。请重新安装本程序"), kPpOcrDictFileName)));
         }
         dictionary = std::move(lines);
+
+        // 识别模型的类别数必须等于字表条目数加 CTC 的 blank 与尾部空格；否则越界或错位解码会静默出乱码
+        OrtTypeInfo *rawOutputInfo = nullptr;
+        if (const QString message = consumeStatus(takeStatus(api->SessionGetOutputTypeInfo(recSession.get(), 0, &rawOutputInfo), api), api);
+            !message.isEmpty())
+        {
+            return fail(modelFailure(kPpOcrRecModelFileName, message));
+        }
+        const OrtHandle<OrtTypeInfo>       outputInfo(rawOutputInfo, OrtDeleter<OrtTypeInfo>{api->ReleaseTypeInfo});
+        const OrtTensorTypeAndShapeInfo   *outputTensorInfo = nullptr;
+        if (const QString message = consumeStatus(takeStatus(api->CastTypeInfoToTensorInfo(outputInfo.get(), &outputTensorInfo), api), api);
+            !message.isEmpty())
+        {
+            return fail(modelFailure(kPpOcrRecModelFileName, message));
+        }
+        if (outputTensorInfo == nullptr)
+        {
+            return fail(modelFailure(kPpOcrRecModelFileName, QString::fromStdString(Base::uiTextUtf8("输出不是张量"))));
+        }
+        std::size_t outputDimensions = 0;
+        if (const QString message = consumeStatus(takeStatus(api->GetDimensionsCount(outputTensorInfo, &outputDimensions), api), api);
+            !message.isEmpty())
+        {
+            return fail(modelFailure(kPpOcrRecModelFileName, message));
+        }
+        std::vector<std::int64_t> outputShape(outputDimensions, -1);
+        if (outputDimensions > 0)
+        {
+            if (const QString message = consumeStatus(takeStatus(api->GetDimensions(outputTensorInfo, outputShape.data(), outputDimensions), api), api);
+                !message.isEmpty())
+            {
+                return fail(modelFailure(kPpOcrRecModelFileName, message));
+            }
+        }
+        if (outputShape.empty() || outputShape.back() <= 0)
+        {
+            Base::Logger::warning("PP-OCR rec output last dimension is dynamic; cannot verify it against the dictionary at load time", std::source_location::current());
+        }
+        else if (outputShape.back() != static_cast<std::int64_t>(dictionary.size()) + 2)
+        {
+            return fail(modelFailure(
+                    kPpOcrDictFileName,
+                    QString::fromStdString(Base::uiFormat("rec output classes {} != dictionary entries {} + 2", outputShape.back(), dictionary.size()))));
+        }
         return {};
     }
 
@@ -622,32 +846,13 @@ namespace GyanisScribe::Plugins
             return std::unexpected(internalError(Base::uiTextUtf8("PP-OCR 检测输入构造失败：缩放后的图像为空")));
         }
 
-        OrtValue         *rawDetTensor = nullptr;
-        const std::int64_t detShape[4] = {1, 3, detInput.height, detInput.width};
-        if (const QString message = consumeStatus(takeStatus(api->CreateTensorWithDataAsOrtValue(memoryInfo.get(), detInput.data.data(),
-                                                                                                detInput.data.size() * sizeof(float), detShape, 4,
-                                                                                                ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &rawDetTensor),
-                                                                             api),
-                                                 api);
-            !message.isEmpty())
+        const auto detOutput = runSingle(kPpOcrDetModelFileName, detSession.get(), detInputName, detOutputName, detInput);
+        if (!detOutput)
         {
-            return std::unexpected(modelFailure(kPpOcrDetModelFileName, message));
+            return std::unexpected(detOutput.error());
         }
-        OrtHandle<OrtValue> detTensor(rawDetTensor, OrtDeleter<OrtValue>{api->ReleaseValue});
 
-        const char     *detInputs[]       = {detInputName.c_str()};
-        const OrtValue *detInputValues[]  = {detTensor.get()};
-        const char     *detOutputs[]      = {detOutputName.c_str()};
-        OrtValue       *detOutputValues[] = {nullptr};
-        const QString   detRunError =
-                consumeStatus(takeStatus(api->Run(detSession.get(), nullptr, detInputs, detInputValues, 1, detOutputs, 1, detOutputValues), api), api);
-        if (!detRunError.isEmpty())
-        {
-            return std::unexpected(modelFailure(kPpOcrDetModelFileName, detRunError));
-        }
-        OrtHandle<OrtValue> detOutput(detOutputValues[0], OrtDeleter<OrtValue>{api->ReleaseValue});
-
-        const auto detView = floatTensorView(detOutput.get(), kPpOcrDetModelFileName);
+        const auto detView = floatTensorView(detOutput->get(), kPpOcrDetModelFileName);
         if (!detView)
         {
             return std::unexpected(detView.error());
@@ -675,6 +880,8 @@ namespace GyanisScribe::Plugins
         double weightedConfidence = 0.0;
         double weightSum          = 0.0;
 
+        // 识别输入缓冲跨框复用：容量够就不重新分配，只有首框付一次分配
+        Core::PpOcrTensor recInput;
         for (const auto &box: textBoxes)
         {
             const QRect cropRect = mapBackToImage(box.rect, detInput, image.rect());
@@ -683,38 +890,19 @@ namespace GyanisScribe::Plugins
                 continue;
             }
 
-            Core::PpOcrTensor recInput = Core::buildRecInput(image.copy(cropRect), recHeight, Core::kPpOcrRecMaxWidth);
-            if (recInput.data.empty())
+            // 直接在原图上按子矩形缩放，不再为每个框复制一份原图
+            if (!Core::buildRecInputFromRegion(image, cropRect, recInput, recHeight, Core::kPpOcrRecMaxWidth))
             {
                 continue;
             }
 
-            OrtValue          *rawRecTensor = nullptr;
-            const std::int64_t recShape[4]  = {1, 3, recInput.height, recInput.width};
-            if (const QString message = consumeStatus(takeStatus(api->CreateTensorWithDataAsOrtValue(memoryInfo.get(), recInput.data.data(),
-                                                                                                    recInput.data.size() * sizeof(float), recShape, 4,
-                                                                                                    ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &rawRecTensor),
-                                                                                 api),
-                                                     api);
-                !message.isEmpty())
+            const auto recOutput = runSingle(kPpOcrRecModelFileName, recSession.get(), recInputName, recOutputName, recInput);
+            if (!recOutput)
             {
-                return std::unexpected(modelFailure(kPpOcrRecModelFileName, message));
+                return std::unexpected(recOutput.error());
             }
-            OrtHandle<OrtValue> recTensor(rawRecTensor, OrtDeleter<OrtValue>{api->ReleaseValue});
 
-            const char     *recInputs[]       = {recInputName.c_str()};
-            const OrtValue *recInputValues[]  = {recTensor.get()};
-            const char     *recOutputs[]      = {recOutputName.c_str()};
-            OrtValue       *recOutputValues[] = {nullptr};
-            const QString   recRunError       = consumeStatus(
-                    takeStatus(api->Run(recSession.get(), nullptr, recInputs, recInputValues, 1, recOutputs, 1, recOutputValues), api), api);
-            if (!recRunError.isEmpty())
-            {
-                return std::unexpected(modelFailure(kPpOcrRecModelFileName, recRunError));
-            }
-            OrtHandle<OrtValue> recOutput(recOutputValues[0], OrtDeleter<OrtValue>{api->ReleaseValue});
-
-            const auto recView = floatTensorView(recOutput.get(), kPpOcrRecModelFileName);
+            const auto recView = floatTensorView(recOutput->get(), kPpOcrRecModelFileName);
             if (!recView)
             {
                 return std::unexpected(recView.error());
@@ -732,6 +920,12 @@ namespace GyanisScribe::Plugins
             if (recView->elementCount != static_cast<std::size_t>(timeSteps) * static_cast<std::size_t>(classCount))
             {
                 return std::unexpected(modelFailure(kPpOcrRecModelFileName, QString::fromStdString(Base::uiTextUtf8("输出元素数与时间步乘类别数不符"))));
+            }
+            // 随包识别模型的输出最后一维是符号维度，加载期只能告警；真正跑出张量后按实际类别数核对字表
+            if (classCount != static_cast<std::int64_t>(dictionary.size()) + 2)
+            {
+                return std::unexpected(modelFailure(
+                        kPpOcrDictFileName, QString::fromStdString(Base::uiFormat("rec output classes {} != dictionary entries {} + 2", classCount, dictionary.size()))));
             }
 
             const Core::PpOcrDecodedText decoded =
@@ -760,7 +954,7 @@ namespace GyanisScribe::Plugins
         return result;
     }
 
-    PpOcrOnnxEngine::PpOcrOnnxEngine(std::filesystem::path modelDirectory) : m_impl(std::make_unique<Impl>(std::move(modelDirectory)))
+    PpOcrOnnxEngine::PpOcrOnnxEngine(std::filesystem::path modelDirectory) : m_impl(Impl::acquire(modelDirectory))
     {
     }
 
@@ -807,14 +1001,25 @@ namespace GyanisScribe::Plugins
         }
 
         const QString requestedLanguage = language.isEmpty() ? QString::fromUtf8(Core::kDefaultOcrLanguage) : language;
-        if (!supportedLanguages().contains(requestedLanguage, Qt::CaseInsensitive))
+        const QStringList available = supportedLanguages();
+        // 调用方传的可能是大小写不规范的标签，结果里回填支持表里的规范写法
+        QString effectiveLanguage;
+        for (const QString &supported: available)
+        {
+            if (QString::compare(supported, requestedLanguage, Qt::CaseInsensitive) == 0)
+            {
+                effectiveLanguage = supported;
+                break;
+            }
+        }
+        if (effectiveLanguage.isEmpty())
         {
             return std::unexpected(Base::Error{Base::ErrorCode::DependencyMissing,
                                                Base::uiFormat(Base::uiTextUtf8("PaddleOCR 后端不支持语言「{}」，可用的有：{}。请在设置的 OCR 页换一种语言"),
                                                               Core::ocrLanguageLabel(requestedLanguage).toStdString(),
-                                                              Core::ocrLanguageLabels(supportedLanguages()).join(QStringLiteral("、")).toStdString())});
+                                                              Core::ocrLanguageLabels(available).join(QStringLiteral("、")).toStdString())});
         }
-        return m_impl->recognizeImage(image, requestedLanguage);
+        return m_impl->recognizeImage(image, effectiveLanguage);
     }
 
 } // namespace GyanisScribe::Plugins

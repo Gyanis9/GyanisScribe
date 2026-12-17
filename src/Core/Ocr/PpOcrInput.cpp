@@ -26,39 +26,101 @@ namespace GyanisScribe::Core
         }
 
         /**
-         * @brief 把 RGB32 图拆成三个通道平面并归一化
-         * @param rgb 已转成 Format_RGB32 的图
+         * @brief 判断像素能否直接按 QRgb 解读
+         * @details RGB32 与 ARGB32 在内存里就是本机字节序的 0xAARRGGBB，可以直接按 QRgb 取色。
+         * 预乘格式的颜色已经乘过 alpha，直接取通道会偏暗；RGBX8888/RGBA8888 是字节序排列，通道位置相反。
+         * 这些格式都得先经 convertToFormat(RGB32) 还原成不透明 RGB 再读
+         * @param format 图像格式
+         * @return 可按 QRgb 直接读取时为 true
+         */
+        bool isQrgb32Format(const QImage::Format format) noexcept
+        {
+            return format == QImage::Format_RGB32 || format == QImage::Format_ARGB32;
+        }
+
+        /**
+         * @brief 把任意图像转成可按 QRgb 直接读取的图，已经是目标格式时不做转换
+         * @param image 源图
+         * @return 与源图共享数据的 RGB32/ARGB32 图
+         */
+        QImage ensureQrgb32(const QImage &image)
+        {
+            return isQrgb32Format(image.format()) ? image : image.convertToFormat(QImage::Format_RGB32);
+        }
+
+        /**
+         * @brief 把 QRgb 布局的图拆成三个通道平面并归一化，结果写进调用方提供的张量以复用缓冲区
+         * @param rgb 已可按 QRgb 直接读取的图
          * @param mean 三个通道的均值，按 B、G、R 顺序
          * @param stdDev 三个通道的标准差，按 B、G、R 顺序
          * @param scaleX 原图到这里的横向比例
          * @param scaleY 原图到这里的纵向比例
-         * @return 通道平面排布的张量
+         * @param tensor 输出张量；仅 resize 已有 data，不重新分配已够用的容量
+         * @return rgb 为空时返回 false 并清空 tensor
          */
-        PpOcrTensor toPlanarTensor(const QImage &rgb, const std::array<float, 3> &mean, const std::array<float, 3> &stdDev, const double scaleX, const double scaleY)
+        bool fillPlanarTensor(const QImage &rgb, const std::array<float, 3> &mean, const std::array<float, 3> &stdDev, const double scaleX, const double scaleY,
+                              PpOcrTensor &tensor)
         {
-            PpOcrTensor tensor;
-            tensor.width  = rgb.width();
-            tensor.height = rgb.height();
-            tensor.scaleX = scaleX;
-            tensor.scaleY = scaleY;
+            if (rgb.isNull() || rgb.width() <= 0 || rgb.height() <= 0)
+            {
+                tensor = {};
+                return false;
+            }
 
-            const auto planeSize = static_cast<size_t>(rgb.width()) * static_cast<size_t>(rgb.height());
+            const auto width     = static_cast<size_t>(rgb.width());
+            const auto height    = static_cast<size_t>(rgb.height());
+            const auto planeSize = width * height;
+            tensor.width         = rgb.width();
+            tensor.height        = rgb.height();
+            tensor.scaleX        = scaleX;
+            tensor.scaleY        = scaleY;
             tensor.data.resize(planeSize * 3U);
 
-            for (int y = 0; y < rgb.height(); ++y)
+            float       *bluePlane  = tensor.data.data();
+            float       *greenPlane = bluePlane + planeSize;
+            float       *redPlane   = greenPlane + planeSize;
+            for (size_t y = 0; y < height; ++y)
             {
-                const auto *line      = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
-                const auto  rowOffset = static_cast<size_t>(y) * static_cast<size_t>(rgb.width());
-                for (int x = 0; x < rgb.width(); ++x)
+                const auto  *line      = reinterpret_cast<const QRgb *>(rgb.constScanLine(static_cast<int>(y)));
+                const size_t rowOffset = y * width;
+                for (size_t x = 0; x < width; ++x)
                 {
-                    const QRgb pixel = line[x];
-                    const auto index = rowOffset + static_cast<size_t>(x);
-                    tensor.data[index]               = (qBlue(pixel) / 255.0F - mean[0]) / stdDev[0];
-                    tensor.data[planeSize + index]   = (qGreen(pixel) / 255.0F - mean[1]) / stdDev[1];
-                    tensor.data[planeSize * 2 + index] = (qRed(pixel) / 255.0F - mean[2]) / stdDev[2];
+                    const QRgb pixel      = line[x];
+                    const auto index      = rowOffset + x;
+                    bluePlane[index]      = (qBlue(pixel) / 255.0F - mean[0]) / stdDev[0];
+                    greenPlane[index]     = (qGreen(pixel) / 255.0F - mean[1]) / stdDev[1];
+                    redPlane[index]       = (qRed(pixel) / 255.0F - mean[2]) / stdDev[2];
                 }
             }
-            return tensor;
+            return true;
+        }
+
+        /**
+         * @brief 把一张行文本图缩放到识别网络的固定高度并写入张量
+         * @param region 已经裁好的行文本图，可以是只读视图
+         * @param height 目标高度
+         * @param maxWidth 宽度上限
+         * @param tensor 输出张量，容量够用时不重新分配
+         * @return region 为空或缩放失败时返回 false 并清空 tensor
+         */
+        bool fillRecInput(const QImage &region, const int height, const int maxWidth, PpOcrTensor &tensor)
+        {
+            if (region.isNull() || region.width() <= 0 || region.height() <= 0 || height <= 0)
+            {
+                tensor = {};
+                return false;
+            }
+
+            const double aspectWidth = static_cast<double>(height) * static_cast<double>(region.width()) / static_cast<double>(region.height());
+            const int    upperBound   = std::max(maxWidth, kRecMinWidth);
+            const int    resizedWidth = std::clamp(static_cast<int>(std::lround(aspectWidth)), kRecMinWidth, upperBound);
+
+            // smoothScaled 对 RGB32/ARGB32 系列保持原格式，此时不必再整幅转换一遍
+            const QImage scaled = region.scaled(resizedWidth, height, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            const QImage rgb    = ensureQrgb32(scaled);
+            return fillPlanarTensor(rgb, kRecMean, kRecStd,
+                                    static_cast<double>(resizedWidth) / static_cast<double>(region.width()),
+                                    static_cast<double>(height) / static_cast<double>(region.height()), tensor);
         }
     } // namespace
 
@@ -74,7 +136,7 @@ namespace GyanisScribe::Core
         const int    resizedWidth  = std::max(1, static_cast<int>(std::lround(static_cast<double>(image.width()) * scale)));
         const int    resizedHeight = std::max(1, static_cast<int>(std::lround(static_cast<double>(image.height()) * scale)));
 
-        const QImage resized = image.scaled(resizedWidth, resizedHeight, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB32);
+        const QImage resized = ensureQrgb32(image.scaled(resizedWidth, resizedHeight, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
 
         // 先补成黑色像素再统一归一化，与训练时的预处理顺序一致；只补右侧与下缘，左上角原点不动
         QImage canvas(roundUp(resizedWidth, kPpOcrDetMultiple), roundUp(resizedHeight, kPpOcrDetMultiple), QImage::Format_RGB32);
@@ -84,27 +146,41 @@ namespace GyanisScribe::Core
             std::memcpy(canvas.scanLine(y), resized.constScanLine(y), static_cast<size_t>(resizedWidth) * sizeof(QRgb));
         }
 
-        return toPlanarTensor(canvas, kDetMean, kDetStd,
-                              static_cast<double>(resizedWidth) / static_cast<double>(image.width()),
-                              static_cast<double>(resizedHeight) / static_cast<double>(image.height()));
+        PpOcrTensor tensor;
+        fillPlanarTensor(canvas, kDetMean, kDetStd,
+                         static_cast<double>(resizedWidth) / static_cast<double>(image.width()),
+                         static_cast<double>(resizedHeight) / static_cast<double>(image.height()), tensor);
+        return tensor;
     }
 
     PpOcrTensor buildRecInput(const QImage &crop, const int height, const int maxWidth)
     {
-        if (crop.isNull())
+        PpOcrTensor tensor;
+        if (!crop.isNull())
         {
-            return {};
+            fillRecInput(crop, height, maxWidth, tensor);
+        }
+        return tensor;
+    }
+
+    bool buildRecInputFromRegion(const QImage &image, const QRect &region, PpOcrTensor &input, const int height, const int maxWidth)
+    {
+        if (image.isNull() || region.isEmpty() || !image.rect().contains(region))
+        {
+            input = {};
+            return false;
         }
 
-        const double aspectWidth = static_cast<double>(height) * static_cast<double>(crop.width()) / static_cast<double>(crop.height());
-        const int    upperBound  = std::max(maxWidth, kRecMinWidth);
-        const int    resizedWidth = std::clamp(static_cast<int>(std::lround(aspectWidth)), kRecMinWidth, upperBound);
-
-        const QImage resized = crop.scaled(resizedWidth, height, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB32);
-
-        return toPlanarTensor(resized, kRecMean, kRecStd,
-                              static_cast<double>(resizedWidth) / static_cast<double>(crop.width()),
-                              static_cast<double>(height) / static_cast<double>(crop.height()));
+        // RGB32/ARGB32 可以借只读视图直接读原图内存，省掉一次整块裁剪拷贝；视图只在本函数内存活。
+        // 其它格式（含带色表的索引图）仍走拷贝，色表跟着拷贝走才不会丢
+        if (isQrgb32Format(image.format()))
+        {
+            constexpr qsizetype kBytesPerPixel = 4;
+            const uchar *origin = image.constScanLine(region.top()) + region.left() * kBytesPerPixel;
+            const QImage view(origin, region.width(), region.height(), image.bytesPerLine(), image.format());
+            return fillRecInput(view, height, maxWidth, input);
+        }
+        return fillRecInput(image.copy(region), height, maxWidth, input);
     }
 
 } // namespace GyanisScribe::Core
