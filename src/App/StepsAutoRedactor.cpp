@@ -10,13 +10,30 @@
 
 #include <QImage>
 #include <QSaveFile>
+#include <QSize>
 #include <QString>
 
+#include <cmath>
 #include <format>
 #include <utility>
 
 namespace GyanisScribe::App
 {
+    namespace
+    {
+        /**
+         * @brief 从物理像素尺寸与所在屏缩放因子算出逻辑尺寸
+         * @param physicalSize 图像自身的物理像素尺寸
+         * @param devicePixelRatio 所在屏缩放因子；非有限或非正时按 1 处理
+         * @return 逻辑像素尺寸（宽高各自四舍五入）
+         */
+        [[nodiscard]] QSize logicalSizeFor(const QSize &physicalSize, const qreal devicePixelRatio)
+        {
+            const qreal ratio = std::isfinite(devicePixelRatio) && devicePixelRatio > 0.0 ? devicePixelRatio : 1.0;
+            return QSize{qRound(physicalSize.width() / ratio), qRound(physicalSize.height() / ratio)};
+        }
+    } // namespace
+
     StepsAutoRedactor::StepsAutoRedactor(GyanisScribe::Core::ISettingsStore &settings, GyanisScribe::Platform::IPlatformIntegration &integration, QObject *parent) :
         QObject(parent), m_settings(settings), m_integration(&integration)
     {
@@ -34,7 +51,7 @@ namespace GyanisScribe::App
         return m_running;
     }
 
-    void StepsAutoRedactor::run(std::vector<std::filesystem::path> images, std::function<void(int, int, int)> done)
+    void StepsAutoRedactor::run(std::vector<StepImage> images, std::function<void(int, int, int)> done)
     {
         if (m_running)
         {
@@ -94,7 +111,8 @@ namespace GyanisScribe::App
             return;
         }
 
-        const auto  &path  = m_images[m_next++];
+        const auto  &entry = m_images[m_next++];
+        const auto  &path  = entry.path;
         const QImage image = QImage{QString::fromStdWString(path.wstring())};
         if (image.isNull())
         {
@@ -117,8 +135,9 @@ namespace GyanisScribe::App
         }
         m_inFlightKey = 0;
 
-        // 与画布那条同一套码框：二维码取外接框，一维码把扫描线撑到最小高度；
-        // 这里没有画布，逻辑尺寸就取图自己的像素尺寸，两种框都按 1:1 折算
+        // 图像本身是物理像素；码框扩边与马赛克块都按逻辑像素算，所以要用截图所在屏的缩放因子折出逻辑尺寸。
+        // 单飞之下最近发出去的那张就是手上这张，它的缩放因子随输入一起记在 m_images[m_next - 1] 里。
+        const QSize           logicalSize = logicalSizeFor(image.size(), m_images[m_next - 1].devicePixelRatio);
         std::vector<QRect> boxes;
         if (const auto readings = GyanisScribe::Plugins::readBarcodes(image); readings)
         {
@@ -126,7 +145,7 @@ namespace GyanisScribe::App
             for (const auto &reading: *readings)
             {
                 const QRect box = reading.matrix ? reading.box.normalized().intersected(image.rect())
-                                                 : GyanisScribe::Core::Privacy::expandBarcodeScanline(reading.box, image.size(), image.size());
+                                                 : GyanisScribe::Core::Privacy::expandBarcodeScanline(reading.box, image.size(), logicalSize);
                 if (!box.isEmpty())
                 {
                     boxes.push_back(box);
@@ -151,7 +170,7 @@ namespace GyanisScribe::App
         {
             physicalBoxes.push_back(item.physicalBox);
         }
-        const auto redacted = GyanisScribe::Core::Privacy::redactImage(image, physicalBoxes, GyanisScribe::Core::ToolKind::Mosaic, image.size(),
+        const auto redacted = GyanisScribe::Core::Privacy::redactImage(image, physicalBoxes, GyanisScribe::Core::ToolKind::Mosaic, logicalSize,
                                                                        GyanisScribe::Core::kMosaicBlockSizes[GyanisScribe::Core::kDefaultMosaicBlockStep]);
         if (!redacted)
         {
@@ -163,7 +182,7 @@ namespace GyanisScribe::App
 
         // 覆写这一张就是它真正的去向：审核窗随后读的还是同一个路径，用户看到的已经是打过码的那份。
         // 写临时文件再改名，中途失败时原图仍在。单飞之下最近发出去的那张就是手上这张
-        const auto path = m_images[m_next - 1];
+        const auto path = m_images[m_next - 1].path;
         QSaveFile  file{QString::fromStdWString(path.wstring())};
         if (!file.open(QIODevice::WriteOnly) || !redacted->image.save(&file, "PNG") || !file.commit())
         {

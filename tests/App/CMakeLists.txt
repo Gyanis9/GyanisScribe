@@ -203,6 +203,13 @@ target_link_libraries(TestAppStepsAutoRedactor PRIVATE
         GTest::gtest_main
         Qt6::Widgets)
 
+# 判据自造一维条码样例要用后端自己的编码件：Plugins 那边是 PRIVATE 连接，头不会传过来，这里单独连一次。
+# 宏 GYANISSCRIBE_HAS_ZXING 由 Plugins 以 PUBLIC 传出，用例里的条件编译与这里同解
+find_package(ZXing QUIET CONFIG)
+if (ZXing_FOUND)
+    target_link_libraries(TestAppStepsAutoRedactor PRIVATE ZXing::ZXing)
+endif ()
+
 if (MSVC)
     target_compile_options(TestAppStepsAutoRedactor PRIVATE /W4 /WX)
 endif ()

@@ -10,6 +10,7 @@
 #pragma once
 
 #include <QObject>
+#include <QtGlobal>
 
 #include <cstddef>
 #include <filesystem>
@@ -68,14 +69,24 @@ namespace GyanisScribe::App
         ~StepsAutoRedactor() override;
 
         /**
+         * @brief 一张待处理的步骤截图
+         * @details 图本身是物理像素，条码扫描线扩边与马赛克块按逻辑像素算，所以要带上截图所在屏的缩放因子。
+         */
+        struct StepImage
+        {
+            std::filesystem::path path;                 ///< 截图文件路径
+            qreal                 devicePixelRatio = 1.0; ///< 截图所在屏的缩放因子（物理像素 / 逻辑像素）
+        };
+
+        /**
          * @brief 跑一批
-         * @param images 要处理的文件路径
+         * @param images 要处理的截图：文件路径与所在屏的缩放因子
          * @param done 全部结束后的回调：扫了几张、打了几张、失败几张
          * @details 回调可能同步触发（一张都没有、第一张就读不出来，或上一批还没跑完）也可能延后；
          *          调用方不要在回调里销毁本对象。上一批没跑完时这一批不排队：当场收尾，
          *          回调里的读数属于正在跑的那一批。
          */
-        void run(std::vector<std::filesystem::path> images, std::function<void(int scanned, int redacted, int failed)> done);
+        void run(std::vector<StepImage> images, std::function<void(int scanned, int redacted, int failed)> done);
 
         /// 现在有没有一批在跑
         [[nodiscard]] bool isRunning() const noexcept;
@@ -91,7 +102,7 @@ namespace GyanisScribe::App
         GyanisScribe::Platform::IPlatformIntegration          *m_integration = nullptr; ///< 平台能力来源，不拥有
         std::unique_ptr<GyanisScribe::Core::IOcrEngine>        m_injectedEngine;        ///< 用例注入的后端
         std::unique_ptr<GyanisScribe::App::PrivacyCoordinator> m_scanner;               ///< 懒建的协调器
-        std::vector<std::filesystem::path>                     m_images;                ///< 这一批的路径
+        std::vector<StepImage>                                 m_images;                ///< 这一批的截图与缩放因子
         std::size_t                                            m_next     = 0;          ///< 下一张的序号
         int                                                    m_redacted = 0;          ///< 打了几张
         int                                                    m_failed   = 0;          ///< 失败几张

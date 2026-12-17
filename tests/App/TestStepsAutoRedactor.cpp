@@ -8,7 +8,10 @@
 #include "Base/Types.h"
 #include "Core/Ocr/IOcrEngine.h"
 #include "Core/Ocr/OcrTypes.h"
+#include "Core/Privacy/RedactImage.h"
+#include "Core/Privacy/RedactionGeometry.h"
 #include "Core/Settings/SettingsStore.h"
+#include "Plugins/Barcode/BarcodeDecoder.h"
 
 #include <QApplication>
 #include <QColor>
@@ -16,6 +19,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QImage>
+#include <QPainter>
 #include <QRect>
 #include <QSize>
 #include <QString>
@@ -24,6 +28,13 @@
 
 #include <gtest/gtest.h>
 
+#if defined(GYANISSCRIBE_HAS_ZXING)
+#include <ZXing/BarcodeFormat.h>
+#include <ZXing/CreateBarcode.h>
+#include <ZXing/WriteBarcode.h>
+#endif
+
+#include <algorithm>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -223,6 +234,21 @@ namespace
         std::ifstream stream{path, std::ios::binary};
         return std::vector<char>{std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
     }
+
+#if defined(GYANISSCRIBE_HAS_ZXING)
+    /**
+     * @brief 自造一张带静区的 Code128 灰度图
+     * @param payload 码里承载的文本
+     * @param scale 每个模块放大到的像素数
+     * @return 自带像素副本的图
+     */
+    QImage renderCode128(const std::string &payload, const int scale)
+    {
+        const auto         barcode  = ZXing::CreateBarcodeFromText(payload, ZXing::CreatorOptions{ZXing::BarcodeFormat::Code128});
+        const ZXing::Image rendered = ZXing::WriteBarcodeToImage(barcode, ZXing::WriterOptions{}.scale(scale).addQuietZones(true));
+        return QImage{rendered.data(), rendered.width(), rendered.height(), rendered.rowStride(), QImage::Format_Grayscale8}.copy();
+    }
+#endif
 } // namespace
 
 /// 三张图里两张命中、一张读不出来：命中即覆写，坏图原样留着并记失败
@@ -257,7 +283,7 @@ TEST_F(StepsAutoRedactorFixture, RedactsHitsAndCountsFailures)
     int  redacted = 0;
     int  failed   = 0;
     bool finished = false;
-    redactor.run({first, second, broken},
+    redactor.run({StepsAutoRedactor::StepImage{first, 1.0}, StepsAutoRedactor::StepImage{second, 1.0}, StepsAutoRedactor::StepImage{broken, 1.0}},
                  [&](const int scannedCount, const int redactedCount, const int failedCount)
                  {
                      scanned  = scannedCount;
@@ -313,7 +339,7 @@ TEST_F(StepsAutoRedactorFixture, FinishesTheSecondRunImmediately)
 
     int  redacted = 0;
     bool finished = false;
-    redactor.run({first, second},
+    redactor.run({StepsAutoRedactor::StepImage{first, 1.0}, StepsAutoRedactor::StepImage{second, 1.0}},
                  [&](const int, const int redactedCount, const int)
                  {
                      redacted = redactedCount;
@@ -321,7 +347,7 @@ TEST_F(StepsAutoRedactorFixture, FinishesTheSecondRunImmediately)
                  });
 
     bool secondDone = false;
-    redactor.run({first}, [&](const int, const int, const int) { secondDone = true; });
+    redactor.run({StepsAutoRedactor::StepImage{first, 1.0}}, [&](const int, const int, const int) { secondDone = true; });
     // 调用方拿这一次的回调去开审核窗：不同步收尾就会让那扇窗永远等下去
     EXPECT_TRUE(secondDone) << "第二批的调用方没有被当场收尾";
     EXPECT_TRUE(redactor.isRunning()) << "第一批还在跑";
@@ -330,3 +356,142 @@ TEST_F(StepsAutoRedactorFixture, FinishesTheSecondRunImmediately)
     EXPECT_EQ(redacted, 2) << "第一批的图不该被第二批顶掉";
     EXPECT_FALSE(redactor.isRunning());
 }
+
+/// 2 倍屏的步骤截图按物理像素存，马赛克框与块边长要按逻辑像素折算后再画回物理像素
+TEST_F(StepsAutoRedactorFixture, HighDpiMosaicUsesLogicalSize)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+
+    const auto root = std::filesystem::path{directory.path().toStdWString()};
+    const auto shot = root / "step-hidpi.png";
+    const QSize physicalSize{2000, 1200};
+    const QSize logicalSize{physicalSize.width() / 2, physicalSize.height() / 2};
+    ASSERT_TRUE(writeGradientPng(shot, physicalSize));
+
+    const QImage original{QString::fromStdWString(shot.wstring())};
+    ASSERT_FALSE(original.isNull());
+    const std::vector<char> before = readBytes(shot);
+
+    auto              engine = std::make_unique<PhoneEngine>();
+    StepsAutoRedactor redactor{*m_settings, std::move(engine)};
+
+    int  redacted = -1;
+    bool finished = false;
+    redactor.run({StepsAutoRedactor::StepImage{shot, 2.0}},
+                 [&](const int, const int redactedCount, const int)
+                 {
+                     redacted = redactedCount;
+                     finished = true;
+                 });
+    ASSERT_TRUE(waitUntil([&] { return finished; })) << "一批没有收尾";
+    ASSERT_EQ(redacted, 1) << "命中手机号的图应当打码成功";
+    EXPECT_TRUE(readBytes(shot) != before);
+
+    // 手机号框在逻辑坐标里四边各留 2 逻辑像素，再折回物理像素就是马赛克实际覆盖的区域
+    const auto logicalRect = GyanisScribe::Core::Privacy::logicalRedactionRect(hitBox(), original.size(), logicalSize);
+    ASSERT_TRUE(logicalRect.has_value());
+    EXPECT_GE(logicalRect->height() * 2, 24) << "2 倍屏上一块马赛克至少占 24 物理像素高";
+    const QRect physicalRect{logicalRect->x() * 2, logicalRect->y() * 2, logicalRect->width() * 2, logicalRect->height() * 2};
+    EXPECT_EQ(physicalRect.top(), 6) << "2 逻辑像素的留边在 2 倍屏上是 4 物理像素，10 物理框顶到 6";
+
+    const QImage result{QString::fromStdWString(shot.wstring())};
+    ASSERT_EQ(result.size(), original.size());
+
+    // 留边内应当真的被马赛克盖住：框顶 6、7 两行在旧实现里会露出来
+    int covered = 0;
+    for (int y = physicalRect.top(); y <= physicalRect.bottom(); ++y)
+    {
+        for (int x = physicalRect.left(); x <= physicalRect.right(); ++x)
+        {
+            if (result.pixelColor(x, y) != original.pixelColor(x, y))
+            {
+                ++covered;
+            }
+        }
+    }
+    EXPECT_GT(covered, 0) << "折算后的打码范围里没有像素被改掉";
+    EXPECT_NE(result.pixelColor(physicalRect.center().x(), physicalRect.top()), original.pixelColor(physicalRect.center().x(), physicalRect.top()))
+            << "2 倍屏上框顶的留边像素应当被马赛克覆盖";
+
+    // 旧实现把 12 逻辑像素直接当 12 物理像素用：28 物理像素高的区域会被切成两排；
+    // 按逻辑 12 换算成物理 24 后只有一排，整列像素颜色一致
+    const QColor firstRow = result.pixelColor(physicalRect.center().x(), physicalRect.top());
+    for (int y = physicalRect.top(); y <= physicalRect.bottom(); ++y)
+    {
+        ASSERT_EQ(result.pixelColor(physicalRect.center().x(), y), firstRow) << "同一块马赛克内部颜色应当一致，y=" << y;
+    }
+}
+
+#if defined(GYANISSCRIBE_HAS_ZXING)
+/// 2 倍屏上一维条码的扫描线框按逻辑像素撑到至少 32 逻辑高，落到物理像素至少 64 高
+TEST_F(StepsAutoRedactorFixture, HighDpiBarcodeScanlineUsesLogicalSize)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+
+    const auto root = std::filesystem::path{directory.path().toStdWString()};
+    const auto shot = root / "step-barcode-hidpi.png";
+    const QSize logicalSize{1000, 600};
+    QImage    canvas{QSize{2000, 1200}, QImage::Format_ARGB32_Premultiplied};
+    canvas.fill(Qt::white);
+    const QImage code = renderCode128("GYANIS-2026-1217", 1);
+    ASSERT_FALSE(code.isNull());
+    {
+        QPainter painter(&canvas);
+        painter.drawImage(QPoint{900, 600}, code);
+    }
+    ASSERT_TRUE(canvas.save(QString::fromStdWString(shot.wstring()), "PNG"));
+
+    const QImage original{QString::fromStdWString(shot.wstring())};
+    ASSERT_FALSE(original.isNull());
+    const auto readings = GyanisScribe::Plugins::readBarcodes(original);
+    ASSERT_TRUE(readings.has_value()) << "自造的 Code128 没认出来";
+    const auto oneDimensional = std::ranges::find_if(*readings, [](const GyanisScribe::Plugins::BarcodeReading &reading) { return !reading.matrix; });
+    ASSERT_NE(oneDimensional, readings->end()) << "没有认出一维码";
+    const QRect expanded = GyanisScribe::Core::Privacy::expandBarcodeScanline(oneDimensional->box, original.size(), logicalSize);
+    EXPECT_GE(expanded.height(), 64) << "2 倍屏上扫描线框扩到物理高度应至少 64";
+    const auto logicalRect = GyanisScribe::Core::Privacy::logicalRedactionRect(expanded, original.size(), logicalSize);
+    ASSERT_TRUE(logicalRect.has_value());
+    EXPECT_GE(logicalRect->height(), 32) << "展开后的框换算成逻辑高度应至少 32";
+
+    auto              engine = std::make_unique<PhoneEngine>();
+    StepsAutoRedactor redactor{*m_settings, std::move(engine)};
+    int               redacted = -1;
+    bool              finished = false;
+    redactor.run({StepsAutoRedactor::StepImage{shot, 2.0}},
+                 [&](const int, const int redactedCount, const int)
+                 {
+                     redacted = redactedCount;
+                     finished = true;
+                 });
+    ASSERT_TRUE(waitUntil([&] { return finished; })) << "一批没有收尾";
+    ASSERT_EQ(redacted, 1);
+
+    // 与直接用同一逻辑尺寸调用核心打码的产物逐像素比对：码框展开与马赛克块都必须按这个折算。
+    // 期望框按同一批识别结果逐个算出来（含可能出现的额外码），坏掉任何一条框都会在逐像素比对里露馅
+    std::vector<QRect> expectedBoxes;
+    expectedBoxes.reserve(readings->size() + 1);
+    for (const auto &reading: *readings)
+    {
+        const QRect box = reading.matrix ? reading.box.normalized().intersected(original.rect())
+                                         : GyanisScribe::Core::Privacy::expandBarcodeScanline(reading.box, original.size(), logicalSize);
+        if (!box.isEmpty())
+        {
+            expectedBoxes.push_back(box);
+        }
+    }
+    expectedBoxes.push_back(hitBox());
+    const auto expected = GyanisScribe::Core::Privacy::redactImage(original, expectedBoxes, GyanisScribe::Core::ToolKind::Mosaic, logicalSize,
+                                                                  GyanisScribe::Core::kMosaicBlockSizes[GyanisScribe::Core::kDefaultMosaicBlockStep]);
+    ASSERT_TRUE(expected.has_value()) << expected.error().message;
+    const QImage result{QString::fromStdWString(shot.wstring())};
+    ASSERT_FALSE(result.isNull());
+    EXPECT_EQ(result.convertToFormat(QImage::Format_RGB32), expected->image.convertToFormat(QImage::Format_RGB32))
+            << "自动打码的产物与按逻辑尺寸打码的结果不一致";
+
+    // 旧实现把物理尺寸当逻辑尺寸：同一识别框只撑到 57 物理像素，到不了 64 的下限
+    const QRect unscaled = GyanisScribe::Core::Privacy::expandBarcodeScanline(oneDimensional->box, original.size(), original.size());
+    EXPECT_LT(unscaled.height(), 64) << "用例没区分出旧实现的物理高度折算";
+}
+#endif

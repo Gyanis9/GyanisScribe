@@ -265,12 +265,12 @@ namespace GyanisScribe::App
         }
 
         // 只扫真的抓到图的那几步：抓屏失败的步骤本来就没有文件，也无从打码
-        std::vector<std::filesystem::path> images;
+        std::vector<StepsAutoRedactor::StepImage> images;
         for (const auto &step: m_session.steps())
         {
             if (!step.imagePath.isEmpty())
             {
-                images.emplace_back(step.imagePath.toStdWString());
+                images.push_back(StepsAutoRedactor::StepImage{step.imagePath.toStdWString(), step.imageDevicePixelRatio});
             }
         }
         if (images.empty())
@@ -510,11 +510,15 @@ namespace GyanisScribe::App
             if (screen != nullptr)
             {
                 step.clickPointInImage     = pending.event.globalLogicalPoint - screen->geometry().topLeft();
-                step.imageDevicePixelRatio = screen->devicePixelRatio();
             }
         } else
         {
             step.description = Core::windowChangeStepDescription(step.windowTitle, step.processName);
+        }
+        // 两种步骤的图都来自这张屏：WindowChange 也要带上缩放因子，否则高 DPI 下打码/导出按 1.0 算逻辑尺寸
+        if (screen != nullptr)
+        {
+            step.imageDevicePixelRatio = screen->devicePixelRatio();
         }
 
         // 合并判定在抓屏之前：同一元素上的重复点击不值得再截一张图
