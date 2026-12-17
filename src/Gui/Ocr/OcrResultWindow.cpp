@@ -9,6 +9,7 @@
 #include "Base/Paths.h"
 #include "Base/Text.h"
 #include "Plugins/OcrEngines/OcrEngineFactory.h"
+#include "Core/Ocr/OcrLanguage.h"
 #include "Core/Ocr/OcrTextExporter.h"
 #include "Gui/Controls/Button.h"
 #include "Gui/Controls/ComboBox.h"
@@ -132,6 +133,25 @@ namespace
         return button;
     }
 
+    /**
+     * @brief 把结果里带回来的语言标签对到词表里的规范写法
+     * @param language 后端写进 OcrResult 的标签，大小写可能不规范，例如 ZH-HANS
+     * @return 词表里只差大小写的那个规范标签；认不出的原样返回
+     * @details 摘要翻译与下拉查找都按规范串走：后端即使交回大小写不同的写法，
+     *          界面仍要选中对应语言、显示正式界面名，而不是露出裸标签或停在上一个语言上。
+     */
+    QString canonicalOcrTag(const QString &language)
+    {
+        for (const auto &tag: GyanisScribe::Core::supportedOcrLanguageTags())
+        {
+            if (tag.compare(language, Qt::CaseInsensitive) == 0)
+            {
+                return tag;
+            }
+        }
+        return language;
+    }
+
     /// 导出对话框的默认文件名：与成品图同一套名字规则，只在末尾换扩展名
     std::filesystem::path suggestedExportPath(const QString &extension, const QString &nameTemplate)
     {
@@ -187,7 +207,7 @@ namespace GyanisScribe::Gui
                                                                        : GyanisScribe::Base::uiTextUtf8("未提供");
         // 语言写界面名而不是标签：这一整行是给用户读的，标签只留在设置与导出里
         return QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("{} 行 · 平均置信度 {} · 图像 {}×{} · 语言 {}"), result.lines.size(),
-                                                              confidenceReadout, imageSize.width(), imageSize.height(), Core::ocrLanguageLabel(result.language).toStdString())
+                                                              confidenceReadout, imageSize.width(), imageSize.height(), Core::ocrLanguageLabel(canonicalOcrTag(result.language)).toStdString())
                                          .c_str());
     }
 
@@ -304,12 +324,13 @@ namespace GyanisScribe::Gui
                              }
                              emit messageForUser(GyanisScribe::Base::uiText("已复制选中文字"), Gui::ToastKind::Success);
                          });
-        QObject::connect(rerun, &QToolButton::clicked, this, [this] { emit recognizeRequested(selectedLanguage()); });
+        // 重认一律带上本窗口显示的原图：协调器手里的最新一张可能是别的图，不能拿它来顶
+        QObject::connect(rerun, &QToolButton::clicked, this, [this] { emit recognizeRequested(m_image, selectedLanguage()); });
         QObject::connect(m_language, &QComboBox::currentIndexChanged, this,
                          [this](int index)
                          {
                              // 换语言立刻重认：让用户选完还要再点一次是多余的第三步
-                             emit recognizeRequested(m_language->itemData(index).toString());
+                             emit recognizeRequested(m_image, m_language->itemData(index).toString());
                          });
         QObject::connect(exportTxt, &QToolButton::clicked, this, [this] { chooseAndExportTxt(); });
         QObject::connect(exportJson, &QToolButton::clicked, this, [this] { chooseAndExportJson(); });
@@ -350,11 +371,28 @@ namespace GyanisScribe::Gui
         m_exportCsv->setVisible(hasCsvAction());
         m_exportXlsx->setVisible(hasCsvAction());
         m_contentActions->setVisible(hasMarkdownAction() || hasCsvAction());
-        if (const int index = m_language->findData(m_result.language); index >= 0)
+        // 后端交回的标签大小写可能不规范：按规范串找，否则下拉停在上一个语言上，摘要也成了裸标签
+        if (const int index = m_language->findData(canonicalOcrTag(m_result.language)); index >= 0)
         {
             const QSignalBlocker blocker{m_language};
             m_language->setCurrentIndex(index);
         }
+        refreshPreview();
+    }
+
+    void OcrResultWindow::setRecognitionFailed(const QString &message)
+    {
+        // 旧语言的文字不能留在屏上被复制或导出：结果清空、动作收起，只剩底图、选中的语言与失败原因
+        m_result    = {};
+        m_lineIndex = -1;
+        m_highlight = {};
+        m_table     = {};
+        m_text->clear();
+        m_status->setText(message);
+        m_copyMarkdown->setVisible(false);
+        m_exportCsv->setVisible(false);
+        m_exportXlsx->setVisible(false);
+        m_contentActions->setVisible(false);
         refreshPreview();
     }
 

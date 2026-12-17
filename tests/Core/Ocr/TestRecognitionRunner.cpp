@@ -308,6 +308,55 @@ namespace
         EXPECT_EQ(deliveries.deliveryThread, std::this_thread::get_id());
     }
 
+    /// 带编号出口收到的每一次完成：编号、图尺寸、语言
+    struct TaggedDelivery
+    {
+        GyanisScribe::Core::OcrRequestId requestId = 0; ///< 随信号带回来的请求编号
+        QSize                              imageSize;      ///< 结果对应的原图尺寸
+        QString                            language;       ///< 请求时那一门语言
+    };
+
+    /**
+     * @brief 钉住带编号的两条出口把 request() 发出的编号原样带回来
+     * @details 协调器只靠这个编号认出「旧代次」：忙时被攒下的旧请求仍会先完成，
+     *          它的信号必须带旧编号，后来的新请求带新编号，失败也一样。
+     */
+    TEST_F(RecognitionRunnerFixture, TaggedSignalsCarryTheIdOfTheRequestTheyFinished)
+    {
+        GatedOcrEngine    engine;
+        RecognitionRunner runner{engine};
+        std::vector<TaggedDelivery> succeeded;
+        std::vector<GyanisScribe::Core::OcrRequestId> failed;
+        QObject::connect(&runner, &RecognitionRunner::succeededForRequest,
+                         [&succeeded](const GyanisScribe::Core::OcrRequestId id, const QImage &image, const QString &language, const OcrResult &)
+                         { succeeded.push_back(TaggedDelivery{id, image.size(), language}); });
+        QObject::connect(&runner, &RecognitionRunner::failedForRequest, [&failed](const GyanisScribe::Core::OcrRequestId id, const Error &) { failed.push_back(id); });
+
+        const auto firstId = runner.request(makeImage(40, 20), QStringLiteral("zh-Hans"));
+        ASSERT_TRUE(waitUntil([&] { return engine.invocationCount() >= 1; })) << "第一条识别没进来";
+        const auto secondId = runner.request(makeImage(60, 30), QStringLiteral("en"));
+        EXPECT_NE(firstId, secondId) << "每一条请求都要有自己的编号";
+        engine.release();
+        ASSERT_TRUE(waitUntil([&] { return succeeded.size() == 1; })) << "旧那一条认完没有带编号回来";
+        EXPECT_EQ(succeeded[0].requestId, firstId) << "先回来的旧结果带成了后一条的编号";
+        EXPECT_EQ(succeeded[0].imageSize, QSize(40, 20));
+        EXPECT_EQ(succeeded[0].language, QStringLiteral("zh-Hans"));
+
+        ASSERT_TRUE(waitUntil([&] { return engine.invocationCount() == 2; })) << "攒着的最新一条没被认出去";
+        engine.release();
+        ASSERT_TRUE(waitUntil([&] { return succeeded.size() == 2; })) << "后一条认完没回来";
+        EXPECT_EQ(succeeded[1].requestId, secondId);
+        EXPECT_EQ(succeeded[1].imageSize, QSize(60, 30));
+        EXPECT_EQ(succeeded[1].language, QStringLiteral("en"));
+
+        const auto failingId = runner.request(makeImage(40, 20), kFailingLanguage);
+        ASSERT_TRUE(waitUntil([&] { return engine.invocationCount() == 3; })) << "失败那一条没进来";
+        engine.release();
+        ASSERT_TRUE(waitUntil([&] { return failed.size() == 1; })) << "失败没带编号走 failedForRequest";
+        EXPECT_EQ(failed[0], failingId);
+        EXPECT_EQ(succeeded.size(), 2u) << "失败不该同时报成功";
+    }
+
     TEST_F(RecognitionRunnerFixture, DestructionWaitsForTheRecognitionInFlight)
     {
         // 引擎比 runner 活得久：析构不等的后果是工作线程在引擎身后继续用它，这里要钉住「等」

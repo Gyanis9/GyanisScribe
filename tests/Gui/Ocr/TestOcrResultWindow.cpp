@@ -382,11 +382,13 @@ TEST_F(OcrResultWindowFixture, LanguageChangeAsksControllerToRecognizeAgain)
     auto    window  = makeWindow(makeTwoLineResult());
     int     emitted = 0;
     QString emittedLanguage;
+    QImage   emittedImage;
     QObject::connect(window.get(), &OcrResultWindow::recognizeRequested, window.get(),
-                     [&emitted, &emittedLanguage](const QString &language)
+                     [&emitted, &emittedLanguage, &emittedImage](const QImage &image, const QString &language)
                      {
                          ++emitted;
                          emittedLanguage = language;
+                         emittedImage    = image;
                      });
 
     // 下拉里摆的是语言名，信号里走的仍是标签：按界面名选中，断言拿到的要是 en
@@ -396,8 +398,141 @@ TEST_F(OcrResultWindowFixture, LanguageChangeAsksControllerToRecognizeAgain)
 
     EXPECT_EQ(emitted, 1) << "选完语言就该要求重认一次，不该等用户再点按钮";
     EXPECT_EQ(emittedLanguage, QStringLiteral("en")) << "信号带的必须是下拉里刚选的那个标签";
+    EXPECT_EQ(emittedImage.size(), QSize(800, 200)) << "信号要带上窗口显示的那张原图";
     EXPECT_EQ(languageBox->currentText(), QString::fromUtf8("English")) << "下拉里摆的该是语言名，不是 en";
     EXPECT_EQ(languageBox->currentData().toString(), QStringLiteral("en")) << "标签要留在 itemData 里，设置与导出靠它";
+}
+
+/**
+ * @brief 钉住重新识别与换语言带的是窗口自己的图，而不是协调器后来收到的新图
+ * @details 窗口显示图 A 时用户又截了图 C；对着窗口点「重新识别」或换语言，
+ *          结果若拿 C 去认，C 的文字与方框会顶掉 A 的结果，A 的预览就永远回不来了。
+ */
+TEST_F(OcrResultWindowFixture, RetryAndLanguageChangeCarryTheWindowImage)
+{
+    auto window = makeWindow(makeTwoLineResult());
+    // 窗口经 setResult 换过一张图：之后两条重认入口都必须带这一张
+    window->setResult(makeImage({640, 120}), makeTwoLineResult());
+
+    int     emitted = 0;
+    QString emittedLanguage;
+    QImage  emittedImage;
+    QObject::connect(window.get(), &OcrResultWindow::recognizeRequested, window.get(),
+                     [&emitted, &emittedLanguage, &emittedImage](const QImage &image, const QString &language)
+                     {
+                         ++emitted;
+                         emittedLanguage = language;
+                         emittedImage    = image;
+                     });
+
+    QToolButton *rerun = nullptr;
+    for (auto *button: window->findChildren<QToolButton *>())
+    {
+        if (button->accessibleName() == QString::fromUtf8("重新识别"))
+        {
+            rerun = button;
+            break;
+        }
+    }
+    ASSERT_NE(rerun, nullptr) << "结果窗里没有「重新识别」按钮";
+    rerun->click();
+    EXPECT_EQ(emitted, 1);
+    EXPECT_EQ(emittedImage.size(), QSize(640, 120)) << "「重新识别」没有带窗口当前的图";
+    EXPECT_EQ(emittedLanguage, QStringLiteral("zh-Hans"));
+
+    auto *languageBox = window->findChild<QComboBox *>();
+    ASSERT_NE(languageBox, nullptr);
+    languageBox->setCurrentIndex(languageBox->findText(QString::fromUtf8("English")));
+    EXPECT_EQ(emitted, 2);
+    EXPECT_EQ(emittedImage.size(), QSize(640, 120)) << "换语言重认没有带窗口当前的图";
+    EXPECT_EQ(emittedLanguage, QStringLiteral("en"));
+}
+
+/**
+ * @brief 钉住后端交回大小写不规范的语言标签时，下拉与摘要仍落在规范的那一门语言上
+ * @details 引擎可能把请求里的大写原样写回 result.language；下拉的 itemData 只有规范写法。
+ *          只按精确匹配找，下拉会停在上一个语言上，摘要则露出裸标签。
+ */
+TEST_F(OcrResultWindowFixture, ResultLanguageTagMatchesCaseInsensitively)
+{
+    auto window = makeWindow(makeTwoLineResult());
+
+    OcrResult upper = makeTwoLineResult();
+    upper.language  = QStringLiteral("ZH-HANS");
+    window->setResult(makeImage({800, 200}), upper);
+    EXPECT_EQ(window->selectedLanguage(), QStringLiteral("zh-Hans")) << "大写标签没能选中对应语言，下拉停在了旧选项上";
+    EXPECT_TRUE(window->statusText().contains(QString::fromUtf8("简体中文"))) << window->statusText().toStdString();
+    EXPECT_FALSE(window->statusText().contains(QStringLiteral("ZH-HANS"))) << "摘要里露出了裸标签";
+
+    OcrResult other = makeTwoLineResult();
+    other.language  = QStringLiteral("EN");
+    window->setResult(makeImage({800, 200}), other);
+    EXPECT_EQ(window->selectedLanguage(), QStringLiteral("en"));
+    EXPECT_TRUE(window->statusText().contains(QStringLiteral("English"))) << window->statusText().toStdString();
+}
+
+/**
+ * @brief 钉住自己发起的重认失败后旧结果必须让位，底图与选中的语言仍留着
+ * @details 用户把语言切到 English 重认却没认成：屏上还留着上一门语言认出的字，
+ *          就能被复制/导出，看起来像是 English 的结果；换成空结果的话旧数据又没清。
+ */
+TEST_F(OcrResultWindowFixture, RecognitionFailureClearsOldResultButKeepsImageAndLanguage)
+{
+    auto window = makeWindow(makeTableResult());
+    ASSERT_TRUE(window->hasMarkdownAction());
+    ASSERT_TRUE(window->hasCsvAction());
+    window->setResult(makeImage({640, 120}), makeTableResult());
+
+    auto *languageBox = window->findChild<QComboBox *>();
+    ASSERT_NE(languageBox, nullptr);
+    languageBox->setCurrentIndex(languageBox->findText(QString::fromUtf8("English")));
+    ASSERT_EQ(window->selectedLanguage(), QStringLiteral("en"));
+
+    int    emitted = 0;
+    QImage emittedImage;
+    QString emittedLanguage;
+    QObject::connect(window.get(), &OcrResultWindow::recognizeRequested, window.get(),
+                     [&emitted, &emittedImage, &emittedLanguage](const QImage &image, const QString &language)
+                     {
+                         ++emitted;
+                         emittedImage    = image;
+                         emittedLanguage = language;
+                     });
+
+    const QString message = QString::fromUtf8("文字识别失败：假后端说这一门语言它认不了。请重试，或更换识别语言。");
+    window->setRecognitionFailed(message);
+
+    EXPECT_EQ(window->statusText(), message) << "失败原因要留在状态行上";
+    EXPECT_TRUE(window->copyAllToClipboard().isEmpty()) << "旧结果还能被复制走";
+    EXPECT_FALSE(window->hasMarkdownAction()) << "失败后仍露出 Markdown 动作";
+    EXPECT_FALSE(window->hasCsvAction()) << "失败后仍露出 CSV 动作";
+    auto *contentActions = window->findChild<QWidget *>(QStringLiteral("ocrContentActions"));
+    ASSERT_NE(contentActions, nullptr);
+    EXPECT_TRUE(contentActions->isHidden()) << "失败后内容动作行还占着位置";
+    EXPECT_EQ(languageBox->currentData().toString(), QStringLiteral("en")) << "失败后用户选的语言被改回了旧值";
+    EXPECT_EQ(emitted, 0) << "清旧结果不该反过来触发一次识别";
+
+    // 底图与选择都留着：用户再点重认，带的仍是这张图与刚选的语言
+    QToolButton *retryButton = nullptr;
+    for (auto *button: window->findChildren<QToolButton *>())
+    {
+        if (button->accessibleName() == QString::fromUtf8("重新识别"))
+        {
+            retryButton = button;
+            break;
+        }
+    }
+    ASSERT_NE(retryButton, nullptr);
+    retryButton->click();
+    EXPECT_EQ(emitted, 1) << "失败后「重新识别」没有发出请求";
+    EXPECT_EQ(emittedImage.size(), QSize(640, 120)) << "失败把底图弄丢了";
+    EXPECT_EQ(emittedLanguage, QStringLiteral("en")) << "失败把用户选的语言弄丢了";
+
+    // 失败之后再来一次成功的结果，正文与动作要能恢复
+    window->setResult(makeImage({640, 120}), makeTextResult());
+    EXPECT_TRUE(window->hasMarkdownAction());
+    EXPECT_FALSE(window->statusText().isEmpty());
+    EXPECT_FALSE(window->copyAllToClipboard().isEmpty());
 }
 
 /**

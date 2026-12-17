@@ -982,7 +982,9 @@ namespace
         }
         combo->setAccessibleName(GyanisScribe::Base::uiText("识别语言"));
         const auto stored = settings.stringValue(GyanisScribe::Core::kOcrLanguage, QString::fromUtf8(GyanisScribe::Core::kDefaultOcrLanguage));
-        if (const int index = combo->findData(stored); index >= 0)
+        // 配置里旧写法的大小写可能不规范（例如 eng / ZH-HANS）：按不区分大小写找，否则下拉停在第一项而与实际保存的语言不符
+        // Qt 的 MatchFixedString 默认本就不区分大小写，没有 MatchCaseInsensitive 这个旗标
+        if (const int index = combo->findData(stored, Qt::UserRole, Qt::MatchFixedString); index >= 0)
         {
             combo->setCurrentIndex(index);
         }

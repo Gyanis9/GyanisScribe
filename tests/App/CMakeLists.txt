@@ -230,3 +230,24 @@ add_dependencies(TestAppTiledPrivacyScanner DeployQtRuntime)
 
 include(GoogleTest)
 gtest_discover_tests(TestAppTiledPrivacyScanner)
+
+add_executable(TestOcrCoordinator
+        TestOcrCoordinator.cpp)
+
+target_link_libraries(TestOcrCoordinator PRIVATE
+        App
+        Core
+        Gui
+        Platform
+        GTest::gtest
+        GTest::gtest_main
+        Qt6::Widgets)
+
+if (MSVC)
+    target_compile_options(TestOcrCoordinator PRIVATE /W4 /WX)
+endif ()
+
+add_dependencies(TestOcrCoordinator DeployQtRuntime)
+
+include(GoogleTest)
+gtest_discover_tests(TestOcrCoordinator)

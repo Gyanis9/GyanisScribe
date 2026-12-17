@@ -99,6 +99,15 @@ namespace GyanisScribe::Gui
         void setResult(const QImage &image, const Core::OcrResult &result);
 
         /**
+         * @brief 重认失败后清掉屏上的旧结果，只在状态行写明失败原因
+         * @param message 给用户看的失败原因（含下一步怎么做）
+         * @details 保留底图与用户当前选中的语言：用户换了一门语言重认却没认成，
+         *          旧语言的结果不能继续留在屏上被复制或导出，而下拉要停在他刚选的那一门，
+         *          点「重新识别」时用的还是这张图。
+         */
+        void setRecognitionFailed(const QString &message);
+
+        /**
          * @brief 当前选中的语言标签
          * @return 下拉框里的标签，如 zh-Hans
          */
@@ -171,9 +180,11 @@ namespace GyanisScribe::Gui
     signals:
         /**
          * @brief 用户要求用另一个语言重新识别
+         * @param image 窗口当前显示的那张原图，坐标与重认结果同系
          * @param language 语言标签
+         * @details 带着窗口自己的图走：协调器手里可能有另一张更新的图，不能让它替窗口做主
          */
-        void recognizeRequested(const QString &language);
+        void recognizeRequested(const QImage &image, const QString &language);
 
         /**
          * @brief 复制、导出等动作给人读的一条提示
