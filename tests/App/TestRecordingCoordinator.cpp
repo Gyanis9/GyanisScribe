@@ -30,6 +30,7 @@
 #include <atomic>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -570,8 +571,8 @@ TEST_F(RecordingCoordinatorFixture, StartRecordingFullScreenIgnoresTheRegion)
 
 /**
  * @brief 钉住忙时那次起录只回错误码，不弹提示
- * @details startRecording 不做 toast：弹不弹由调用方定。这里数的是提示条数——
- *          起录时本来一条都没有，第二次若自己补了一条，条数就会变。
+ * @details Busy 那一档只回错误码，弹不弹、弹什么由调用方定；其余起录失败才由协调器发 Danger。
+ *          这里数的是提示条数——起录时本来一条都没有，第二次若自己补了一条，条数就会变。
  */
 TEST_F(RecordingCoordinatorFixture, StartRecordingWhileBusyReturnsBusyWithoutAToast)
 {
@@ -608,4 +609,108 @@ TEST_F(RecordingCoordinatorFixture, NotIdleWhileTheFinishedRoundIsStillEncoding)
 
     ASSERT_TRUE(spinUntil([this] { return m_finished; }));
     EXPECT_TRUE(spinUntil([this] { return m_coordinator->isIdle(); }));
+}
+
+/**
+ * @brief 钉住 toggle() 参数装配失败时发一条 Danger，而不是只写日志
+ * @details 三种手改坏配置或缺少选区历史的场景各按一次：录屏范围读不出、输出格式读不出、选区模式没有历史。
+ *          每条都要恰好一条 Danger、正文带上「无法开始录屏：」与底层原因；控制条不出现，服务仍是空闲。
+ */
+TEST_F(RecordingCoordinatorFixture, ToggleReportsConfigFailuresAsOneDangerToastEach)
+{
+    QObject::connect(m_coordinator.get(), &RecordingCoordinator::messageForUser,
+                     [this](const QString &message, const ToastKind kind)
+                     {
+                        m_messages.push_back(message);
+                        if (kind == ToastKind::Danger)
+                        {
+                            m_dangerMessages.push_back(message);
+                        }
+                     });
+
+    const auto expectOneDangerFor = [this](const QString &expectedFragment)
+    {
+        const auto dangerBefore = m_dangerMessages.size();
+        const auto allBefore    = m_messages.size();
+        m_coordinator->toggle();
+        ASSERT_EQ(m_dangerMessages.size(), dangerBefore + 1U) << "应当恰好新增一条 Danger";
+        EXPECT_EQ(m_messages.size(), allBefore + 1U) << "不应再补别的提示";
+        EXPECT_TRUE(m_dangerMessages.back().startsWith(QStringLiteral("无法开始录屏："))) << m_dangerMessages.back().toStdString();
+        EXPECT_NE(m_dangerMessages.back().toStdString().find(expectedFragment.toStdString()), std::string::npos) << m_dangerMessages.back().toStdString();
+        EXPECT_FALSE(m_coordinator->isHudVisible()) << "装配失败不应摆出控制条";
+        EXPECT_TRUE(m_coordinator->isIdle());
+    };
+
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordScope, QStringLiteral("NotAScope")));
+    expectOneDangerFor(QStringLiteral("录制范围"));
+
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordScope, QStringLiteral("FullScreen")));
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordFormat, QStringLiteral("NotAFormat")));
+    expectOneDangerFor(QStringLiteral("输出格式"));
+
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordFormat, QStringLiteral("Mp4")));
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordScope, QStringLiteral("Region")));
+    expectOneDangerFor(QStringLiteral("没有可录制的选区"));
+}
+
+/**
+ * @brief 钉住 startRecording() 参数装配失败时发一条 Danger，而不是静默返回错误
+ * @details 请求路径不读范围设置，用坏掉的输出格式触发 makeConfig 失败；返回的仍是 InvalidArgument，
+ *          同时恰好一条 Danger 带上原因，控制条不出现。
+ */
+TEST_F(RecordingCoordinatorFixture, StartRecordingReportsConfigFailureAsOneDangerToast)
+{
+    QObject::connect(m_coordinator.get(), &RecordingCoordinator::messageForUser,
+                     [this](const QString &message, const ToastKind kind)
+                     {
+                        m_messages.push_back(message);
+                        if (kind == ToastKind::Danger)
+                        {
+                            m_dangerMessages.push_back(message);
+                        }
+                     });
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordFormat, QStringLiteral("NotAFormat")));
+
+    const auto started = m_coordinator->startRecording(requestFor(RecordMode::FullScreen, QRect{}));
+    ASSERT_FALSE(started.has_value());
+    EXPECT_EQ(started.error().code, ErrorCode::InvalidArgument);
+    ASSERT_EQ(m_messages.size(), 1U);
+    ASSERT_EQ(m_dangerMessages.size(), 1U);
+    EXPECT_TRUE(m_dangerMessages.front().startsWith(QStringLiteral("无法开始录屏："))) << m_dangerMessages.front().toStdString();
+    EXPECT_NE(m_dangerMessages.front().toStdString().find("输出格式"), std::string::npos) << m_dangerMessages.front().toStdString();
+    EXPECT_FALSE(m_coordinator->isHudVisible());
+    EXPECT_TRUE(m_coordinator->isIdle());
+}
+
+/**
+ * @brief 钉住装配通过但服务拒收时仍然只有一条 Danger
+ * @details 输出目录指向一个已存在的普通文件，服务的 ensureDirectory 会拒绝；startRound 自己不再补发，
+ *          由统一出口发一条，控制条也收回。
+ */
+TEST_F(RecordingCoordinatorFixture, ServiceStartFailureReportsOneDangerToast)
+{
+    QObject::connect(m_coordinator.get(), &RecordingCoordinator::messageForUser,
+                     [this](const QString &message, const ToastKind kind)
+                     {
+                        m_messages.push_back(message);
+                        if (kind == ToastKind::Danger)
+                        {
+                            m_dangerMessages.push_back(message);
+                        }
+                     });
+    const auto blocked = m_root / "not-a-directory";
+    {
+        std::ofstream{m_root / "not-a-directory"};
+    }
+    ASSERT_TRUE(std::filesystem::is_regular_file(blocked));
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kPathRecording, GyanisScribe::Base::Paths::toDisplayText(blocked)));
+
+    m_coordinator->toggle();
+
+    ASSERT_EQ(m_messages.size(), 1U);
+    ASSERT_EQ(m_dangerMessages.size(), 1U);
+    EXPECT_TRUE(m_dangerMessages.front().startsWith(QStringLiteral("无法开始录屏："))) << m_dangerMessages.front().toStdString();
+    EXPECT_NE(m_dangerMessages.front().toStdString().find("目录创建失败"), std::string::npos) << m_dangerMessages.front().toStdString();
+    EXPECT_FALSE(m_coordinator->isHudVisible());
+    EXPECT_TRUE(m_coordinator->isIdle());
 }

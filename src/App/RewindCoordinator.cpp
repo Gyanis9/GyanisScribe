@@ -15,8 +15,10 @@
 #include "Platform/IPlatformIntegration.h"
 #include "Plugins/Recording/FfmpegRecordingEncoder.h"
 
+#include <QByteArrayView>
 #include <QCursor>
 #include <QDateTime>
+#include <QFile>
 #include <QFileDialog>
 #include <QGuiApplication>
 #include <QScreen>
@@ -29,6 +31,9 @@
 
 namespace
 {
+    /// PNG 文件头：缓冲里存的是编好的 PNG，导出前按这 8 个字节判它是不是一帧能用的图
+    constexpr QByteArrayView kPngSignature{"\x89PNG\r\n\x1a\n", 8};
+
     /// 单次抓帧超过多少毫秒算慢：超过就跳过这一帧，连续三次暂停
     constexpr qint64 kSlowGrabThresholdMs = 50;
 
@@ -456,16 +461,19 @@ namespace GyanisScribe::App
             std::filesystem::remove_all(temporary, cleanupError);
         };
 
-        // 编码器认的是定宽序号的 PNG 序列；逐帧解出来写盘，写不成时把整个临时目录带走
+        // 编码器认的是定宽序号的 PNG 序列。缓冲里存的已经是抓帧时编过一次的 PNG，这里原字节写盘：
+        // 不再解成 QImage 又压回 PNG，app 侧不重复编解码，ffmpeg 照旧只读一遍 PNG 序列（管道喂 rawvideo 要改 FfmpegCommand，另议）。
+        // 帧坏了或写不成时把整个临时目录带走。
         for (std::size_t index = 0; index < samples.size(); ++index)
         {
-            const auto frame = Core::decodeRewindFrame(samples[index].encodedPixels);
-            if (!frame)
+            const auto &pixels = samples[index].encodedPixels;
+            if (!pixels.startsWith(kPngSignature))
             {
                 cleanup();
                 return std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiFormat(Base::uiTextUtf8("第 {} 帧解不出来，请重试一次"), index + 1)});
             }
-            if (!frame->save(Base::Paths::toDisplayText(temporary / Core::frameFileName(static_cast<int>(index))), "PNG"))
+            QFile frameFile{Base::Paths::toDisplayText(temporary / Core::frameFileName(static_cast<int>(index)))};
+            if (!frameFile.open(QIODevice::WriteOnly | QIODevice::Truncate) || frameFile.write(pixels) != pixels.size())
             {
                 cleanup();
                 return std::unexpected(Base::Error{Base::ErrorCode::FileWriteFailed, Base::uiTextUtf8("片段帧写不出去，请换一个临时目录可写的环境后重试")});
@@ -477,7 +485,11 @@ namespace GyanisScribe::App
         config.outputDirectory  = target.parent_path();
         config.nameTemplate     = QString::fromStdWString(target.stem().wstring());
         const qint64 durationMs = samples.front().capturedAt.msecsTo(samples.back().capturedAt);
-        const auto   encoded    = m_encoder->encode(config, temporary, static_cast<int>(samples.size()), durationMs, {});
+        // 用户选定的就是最终路径：用能让 ffmpeg 覆盖同名文件的那一路写过去，不按模板另起名、不加 -2 后缀。
+        // 测试注入的是 Core::IRecordingEncoder 的替身，认不得这一路，仍走它自己的 encode；生产与注入真编码器时走 encodeTo。
+        auto       *ffmpeg  = dynamic_cast<Plugins::FfmpegRecordingEncoder *>(m_encoder.get());
+        const auto  encoded = ffmpeg != nullptr ? ffmpeg->encodeTo(config, temporary, static_cast<int>(samples.size()), durationMs, {}, target)
+                                                : m_encoder->encode(config, temporary, static_cast<int>(samples.size()), durationMs, {});
         cleanup();
         return encoded;
     }

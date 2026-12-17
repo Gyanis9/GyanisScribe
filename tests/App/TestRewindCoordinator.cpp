@@ -10,6 +10,7 @@
 #include "Gui/Controls/Toast.h"
 #include "Gui/Rewind/RewindPickerWindow.h"
 #include "Platform/IPlatformIntegration.h"
+#include "Plugins/Recording/FfmpegRecordingEncoder.h"
 
 #include <QApplication>
 #include <QColor>
@@ -29,8 +30,12 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -58,6 +63,7 @@ using GyanisScribe::Platform::ForegroundWindow;
 using GyanisScribe::Platform::IPlatformIntegration;
 using GyanisScribe::Platform::PlatformCapabilities;
 using GyanisScribe::Platform::ScreenWindow;
+using GyanisScribe::Plugins::FfmpegRecordingEncoder;
 
 namespace
 {
@@ -1151,5 +1157,183 @@ TEST_F(RewindCoordinatorFixture, ClipRequestIsWiredAndPickerTracksExport)
     EXPECT_FALSE(picker->isExportingForTesting()) << "导出结束后选择器还停在导出中";
     ASSERT_EQ(messages.size(), 2);
     EXPECT_TRUE(messages.back().contains(QStringLiteral("已导出片段")));
+    std::filesystem::remove_all(root, ignored);
+}
+
+TEST_F(RewindCoordinatorFixture, ExportOverwritesTheChosenTargetInsteadOfNumberingACopy)
+{
+    SettingsStore settings(m_iniFile);
+    ASSERT_TRUE(settings.setValue(kRewindEnabled, QVariant(true)).has_value());
+    // 抓帧定时器放慢：本用例只取精确的五帧，自带的抓帧节拍不能插进来改掉区间
+    ASSERT_TRUE(settings.setValue(kRewindFrameRate, QVariant(2)).has_value());
+
+    FakeSource        source;
+    FakePlatform      platform;
+    // 注入真编码器：探测与整步进程都交给替身，命令实参、覆盖行为与成品核对仍走生产代码
+    // 导出在 QtConcurrent 的工作线程里跑，替身记下的东西由测试线程在导出结束后读，用互斥量交接
+    std::mutex      runnerMutex;
+    QStringList     seenArguments;
+    QString         seenStep;
+    int             runnerCalls = 0;
+    auto            runner      = [&runnerMutex, &seenArguments, &seenStep, &runnerCalls](const QStringList &arguments, int, std::string_view stepName) -> Expected<void>
+    {
+        const auto output = Paths::fromDisplayText(arguments.constLast());
+        std::error_code error;
+        std::filesystem::create_directories(output.parent_path(), error);
+        std::ofstream{output, std::ios::binary | std::ios::trunc} << "new-content";
+        const std::lock_guard lock{runnerMutex};
+        seenArguments = arguments;
+        seenStep      = QString::fromUtf8(stepName.data(), static_cast<qsizetype>(stepName.size()));
+        ++runnerCalls;
+        return Expected<void>{};
+    };
+    auto encoder = std::make_shared<FfmpegRecordingEncoder>([](const QStringList &) { return true; }, runner);
+
+    const auto      root = std::filesystem::temp_directory_path() / "GyanisScribe-ClipExport-overwrite";
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    std::filesystem::create_directories(root, ignored);
+    const auto target = root / "clip.mp4";
+    {
+        std::ofstream existing{target, std::ios::binary | std::ios::trunc};
+        existing << "old-content";
+    }
+    const auto clipCache   = Paths::cacheDirectory() / "RewindClips";
+    const auto cacheBefore = countEntries(clipCache);
+
+    RewindCoordinator coordinator({source, platform, settings, encoder});
+    coordinator.start();
+    captureFrames(coordinator, 5);
+    const auto firstId = coordinator.firstFrameIdForTesting();
+    ASSERT_TRUE(firstId.has_value());
+    const quint64 lastId = *firstId + 4;
+
+    QStringList            messages;
+    std::vector<ToastKind> kinds;
+    QObject::connect(&coordinator, &RewindCoordinator::messageForUser, &coordinator,
+                     [&messages, &kinds](const QString &message, ToastKind kind)
+                     {
+                         messages.append(message);
+                         kinds.push_back(kind);
+                     });
+
+    coordinator.exportClipForTesting(*firstId, lastId, target);
+    EXPECT_TRUE(coordinator.isClipExportingForTesting());
+    QTRY_VERIFY_WITH_TIMEOUT(!coordinator.isClipExportingForTesting(), 5000);
+
+    QStringList recordedArguments;
+    QString     recordedStep;
+    int         recordedCalls = 0;
+    {
+        const std::lock_guard lock{runnerMutex};
+        recordedArguments = seenArguments;
+        recordedStep      = seenStep;
+        recordedCalls     = runnerCalls;
+    }
+    ASSERT_EQ(recordedCalls, 1) << "整段导出应该只起一次 ffmpeg";
+    EXPECT_EQ(recordedStep, QStringLiteral("MP4 编码"));
+    ASSERT_FALSE(recordedArguments.isEmpty());
+    EXPECT_EQ(recordedArguments.constFirst(), QStringLiteral("-y")) << "成品已存在时必须让 ffmpeg 覆盖它";
+    EXPECT_EQ(recordedArguments.constLast(), Paths::toDisplayText(target)) << "最后一条实参必须是用户钉死的路径";
+    EXPECT_EQ(recordedArguments.constLast(), Paths::toDisplayText(Paths::fromDisplayText(recordedArguments.constLast())));
+
+    std::ifstream written{target, std::ios::binary};
+    const std::string content{std::istreambuf_iterator<char>{written}, std::istreambuf_iterator<char>{}};
+    EXPECT_EQ(content, "new-content") << "用户选定的同名文件没有被覆盖";
+    EXPECT_EQ(countEntries(root), 1U) << "目录里只应有用户选定的那一个成品，不能多出带编号的副本";
+    EXPECT_FALSE(std::filesystem::exists(root / "clip-2.mp4"));
+    EXPECT_EQ(countEntries(clipCache), cacheBefore) << "导出结束后临时帧目录没删干净";
+    ASSERT_EQ(messages.size(), 1);
+    EXPECT_EQ(kinds.front(), ToastKind::Success);
+    EXPECT_TRUE(messages.front().contains(QStringLiteral("已导出片段"))) << messages.front().toStdString();
+    EXPECT_TRUE(messages.front().contains(Paths::toDisplayText(target))) << messages.front().toStdString();
+    std::filesystem::remove_all(root, ignored);
+}
+
+TEST_F(RewindCoordinatorFixture, ExportWritesBufferedPngBytesWithoutDecodingThemAgain)
+{
+    SettingsStore settings(m_iniFile);
+    ASSERT_TRUE(settings.setValue(kRewindEnabled, QVariant(true)).has_value());
+    ASSERT_TRUE(settings.setValue(kRewindFrameRate, QVariant(2)).has_value());
+
+    FakeSource        source;
+    FakePlatform      platform;
+    // 假视频编码器只收成品：它记录落盘的帧文件，真正的格式与内容在 encode 之前由生产代码写好
+    auto              encoder = std::make_shared<FakeVideoEncoder>();
+    RewindCoordinator coordinator({source, platform, settings, encoder});
+    coordinator.start();
+    captureFrames(coordinator, 3);
+    const auto firstId = coordinator.firstFrameIdForTesting();
+    ASSERT_TRUE(firstId.has_value());
+
+    const auto      root = std::filesystem::temp_directory_path() / "GyanisScribe-ClipExport-passthrough";
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    const auto target       = root / "passthrough.mp4";
+    const auto clipCache    = Paths::cacheDirectory() / "RewindClips";
+    const auto cacheBefore  = countEntries(clipCache);
+
+    QStringList messages;
+    QObject::connect(&coordinator, &RewindCoordinator::messageForUser, &coordinator, [&messages](const QString &message, ToastKind) { messages.append(message); });
+
+    coordinator.exportClipForTesting(*firstId, *firstId + 2, target);
+    EXPECT_TRUE(coordinator.isClipExportingForTesting());
+    QTRY_VERIFY_WITH_TIMEOUT(!coordinator.isClipExportingForTesting(), 5000);
+
+    EXPECT_EQ(encoder->calls, 1);
+    EXPECT_EQ(encoder->seenFrames, 3);
+    EXPECT_EQ(encoder->framesOnDisk, 3) << "三帧都要原样落成串联目录里的 PNG，帧号从 000000 起连续";
+    EXPECT_TRUE(std::filesystem::exists(encoder->output));
+    EXPECT_EQ(countEntries(clipCache), cacheBefore);
+    ASSERT_EQ(messages.size(), 1);
+    EXPECT_TRUE(messages.front().contains(QStringLiteral("已导出片段"))) << messages.front().toStdString();
+    std::filesystem::remove_all(root, ignored);
+}
+
+TEST_F(RewindCoordinatorFixture, ExportRejectsABufferedFrameThatIsNotPngWithoutCallingTheEncoder)
+{
+    SettingsStore settings(m_iniFile);
+    ASSERT_TRUE(settings.setValue(kRewindEnabled, QVariant(true)).has_value());
+    ASSERT_TRUE(settings.setValue(kRewindFrameRate, QVariant(2)).has_value());
+
+    FakeSource        source;
+    FakePlatform      platform;
+    auto              encoder = std::make_shared<FakeVideoEncoder>();
+    RewindCoordinator coordinator({source, platform, settings, encoder});
+    coordinator.start();
+    captureFrames(coordinator, 3);
+    const auto firstId = coordinator.firstFrameIdForTesting();
+    ASSERT_TRUE(firstId.has_value());
+    // 坏帧接在三帧好帧后面：导出区间里它是第 4 帧，报错要指到它而不是泛泛说导出失败
+    const quint64 corruptId = coordinator.injectCorruptFrameForTesting();
+    ASSERT_EQ(corruptId, *firstId + 3);
+
+    const auto      root = std::filesystem::temp_directory_path() / "GyanisScribe-ClipExport-corrupt";
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    const auto target      = root / "corrupt.mp4";
+    const auto clipCache   = Paths::cacheDirectory() / "RewindClips";
+    const auto cacheBefore = countEntries(clipCache);
+
+    QStringList            messages;
+    std::vector<ToastKind> kinds;
+    QObject::connect(&coordinator, &RewindCoordinator::messageForUser, &coordinator,
+                     [&messages, &kinds](const QString &message, ToastKind kind)
+                     {
+                         messages.append(message);
+                         kinds.push_back(kind);
+                     });
+
+    coordinator.exportClipForTesting(*firstId, corruptId, target);
+    EXPECT_TRUE(coordinator.isClipExportingForTesting());
+    QTRY_VERIFY_WITH_TIMEOUT(!coordinator.isClipExportingForTesting(), 5000);
+
+    EXPECT_EQ(encoder->calls, 0) << "帧字节不是 PNG 就不该把半截序列交给编码器";
+    EXPECT_FALSE(std::filesystem::exists(target));
+    EXPECT_EQ(countEntries(root), 0U);
+    EXPECT_EQ(countEntries(clipCache), cacheBefore) << "失败路径也要把临时帧目录带走";
+    ASSERT_EQ(messages.size(), 1);
+    EXPECT_EQ(kinds.front(), ToastKind::Danger);
+    EXPECT_TRUE(messages.front().contains(QStringLiteral("第 4 帧解不出来"))) << messages.front().toStdString();
     std::filesystem::remove_all(root, ignored);
 }

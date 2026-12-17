@@ -35,7 +35,7 @@ namespace
 
 namespace GyanisScribe::Plugins
 {
-    FfmpegRecordingEncoder::FfmpegRecordingEncoder(EncoderProbe probe) : m_probe(std::move(probe))
+    FfmpegRecordingEncoder::FfmpegRecordingEncoder(EncoderProbe probe, ProcessRunner runner) : m_probe(std::move(probe)), m_runner(std::move(runner))
     {
     }
 
@@ -118,16 +118,27 @@ namespace GyanisScribe::Plugins
     Base::Expected<std::filesystem::path> FfmpegRecordingEncoder::encode(const Core::RecorderConfig &config, const std::filesystem::path &frameDirectory, const int frameCount,
                                                                          const qint64 recordedDurationMs, const std::filesystem::path &audioWav)
     {
-        const auto located = locateFfmpeg();
-        if (!located)
-        {
-            return std::unexpected(located.error());
-        }
-
         const auto extension = config.format == Core::OutputFormat::Mp4 ? "mp4" : "gif";
         // 名字按设置里那一格的模板拼，并让一次位：同一秒里连开两轮不会把上一轮悄悄盖掉
-        auto       outputFile = Base::Paths::uniqueFilePath(config.outputDirectory, Base::Paths::imageFileName(QDateTime::currentDateTime(), extension, config.nameTemplate));
-        const auto timeout    = encodeTimeoutMs(config.frameRate, frameCount);
+        const auto outputFile = Base::Paths::uniqueFilePath(config.outputDirectory, Base::Paths::imageFileName(QDateTime::currentDateTime(), extension, config.nameTemplate));
+        return encodeTo(config, frameDirectory, frameCount, recordedDurationMs, audioWav, outputFile);
+    }
+
+    Base::Expected<std::filesystem::path> FfmpegRecordingEncoder::encodeTo(const Core::RecorderConfig &config, const std::filesystem::path &frameDirectory, const int frameCount,
+                                                                           const qint64 recordedDurationMs, const std::filesystem::path &audioWav,
+                                                                           const std::filesystem::path &outputFile)
+    {
+        // 注入 runner 的用例不走本机 ffmpeg：查找换成注入的步骤，整套工序与成品核对照旧
+        if (!m_runner)
+        {
+            const auto located = locateFfmpeg();
+            if (!located)
+            {
+                return std::unexpected(located.error());
+            }
+        }
+
+        const auto timeout = encodeTimeoutMs(config.frameRate, frameCount);
 
         if (config.format == Core::OutputFormat::Mp4)
         {
@@ -192,6 +203,10 @@ namespace GyanisScribe::Plugins
 
     Base::Expected<void> FfmpegRecordingEncoder::run(const QStringList &arguments, const int timeoutMs, const std::string_view stepName)
     {
+        if (m_runner)
+        {
+            return m_runner(arguments, timeoutMs, stepName);
+        }
         const auto located = locateFfmpeg();
         if (!located)
         {

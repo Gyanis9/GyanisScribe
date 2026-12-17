@@ -171,12 +171,13 @@ namespace GyanisScribe::App
          * @brief 把一段样本导出成 MP4
          * @param fromId 起点样本号
          * @param toId 终点样本号
-         * @details 端点已被淘汰、帧数不足、保存对话框取消、解码失败、编码失败各有自己的提示；
+         * @details 端点已被淘汰、帧数不足、保存对话框取消、帧坏了、编码失败各有自己的提示；
+         *          成品就写在用户选定的路径上，同名文件已存在会被覆盖（不再另起名或加编号）；
          *          临时帧目录无论成败都会删掉。
          */
         void exportClip(quint64 fromId, quint64 toId);
 
-        /// 用例入口：跳过保存对话框，直接导到给定路径
+        /// 用例入口：跳过保存对话框，直接导到给定路径（同样原样覆盖同名文件）
         void exportClipForTesting(quint64 fromId, quint64 toId, const std::filesystem::path &target);
 
         /// 现在有没有一次片段导出在跑
@@ -246,7 +247,7 @@ namespace GyanisScribe::App
         [[nodiscard]] Base::Expected<std::vector<Core::RewindFrameSample>> collectRange(quint64 fromId, quint64 toId) const;
         /// 置导出态并派给工作线程；设置导出态与派活的唯一入口
         void startClipExport(std::vector<Core::RewindFrameSample> samples, const std::filesystem::path &target);
-        /// 真正干活：解码写帧、调编码器；全部在调用时同步完成，由外面套工作线程
+        /// 真正干活：把缓冲里的 PNG 原字节写帧、按目标路径调编码器；全部在调用时同步完成，由外面套工作线程
         [[nodiscard]] Base::Expected<std::filesystem::path> renderClip(const std::vector<Core::RewindFrameSample> &samples, const std::filesystem::path &target) const;
         /// 片段导出结束：成功报路径，失败报原因
         void handleClipExported();

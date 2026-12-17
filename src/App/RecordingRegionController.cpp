@@ -264,7 +264,7 @@ namespace GyanisScribe::App
                                const auto started = m_coordinator.startRecording(request);
                                if (!started)
                                    Base::Logger::warning(std::format("选区控制器没能把这一轮交出去：{}（{}）", started.error().message, static_cast<int>(started.error().code)));
-                               // 起录失败的提示归协调器：它在 startRound 里已经发过一条，这里再发就是两条
+                               // 非 Busy 的起录失败由协调器发过一条 Danger（装配失败或服务拒收），这里再发就是两条；Busy 已由上面的 isIdle 门挡下
                            });
     }
 

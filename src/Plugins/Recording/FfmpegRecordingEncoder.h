@@ -39,12 +39,16 @@ namespace GyanisScribe::Plugins
         /// 跑一条探测命令，成功返回 true；空函数表示生产实现真跑 ffmpeg
         using EncoderProbe = std::function<bool(const QStringList &)>;
 
+        /// 跑一整步 ffmpeg 的替身：给实参表、超时与步骤名，返回该步成败；空函数表示生产实现真起 QProcess
+        using ProcessRunner = std::function<Base::Expected<void>(const QStringList &arguments, int timeoutMs, std::string_view stepName)>;
+
         /**
          * @brief 建编码器
          * @param probe 探测命令的替身，空表示真跑 ffmpeg
-         * @note 注入只给用例：自动档的探测缓存不依赖本机装没装 ffmpeg 就能验。
+         * @param runner 整步执行的替身，空表示生产实现；注入后不再查找本机 ffmpeg
+         * @note 注入只给用例：自动档的探测缓存、成品命名与覆盖不依赖本机装没装 ffmpeg 就能验。
          */
-        explicit FfmpegRecordingEncoder(EncoderProbe probe = {});
+        explicit FfmpegRecordingEncoder(EncoderProbe probe = {}, ProcessRunner runner = {});
 
         /**
          * @brief 编码一帧的预算时长，毫秒
@@ -72,6 +76,21 @@ namespace GyanisScribe::Plugins
                                                                    qint64 recordedDurationMs, const std::filesystem::path &audioWav) override;
 
         /**
+         * @brief 把帧序列编码到调用方钉死的成品路径；同名文件已存在就覆盖
+         * @param config 录屏参数；输出目录与文件名模板在这一路不参与命名，其余与 encode() 相同
+         * @param frameDirectory 帧序列目录
+         * @param frameCount 实际存下的帧数
+         * @param recordedDurationMs 这一轮录了多久，毫秒——与帧数一起决定 -framerate 那一句
+         * @param audioWav 配音文件路径，空表示无声
+         * @param outputFile 最终成品路径，原样落盘，不套模板也不追加编号
+         * @return 成功返回 outputFile；失败返回原因
+         * @details 与 encode() 共用整套编码与成品核对，唯一区别是成品名：encode() 按模板生成并避让已有文件，
+         *          本入口不避让（ffmpeg 带 -y 覆盖），给用户已经确认过覆盖的目标路径用。
+         */
+        [[nodiscard]] Base::Expected<std::filesystem::path> encodeTo(const Core::RecorderConfig &config, const std::filesystem::path &frameDirectory, int frameCount,
+                                                                      qint64 recordedDurationMs, const std::filesystem::path &audioWav, const std::filesystem::path &outputFile);
+
+        /**
          * @brief 走一遍选型，不做真编码
          * @param config 录屏参数，帧率、码率与编码器钉子从这儿取
          * @param frameSize 帧尺寸，像素
@@ -90,8 +109,9 @@ namespace GyanisScribe::Plugins
          * @param timeoutMs 允许的等待时长
          * @param stepName 这一步的名字，出错时进文案
          * @return 成功返回空载荷；失败返回带退出码与末段输出的原因
+         * @details 构造时注入 ProcessRunner 的话整步交给它，不查也不起本机 ffmpeg。
          */
-        [[nodiscard]] static Base::Expected<void> run(const QStringList &arguments, int timeoutMs, std::string_view stepName);
+        [[nodiscard]] Base::Expected<void> run(const QStringList &arguments, int timeoutMs, std::string_view stepName);
 
         /**
          * @brief 读出这一轮帧序列的尺寸
@@ -113,6 +133,7 @@ namespace GyanisScribe::Plugins
 
         VideoEncoderProbeCache m_probeCache; ///< 自动档探测结果，按帧尺寸、帧率与码率分格
         EncoderProbe           m_probe;      ///< 探测命令的替身；空表示真跑 ffmpeg
+        ProcessRunner          m_runner;     ///< 整步执行的替身；空表示生产实现
     };
 
 } // namespace GyanisScribe::Plugins

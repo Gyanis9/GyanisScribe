@@ -243,9 +243,17 @@ namespace GyanisScribe::App
         const auto config = makeConfig(&request);
         if (!config)
         {
+            announceStartFailure(config.error());
             return std::unexpected(config.error());
         }
         return startRound(*config);
+    }
+
+    void RecordingCoordinator::announceStartFailure(const GyanisScribe::Base::Error &error)
+    {
+        GyanisScribe::Base::Logger::error(std::format("录屏没能开始：{}", error.message));
+        emit messageForUser(QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("无法开始录屏：{}"), error.message).c_str()),
+                            GyanisScribe::Gui::ToastKind::Danger);
     }
 
     GyanisScribe::Base::Expected<void> RecordingCoordinator::startRound(const GyanisScribe::Core::RecorderConfig &config)
@@ -265,9 +273,7 @@ namespace GyanisScribe::App
         if (auto started = m_service->start(config, countdown); !started)
         {
             hideHud();
-            GyanisScribe::Base::Logger::error(std::format("录屏没能开始：{}", started.error().message));
-            emit messageForUser(QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("无法开始录屏：{}"), started.error().message).c_str()),
-                                GyanisScribe::Gui::ToastKind::Danger);
+            announceStartFailure(started.error());
             return std::unexpected(started.error());
         }
         updateHud();
@@ -289,7 +295,7 @@ namespace GyanisScribe::App
             const auto config = makeConfig();
             if (!config)
             {
-                GyanisScribe::Base::Logger::error(std::format("录屏没能开始：{}", config.error().message));
+                announceStartFailure(config.error());
                 return;
             }
             // 返回值不用看：起不来时那份原因已经在这一段里说给用户了

@@ -111,6 +111,7 @@ namespace GyanisScribe::App
          * @brief 一次按下：空闲时开始这一轮（含倒计时与控制条），在录或暂停时收尾并保存
          * @details 两个方向合成一个入口，是因为热键、托盘菜单与控制条上的停止键按的都是同一个键，
          *          三处各写一份「现在该开始还是该停」就会三处各有一套判据。
+         *          起不来时（参数装配不出或服务拒收）发一条 Danger 提示说明原因。
          */
         void toggle();
 
@@ -131,9 +132,10 @@ namespace GyanisScribe::App
          * @brief 按调用方点名的那一档范围起录，不起时把原因交回去
          * @param request 录制范围、屏名与选区
          * @return 起录成功为空；忙或参数装配不出来时带回原因
-         * @details 与 toggle() 共用同一段起录动作（控制条、倒计时、失败提示都在里面），
+         * @details 与 toggle() 共用同一段起录动作（控制条、倒计时、参数装配都在里面），
          *          区别只有两点：范围来自 request 而不是设置，且「还没收尾」只回错误码、不自己弹提示——
-         *          弹不弹、弹什么由调用方决定，toggle() 的既有文案因此一个字不动。
+         *          那一档弹不弹、弹什么由调用方决定；除此之外的失败（参数装配不出或服务拒收）
+         *          都在本入口里发且只发一条 Danger 提示「无法开始录屏：{原因}」，调用方不必再发。
          */
         [[nodiscard]] GyanisScribe::Base::Expected<void> startRecording(const RecordingStartRequest &request);
 
@@ -182,6 +184,14 @@ namespace GyanisScribe::App
          * @return 起来了为空；服务起不来时带回原因（提示已在里面发过）
          */
         [[nodiscard]] GyanisScribe::Base::Expected<void> startRound(const GyanisScribe::Core::RecorderConfig &config);
+
+        /**
+         * @brief 起录失败时的统一出口：记一条错误日志并发一条 Danger 提示
+         * @param error 起不来的原因；code 为 Busy 的那一档不走这里（调用方只收错误码，不弹提示）
+         * @details toggle()、startRecording() 的参数装配失败与 startRound() 的服务拒收都从这里说给用户，
+         *          文案、级别只有这一份，免得两条入口一条弹了一条没弹。
+         */
+        void announceStartFailure(const GyanisScribe::Base::Error &error);
 
         /// 摆出控制条：一轮一扇，已经在屏幕上就抬起原来那一扇，不另开
         void showHud();

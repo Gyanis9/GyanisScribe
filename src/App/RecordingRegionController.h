@@ -59,8 +59,8 @@ namespace GyanisScribe
          *          目标屏在 begin() 里定一次就钉住，之后摆工具栏、拼请求都读这一份：层开着的时候
          *          光标挪到另一块屏，也不该让选区被记到错的屏名底下。
          *
-         *          起录失败的那条提示归协调器（它已经在 startRound 里发过），本类不重复发，
-         *          只发自己发现的几种：没有可用屏幕、选区为空、上一轮还没收尾。
+         *          起录失败（非 Busy）的提示归协调器：它在 startRecording 里对参数装配失败与服务拒收
+         *          都会发一条 Danger，本类不重复发，只发自己发现的几种：没有可用屏幕、选区为空、上一轮还没收尾。
          */
         class RecordingRegionController : public QObject
         {
