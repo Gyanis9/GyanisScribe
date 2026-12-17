@@ -774,8 +774,11 @@ TEST_F(ThemeManagerFixture, EveryThemeDropsTheStaticCheckImage)
  * @brief 钉住原生对话窗里的输入框仍有自己的底
  * @details 输入类的透明底规则只限定到带 squircle 属性的自绘类；取色、文本输入与文件对话框
  *          里的 QLineEdit 仍匹配类型选择器时，会变成透明底加透明边、没有任何填充。
- *          这里在宿主红底上放一个原生 QLineEdit：中心必须是 QPalette::Base 对应的 surface，
- *          宿主红底露出来就说明透明规则又落回了全局。
+ *          这里在宿主红底上放一个原生 QLineEdit：先在不挂主题样式表时抓一张原生外观，再挂上
+ *          当前主题样式表抓一张，两张图中心像素必须一致，且都不是宿主红底。Windows 11 原生
+ *          风格对没有显式设 Brush 的输入框按 WinUI3 色表填充（浅色纯白、深色 #151515），并非
+ *          主题的 surface——这是原生外观的一部分，所以判据对照的是同一风格下无样式表的原生
+ *          渲染，而不是赌一个固定色值。
  */
 TEST_F(ThemeManagerFixture, StockQtInputsKeepTheirNativeFill)
 {
@@ -789,8 +792,19 @@ TEST_F(ThemeManagerFixture, StockQtInputsKeepTheirNativeFill)
     host.show();
     QCoreApplication::processEvents();
 
-    const auto image = host.grab().toImage();
-    EXPECT_EQ(image.pixelColor(edit->geometry().center()), GyanisScribe::Gui::kLightPalette.surface) << "原生输入框丢了 QPalette::Base 填充，露出了宿主底色";
+    const QPoint center = edit->geometry().center();
+    application->setStyleSheet(QString{});
+    QCoreApplication::processEvents();
+    const QImage native = host.grab().toImage();
+
+    application->setStyleSheet(ThemeManager::styleSheetFor(ThemeKind::Light));
+    QCoreApplication::processEvents();
+    const QImage themed = host.grab().toImage();
+
+    EXPECT_EQ(themed.pixelColor(center), native.pixelColor(center)) << "主题样式表改到了原生 QLineEdit 的填充";
+    EXPECT_NE(native.pixelColor(center), QColor(255, 0, 0)) << "原生 QLineEdit 的填充被抹掉了";
+    EXPECT_NE(themed.pixelColor(center), QColor(255, 0, 0)) << "原生输入框露出了宿主底色，透明规则又落回了全局";
+    EXPECT_EQ(themed.pixelColor(center).alpha(), 255);
 }
 
 /**

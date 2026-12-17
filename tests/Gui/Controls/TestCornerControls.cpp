@@ -477,7 +477,14 @@ TEST_F(CornerControlsFixture, ToolButtonPaintsTheMenuIndicatorOnlyWhenItHasAMenu
     QWidget host;
     host.resize(120, 80);
     host.setAutoFillBackground(true);
-    host.setPalette(QPalette{QColor{Qt::white}});
+    // 白底上要看得见深色笔画：只把窗口/按钮底设白，文字色保持主题的深色。
+    // 整份调色板都设白时，真实启用 QWindows11Style 的风格会照调色板把文字与箭头一起画成白色
+    QPalette palette = qApp->palette();
+    palette.setColor(QPalette::Window, Qt::white);
+    palette.setColor(QPalette::Button, Qt::white);
+    palette.setColor(QPalette::ButtonText, Qt::black);
+    palette.setColor(QPalette::WindowText, Qt::black);
+    host.setPalette(palette);
 
     auto *plain = new GyanisScribe::Gui::ToolButton{&host};
     plain->setGeometry(10, 10, 40, 40);
@@ -488,6 +495,9 @@ TEST_F(CornerControlsFixture, ToolButtonPaintsTheMenuIndicatorOnlyWhenItHasAMenu
     withMenu->setGeometry(60, 10, 40, 40);
     withMenu->setPopupMode(QToolButton::InstantPopup);
     withMenu->setMenu(menu);
+    // 子控件继承父调色板时只留颜色值、丢掉 "显式设过" 的解析位；QWindows11Style 据此决定用主题文字色还是调色板文字色，
+    // 系统切到深色方案后箭头会变白。直接设在按钮上，断言才不随桌面色调漂移
+    withMenu->setPalette(palette);
 
     host.show();
     QCoreApplication::processEvents();
