@@ -1572,6 +1572,10 @@
             <translation>Shot page</translation>
         </message>
         <message>
+            <source>截完之后</source>
+            <translation>After capture</translation>
+        </message>
+        <message>
             <source>保存质量：取值 {} 不在可取区间里，只能是 {} 到 {}。请在设置的截图页重选，或删掉 Save/ImageQuality 此项回到默认档</source>
             <translation>Save quality: value {} is out of range, only {} to {} are accepted. Choose again on the Shot page of Settings, or delete the Save/ImageQuality entry to fall back to the default</translation>
         </message>
@@ -1698,6 +1702,18 @@
         <message>
             <source>贴图布局第 {} 项的收起档不是布尔值。请清除此项后让程序重新记一次</source>
             <translation>Pin layout entry {} has a collapsed flag that is not a boolean. Clear this entry and let the program record it again</translation>
+        </message>
+        <message>
+            <source>贴图布局第 {} 项的字段 {} 不是有效数字。请清除此项后让程序重新记一次</source>
+            <translation>Pin layout entry {} has a field {} that is not a valid number. Clear this entry and let the program record it again</translation>
+        </message>
+        <message>
+            <source>贴图布局第 {} 项的字段 {} 不是整数。请清除此项后让程序重新记一次</source>
+            <translation>Pin layout entry {} has a field {} that is not an integer. Clear this entry and let the program record it again</translation>
+        </message>
+        <message>
+            <source>贴图布局第 {} 项的图片路径不是文本。请清除此项后让程序重新记一次</source>
+            <translation>The image path of pin layout entry {} is not text. Clear this entry and let the program record it again</translation>
         </message>
         <message>
             <source>贴图分组名字不是一段 JSON 对象：{}。请在设置里清除 Pin/GroupNames 此项，让程序重新记一次</source>
@@ -1864,10 +1880,6 @@
             <translation>A single rewind frame exceeds the memory budget ({} bytes): lower the duration or frame rate</translation>
         </message>
         <message>
-            <source>回溯缓冲超过内存预算（{} 字节）：请降低时长或帧率</source>
-            <translation>The rewind buffer exceeds the memory budget ({} bytes): lower the duration or frame rate</translation>
-        </message>
-        <message>
             <source>排除名单太长（{} 字符）：上限 {} 字符，请删掉不用的项</source>
             <translation>The exclusion list is too long ({} characters): the limit is {} characters; remove entries you do not need</translation>
         </message>
@@ -1900,8 +1912,12 @@
             <translation>Writing the setting failed: the key name is empty. Pass a key as "Group/PascalCase", for example Paths/Screenshot.</translation>
         </message>
         <message>
-            <source>配置落盘失败：写入配置时后端返回访问错误，本次改动可能没写进去，请检查配置目录权限</source>
-            <translation>Saving settings failed: the backend returned an access error, so this change may not have been written. Check that the settings directory is writable.</translation>
+            <source>配置落盘失败：写入配置时后端返回错误状态，本次改动可能没写进去，请检查配置目录权限与文件格式</source>
+            <translation>Saving settings failed: the backend returned an error state, so this change may not have been written. Check the settings directory permissions and file format.</translation>
+        </message>
+        <message>
+            <source>配置导入项的数组元素不是文本：{} 的第 {} 项。请修正导入文件后再试</source>
+            <translation>Imported setting {} has a non-text array element at item {}. Fix the import file and try again.</translation>
         </message>
         <message>
             <source>配置导出文件打不开：{}（{}）。请换一个可写的目录再试</source>
@@ -5404,14 +5420,6 @@
             <translation>Global shortcuts</translation>
         </message>
         <message>
-            <source>快捷键一览</source>
-            <translation>Shortcut overview</translation>
-        </message>
-        <message>
-            <source>%1 的全局热键</source>
-            <translation>Global hotkey for %1</translation>
-        </message>
-        <message>
             <source>取消绑定</source>
             <translation>Unbind</translation>
         </message>
@@ -5424,10 +5432,6 @@
             <translation>After clearing this binding, the shortcut is no longer used for this action.</translation>
         </message>
         <message>
-            <source>「%1」的全局快捷键</source>
-            <translation>Key for %1</translation>
-        </message>
-        <message>
             <source>允许单键作为全局热键</source>
             <translation>Allow single-key global hotkeys</translation>
         </message>
@@ -5438,10 +5442,6 @@
         <message>
             <source>允许将字母、数字、标点、方向键以及 Esc、Enter 等单键用作全局快捷键</source>
             <translation>Allow single keys (letters, digits, punctuation, arrow keys, and keys like Esc or Enter) as global hotkeys</translation>
-        </message>
-        <message>
-            <source>单键全局快捷键</source>
-            <translation>Single keys can be global hotkeys</translation>
         </message>
         <message>
             <source>应用内快捷键</source>
@@ -5466,10 +5466,6 @@
         <message>
             <source>清除此设置后，该快捷键恢复为默认的 %1。</source>
             <translation>After clearing this setting, the shortcut returns to the default %1.</translation>
-        </message>
-        <message>
-            <source>「%1」的应用内快捷键</source>
-            <translation>In-app shortcut for "%1"</translation>
         </message>
         <message>
             <source>配色方案立即生效。高对比度模式使用纯黑文字、纯白背景与加粗边框。</source>
@@ -6231,5 +6227,21 @@
             <source>方向键选一格，回车套用</source>
             <translation>Arrow keys pick a swatch; Enter applies it</translation>
         </message>
-</context>
+        <message>
+            <source>截图所在屏幕已不可用，未能写出文件</source>
+            <translation>The screen this capture came from is no longer available; the file was not written.</translation>
+        </message>
+        <message>
+            <source>这一轮录屏已经停止并正在编码，不能重复停止</source>
+            <translation>This recording has already stopped and is being encoded; it cannot be stopped again.</translation>
+        </message>
+        <message>
+            <source>文字识别后端没有就绪：请重新启动程序后再试。</source>
+            <translation>The text recognition backend is not ready: restart the program and try again.</translation>
+        </message>
+        <message>
+            <source>输出不是张量</source>
+            <translation>The output is not a tensor</translation>
+        </message>
+    </context>
 </TS>

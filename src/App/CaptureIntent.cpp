@@ -7,10 +7,9 @@ namespace GyanisScribe::App
 {
     namespace
     {
-        /// 这一格在配置里的键名，报错文案要把它原话写出来便于手工修
-        constexpr std::string_view kSettingName = "截完之后";
-        constexpr std::string_view kPageName    = "截图页";
-        constexpr std::string_view kSettingKey  = "Capture/AfterAction";
+        /// 这一格在配置里的键名，报错文案要把它原话写出来便于手工修；
+        /// 标签与页名直接写字面量，翻译目录扫描器只认字面量里的界面文案
+        constexpr std::string_view kSettingKey = "Capture/AfterAction";
     } // namespace
 
     std::string_view captureIntentText(const CaptureIntent intent) noexcept
@@ -37,8 +36,8 @@ namespace GyanisScribe::App
             }
         }
         // 不替用户猜一档：悄悄回落到「进标注窗」会让一个不想弹窗的用户每按一次热键都多出一层窗
-        const auto localizedSetting = GyanisScribe::Base::uiTextUtf8(kSettingName);
-        const auto localizedPage    = GyanisScribe::Base::uiTextUtf8(kPageName);
+        const auto localizedSetting = GyanisScribe::Base::uiTextUtf8("截完之后");
+        const auto localizedPage    = GyanisScribe::Base::uiTextUtf8("截图页");
         return std::unexpected(Base::unknownTokenError(kCaptureIntentChoices, stored, localizedSetting, localizedPage, kSettingKey));
     }
 

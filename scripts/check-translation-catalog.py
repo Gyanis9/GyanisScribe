@@ -201,7 +201,8 @@ def verify(scan_root: pathlib.Path, catalog: pathlib.Path, required: list[str]) 
             print(f"  - 源码：{source}", file=sys.stderr)
             print(f"    译文：{translation}", file=sys.stderr)
         return 1
-    print(f"[通过] {scan_root} 下 {len(list(scan_root.rglob('*.cpp')))} 个 .cpp 的 {len(required)} 条文案全部有译文")
+    source_files = list(scan_root.rglob("*.cpp")) + list(scan_root.rglob("*.h"))
+    print(f"[通过] {scan_root} 下 {len(source_files)} 个 .cpp/.h 的 {len(required)} 条文案全部有译文")
     return 0
 
 
