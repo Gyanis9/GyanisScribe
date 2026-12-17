@@ -71,6 +71,14 @@ namespace GyanisScribe::App
 
     void PickCoordinator::start()
     {
+        // 取色遮罩已经开着就只把它抬回前台：再抓一帧会覆盖旧指针，旧窗没有父对象也不会自己销毁
+        if (m_picker)
+        {
+            m_picker->raise();
+            m_picker->activateWindow();
+            return;
+        }
+
         auto *screen = QGuiApplication::screenAt(QCursor::pos());
         if (screen == nullptr)
         {

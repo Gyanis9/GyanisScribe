@@ -33,6 +33,11 @@ namespace GyanisScribe::App
         return m_reply != nullptr;
     }
 
+    qsizetype ImageFetcher::bufferedPayloadBytesForTesting() const noexcept
+    {
+        return m_payload.size();
+    }
+
     void ImageFetcher::fetch(const QUrl &url)
     {
         // 上一条还在飞：先给它一个明确收场再换新的。截图工具不是下载器，同时跟两条只会让提示分不清哪一句属于谁
@@ -63,6 +68,11 @@ namespace GyanisScribe::App
         m_reply     = nullptr;
         reply->abort();
         reply->deleteLater();
+        // 收场时就把已经收下的字节与来源放掉，别让上一条请求的残留挂到下一次 fetch
+        m_payload.clear();
+        m_payload.squeeze();
+        m_source.clear();
+        m_overSize = false;
         emit failed(reason);
     }
 
@@ -96,10 +106,20 @@ namespace GyanisScribe::App
                              const auto source  = m_source;
                              m_reply            = nullptr;
                              const auto cleanup = [reply] { reply->deleteLater(); };
+                             // 不管成没成功，收场先清掉已收下的字节与来源：图最多 32MiB，留着驻留到下一次 fetch 太浪费；
+                             // 清理必须在 emit 之前做，槽里可能同步发起下一次 fetch
+                             const auto resetRequest = [this, &cleanup]
+                             {
+                                 cleanup();
+                                 m_payload.clear();
+                                 m_payload.squeeze();
+                                 m_source.clear();
+                                 m_overSize = false;
+                             };
 
                              if (m_overSize)
                              {
-                                 cleanup();
+                                 resetRequest();
                                  emit failed(QString::fromUtf8(
                                          GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("图片超过 {} MB 上限，未获取。请更换较小的图片，或先保存到本地再拖入。"),
                                                                       kMaximumFetchedImageBytes / (1024LL * 1024))
@@ -109,7 +129,7 @@ namespace GyanisScribe::App
 
                              if (reply->error() != QNetworkReply::NoError)
                              {
-                                 cleanup();
+                                 resetRequest();
                                  // 超时那条 Qt 只给一个「操作被取消」，这里按是否设过超时分开说，用户才知道是网络慢还是地址坏
                                  if (reply->error() == QNetworkReply::OperationCanceledError)
                                  {
@@ -129,7 +149,7 @@ namespace GyanisScribe::App
                              const auto contentType = reply->header(QNetworkRequest::ContentTypeHeader).toString().section(QLatin1Char(';'), 0, 0).trimmed().toLower();
                              if (!contentType.isEmpty() && !contentType.startsWith(QLatin1String("image/")) && contentType != QLatin1String("application/octet-stream"))
                              {
-                                 cleanup();
+                                 resetRequest();
                                  emit failed(QString::fromUtf8(
                                          GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("该地址返回的内容不是图片（{}）。如需粘贴网页图片，请右键单击图片并复制图片地址。"),
                                                                       contentType.toStdString())
@@ -140,12 +160,12 @@ namespace GyanisScribe::App
                              QImage image;
                              if (!image.loadFromData(m_payload))
                              {
-                                 cleanup();
+                                 resetRequest();
                                  emit failed(GyanisScribe::Base::uiText("无法读取返回数据的像素（可能不是图片，或当前环境不支持该格式）。请更换图片地址后重试。"));
                                  return;
                              }
 
-                             cleanup();
+                             resetRequest();
                              emit fetched(ImageFetchResult{image, source});
                          });
     }

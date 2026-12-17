@@ -219,6 +219,27 @@ add_dependencies(TestAppStepsAutoRedactor DeployQtRuntime)
 include(GoogleTest)
 gtest_discover_tests(TestAppStepsAutoRedactor)
 
+add_executable(TestAppPickCoordinator
+        TestPickCoordinator.cpp)
+
+target_link_libraries(TestAppPickCoordinator PRIVATE
+        App
+        Core
+        Gui
+        Platform
+        GTest::gtest
+        GTest::gtest_main
+        Qt6::Widgets)
+
+if (MSVC)
+    target_compile_options(TestAppPickCoordinator PRIVATE /W4 /WX)
+endif ()
+
+add_dependencies(TestAppPickCoordinator DeployQtRuntime)
+
+include(GoogleTest)
+gtest_discover_tests(TestAppPickCoordinator)
+
 add_executable(TestAppTiledPrivacyScanner
         TestTiledPrivacyScanner.cpp)
 

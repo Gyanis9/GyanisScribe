@@ -611,6 +611,8 @@ namespace GyanisScribe::App
         if (!removed)
         {
             emit messageForUser(QString::fromStdString(removed.error().message), Gui::ToastKind::Danger);
+            // 库里没删掉就不能清内存态：队列与待授权项还对应着磁盘上仍在的行，留着才能重试或恢复
+            return;
         }
 
         m_pendingConsent.reset();
@@ -642,15 +644,16 @@ namespace GyanisScribe::App
             return;
         }
 
-        // 清空之后不该再有导入把行写回来
-        cancelImport();
-
         const auto cleared = m_index.clear();
         if (!cleared)
         {
             emit messageForUser(QString::fromStdString(cleared.error().message), Gui::ToastKind::Danger);
+            // 库没清成就保留导入、队列与待授权项，也不发 changed/stats 让界面误以为已经清空
+            return;
         }
 
+        // 清空之后不该再有导入把行写回来
+        cancelImport();
         m_pendingConsent.reset();
         stopQueue();
         m_knownItems.clear();

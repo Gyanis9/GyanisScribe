@@ -25,6 +25,7 @@
 #include <QSignalSpy>
 #include <QSize>
 #include <QSqlDatabase>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QString>
 #include <QStringList>
@@ -620,6 +621,136 @@ TEST_F(MemoryCoordinator, RemoveAndClearUpdateRows)
 
     coordinator.clearAll();
     EXPECT_EQ(resultCount(coordinator.index()), 0);
+}
+
+/**
+ * @brief 清截图与清空落盘失败时不丢内存里的待识别队列与行，解锁后仍能把它们识别完
+ * @details 另一连接持有写锁让 DELETE 失败；失败后队列、已知条目与运行状态都该原样保留，
+ *          恢复写锁后新截图进来触发下一轮识别，三张都该依次完成，而不是只剩新来的那一张。
+ */
+TEST_F(MemoryCoordinator, ClearFailureKeepsRowsAndPendingWork)
+{
+    SettingsStore settings{settingsPath()};
+    ASSERT_TRUE(settings.setValue(kMemoryEnabled, true).has_value());
+    ASSERT_TRUE(settings.setValue(kMemoryConsentAsked, true).has_value());
+
+    auto        engine = std::make_unique<FakeOcrEngine>(std::deque<Expected<OcrResult>>{makeResult(QStringLiteral("一")), makeResult(QStringLiteral("二")), makeResult(QStringLiteral("三"))});
+    auto       *fake   = engine.get();
+    fake->setUnavailable(QStringLiteral("测试替身：识别后端不可用"));
+    Coordinator coordinator{settings, databasePath(), std::move(engine)};
+    QSignalSpy  messages(&coordinator, &Coordinator::messageForUser);
+    QSignalSpy  changed(&coordinator, &Coordinator::changed);
+
+    coordinator.start();
+    const auto first  = makeShot(QStringLiteral("first.png"), Qt::red);
+    const auto second = makeShot(QStringLiteral("second.png"), Qt::blue);
+    const auto third  = makeShot(QStringLiteral("third.png"), Qt::green);
+    coordinator.noteScreenshot(first, QSize{32, 24}, CaptureSourceInfo{});
+    coordinator.noteScreenshot(second, QSize{32, 24}, CaptureSourceInfo{});
+    EXPECT_EQ(fake->calls(), 0);
+
+    const auto   imported = makeShot(QStringLiteral("imported.png"), Qt::gray);
+    MemoryUpsert importEntry;
+    importEntry.filePath   = imported;
+    importEntry.source     = MemorySource::Import;
+    importEntry.capturedAt = QDateTime::currentDateTime();
+    importEntry.size       = QSize{32, 24};
+    ASSERT_TRUE(coordinator.index().upsertPending(importEntry).has_value());
+    messages.clear();
+    changed.clear();
+
+    static std::atomic<int> lockCounter{0};
+    const QString           lockName = QStringLiteral("TestMemoryCoordinatorLock-%1").arg(lockCounter.fetch_add(1));
+    {
+        QSqlDatabase lock = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), lockName);
+        lock.setDatabaseName(displayPath(databasePath()));
+        ASSERT_TRUE(lock.open());
+        QSqlQuery lockQuery{lock};
+        ASSERT_TRUE(lockQuery.exec(QStringLiteral("BEGIN IMMEDIATE"))) << lockQuery.lastError().text().toStdString();
+
+        coordinator.clearCaptureEntries();
+        ASSERT_EQ(messages.count(), 1) << "删除失败应给一条提示";
+        EXPECT_EQ(messages.last().at(1).value<ToastKind>(), ToastKind::Danger);
+        EXPECT_EQ(changed.count(), 0) << "库没变就不该发 changed";
+        EXPECT_EQ(resultCount(coordinator.index()), 3) << "失败的清截图不该删掉任何行";
+
+        coordinator.clearAll();
+        ASSERT_EQ(messages.count(), 2) << "清空失败应再给一条提示";
+        EXPECT_EQ(messages.last().at(1).value<ToastKind>(), ToastKind::Danger);
+        EXPECT_EQ(changed.count(), 0) << "清空失败不该发 changed";
+        EXPECT_EQ(resultCount(coordinator.index()), 3) << "失败的清空不该删掉截图行或导入行";
+
+        EXPECT_TRUE(lockQuery.exec(QStringLiteral("ROLLBACK")));
+        lock.close();
+    }
+    QSqlDatabase::removeDatabase(lockName);
+
+    fake->setAvailable();
+    coordinator.noteScreenshot(third, QSize{32, 24}, CaptureSourceInfo{});
+    ASSERT_TRUE(waitUntil(
+            [&]
+            {
+                return hasStatus(coordinator.index(), first, QStringLiteral("done")) && hasStatus(coordinator.index(), second, QStringLiteral("done"))
+                    && hasStatus(coordinator.index(), third, QStringLiteral("done"));
+            }))
+        << "解锁后原队列应继续把三张截图都识别完";
+    EXPECT_EQ(fake->calls(), 3);
+    const auto firstResult = findResult(coordinator.index(), first);
+    const auto secondResult = findResult(coordinator.index(), second);
+    ASSERT_TRUE(firstResult.has_value());
+    ASSERT_TRUE(secondResult.has_value());
+    EXPECT_EQ(firstResult->ocrSnippet, QStringLiteral("一"));
+    EXPECT_EQ(secondResult->ocrSnippet, QStringLiteral("二"));
+    EXPECT_TRUE(findResult(coordinator.index(), imported).has_value()) << "失败的清空不该动导入行";
+}
+
+/**
+ * @brief 清空失败不丢还没授权的截图，用户随后授权仍能把那一张入库并识别
+ */
+TEST_F(MemoryCoordinator, ClearFailureKeepsPendingConsent)
+{
+    SettingsStore settings{settingsPath()};
+
+    auto        engine = std::make_unique<FakeOcrEngine>(std::deque<Expected<OcrResult>>{makeResult(QStringLiteral("授权后文本"))});
+    auto       *fake   = engine.get();
+    Coordinator coordinator{settings, databasePath(), std::move(engine)};
+    QSignalSpy  consent(&coordinator, &Coordinator::consentRequested);
+    QSignalSpy  messages(&coordinator, &Coordinator::messageForUser);
+
+    coordinator.start();
+    const auto first  = makeShot(QStringLiteral("first.png"), Qt::red);
+    const auto second = makeShot(QStringLiteral("second.png"), Qt::blue);
+    coordinator.noteScreenshot(first, QSize{32, 24}, CaptureSourceInfo{});
+    ASSERT_EQ(consent.count(), 1);
+
+    static std::atomic<int> lockCounter{0};
+    const QString           lockName = QStringLiteral("TestMemoryCoordinatorLock-%1").arg(lockCounter.fetch_add(1));
+    {
+        QSqlDatabase lock = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), lockName);
+        lock.setDatabaseName(displayPath(databasePath()));
+        ASSERT_TRUE(lock.open());
+        QSqlQuery lockQuery{lock};
+        ASSERT_TRUE(lockQuery.exec(QStringLiteral("BEGIN IMMEDIATE"))) << lockQuery.lastError().text().toStdString();
+
+        coordinator.clearAll();
+        ASSERT_EQ(messages.count(), 1);
+        EXPECT_EQ(messages.last().at(1).value<ToastKind>(), ToastKind::Danger);
+
+        EXPECT_TRUE(lockQuery.exec(QStringLiteral("ROLLBACK")));
+        lock.close();
+    }
+    QSqlDatabase::removeDatabase(lockName);
+
+    coordinator.noteScreenshot(second, QSize{32, 24}, CaptureSourceInfo{});
+    EXPECT_EQ(consent.count(), 1) << "清空失败后待授权的第一张不应被忘掉，否则会重复打扰用户";
+    EXPECT_EQ(resultCount(coordinator.index()), 0);
+
+    coordinator.resolveConsent(true);
+    ASSERT_TRUE(waitUntil([&] { return hasStatus(coordinator.index(), first, QStringLiteral("done")); }));
+    EXPECT_EQ(fake->calls(), 1);
+    const auto stored = findResult(coordinator.index(), first);
+    ASSERT_TRUE(stored.has_value());
+    EXPECT_EQ(stored->ocrSnippet, QStringLiteral("授权后文本"));
 }
 
 /**

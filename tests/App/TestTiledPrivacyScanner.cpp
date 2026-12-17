@@ -241,3 +241,33 @@ TEST_F(TiledPrivacyScannerFixture, FailsTheWholeScanWhenOneBandFails)
     EXPECT_FALSE(succeeded) << "失败时不该交半截结果";
     EXPECT_FALSE(scanner.isScanning());
 }
+
+/// 注入空引擎：没有平台能力来源也不能崩，要像后端不可用那样整次报 scanFailed
+TEST_F(TiledPrivacyScannerFixture, NullInjectedEngineReportsScanFailedInsteadOfCrashing)
+{
+    TiledPrivacyScanner scanner{*m_settings, std::unique_ptr<IOcrEngine>{}};
+
+    bool         succeeded = false;
+    bool         failed    = false;
+    ErrorCode    code      = ErrorCode::Unknown;
+    QString      reason;
+    QObject::connect(&scanner, &TiledPrivacyScanner::scanSucceeded, &scanner, [&](const QImage &, const OcrResult &) { succeeded = true; });
+    QObject::connect(&scanner, &TiledPrivacyScanner::scanFailed, &scanner,
+                     [&](const Error &error)
+                     {
+                         failed = true;
+                         code   = error.code;
+                         reason = QString::fromStdString(error.message);
+                     });
+
+    QImage image{QSize{400, 3000}, QImage::Format_ARGB32_Premultiplied};
+    image.fill(Qt::black);
+    scanner.start(image);
+
+    ASSERT_TRUE(waitUntil([&] { return failed || succeeded; })) << "空引擎既没成功也没失败，扫描没收尾";
+    EXPECT_TRUE(failed) << "空引擎该整次报失败";
+    EXPECT_FALSE(succeeded) << "空引擎不该交回结果";
+    EXPECT_FALSE(scanner.isScanning());
+    EXPECT_EQ(code, ErrorCode::PlatformUnsupported) << "空引擎按后端不可用上报";
+    EXPECT_FALSE(reason.isEmpty()) << "失败要有可操作的中文原因";
+}

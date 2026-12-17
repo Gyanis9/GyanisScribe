@@ -62,7 +62,8 @@ namespace GyanisScribe::App
 
         if (!m_scanner)
         {
-            if (m_injectedEngine)
+            // 用例注入构造没有平台能力来源；注入空引擎时也要把空引擎交给内层协调器，让它按「后端不可用」报 scanFailed
+            if (m_injectedEngine || m_integration == nullptr)
             {
                 m_scanner = std::make_unique<PrivacyCoordinator>(m_settings, std::move(m_injectedEngine));
             } else
@@ -127,7 +128,8 @@ namespace GyanisScribe::App
     {
         if (m_abandoned)
         {
-            m_scanning = false;
+            m_inFlightKey = 0;
+            m_scanning    = false;
             if (!m_pendingImage.isNull())
             {
                 beginScan(std::exchange(m_pendingImage, QImage{}));

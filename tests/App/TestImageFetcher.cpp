@@ -283,3 +283,90 @@ TEST_F(ImageFetcherFixture, UnreachableAddressGivesAnActionableReason)
     ASSERT_FALSE(outcome.succeeded);
     EXPECT_TRUE(outcome.reason.contains(QStringLiteral("检查该地址"))) << "失败文案里要有出路：" << outcome.reason.toStdString();
 }
+
+/**
+ * @brief 钉住响应载荷在发结果信号之前已经放掉，槽里同步再取下一张也不会串
+ * @details 最多 32MiB 的原始字节如果留到下一次 fetch 才清，就会驻留到下次粘贴；而且在 fetched 槽里
+ *          立刻发起下一次请求是允许的重入，旧载荷那时还没清就会被清掉或混进新请求。
+ */
+TEST_F(ImageFetcherFixture, ReleasesPayloadBeforeEmittingResult)
+{
+    CannedHttpServer server{"image/png", tinyPngBytes()};
+    ASSERT_TRUE(server.listenOk()) << "本机端口没监听上，这一条跑不起来";
+
+    ImageFetcher fetcher;
+    QEventLoop   loop;
+    QTimer       guard;
+    guard.setSingleShot(true);
+    bool        timedOut = false;
+    int         successes = 0;
+    qsizetype   payloadInSlot = -1;
+    bool        busyInSlot = true;
+    QObject::connect(&guard, &QTimer::timeout, &loop,
+                     [&timedOut, &loop]
+                     {
+                         timedOut = true;
+                         loop.quit();
+                     });
+    QObject::connect(&fetcher, &ImageFetcher::fetched, &loop,
+                     [&](const ImageFetchResult &result)
+                     {
+                         EXPECT_EQ(result.image.size(), QSize(8, 4));
+                         payloadInSlot = fetcher.bufferedPayloadBytesForTesting();
+                         busyInSlot    = fetcher.isBusy();
+                         ++successes;
+                         if (successes == 1)
+                         {
+                             fetcher.fetch(QUrl{server.url()}); // 槽内同步重入下一次取图
+                         }
+                         else
+                         {
+                             loop.quit();
+                         }
+                     });
+    guard.start(15000);
+    fetcher.fetch(QUrl{server.url()});
+    loop.exec();
+
+    ASSERT_FALSE(timedOut) << "取图没有收场（判据等到超时）";
+    ASSERT_EQ(successes, 2) << "槽内重入的第二次取图应成功收场";
+    EXPECT_EQ(payloadInSlot, 0) << "发结果信号时上一份响应载荷应已放掉";
+    EXPECT_FALSE(busyInSlot) << "发结果信号时这一次请求应已收场，槽里才能安全地再取一张";
+    EXPECT_EQ(fetcher.bufferedPayloadBytesForTesting(), 0) << "收场后响应载荷不该继续驻留";
+    EXPECT_FALSE(fetcher.isBusy());
+}
+
+/**
+ * @brief 钉住失败收场同样在发信号前放掉已收到的载荷
+ */
+TEST_F(ImageFetcherFixture, ReleasesPayloadBeforeReportingFailure)
+{
+    CannedHttpServer server{"text/html", QByteArray("<html><body>404</body></html>")};
+    ASSERT_TRUE(server.listenOk());
+
+    ImageFetcher fetcher;
+    QEventLoop   loop;
+    QTimer       guard;
+    guard.setSingleShot(true);
+    bool        timedOut = false;
+    qsizetype   payloadInSlot = -1;
+    QObject::connect(&guard, &QTimer::timeout, &loop,
+                     [&timedOut, &loop]
+                     {
+                         timedOut = true;
+                         loop.quit();
+                     });
+    QObject::connect(&fetcher, &ImageFetcher::failed, &loop,
+                     [&](const QString &)
+                     {
+                         payloadInSlot = fetcher.bufferedPayloadBytesForTesting();
+                         loop.quit();
+                     });
+    guard.start(15000);
+    fetcher.fetch(QUrl{server.url()});
+    loop.exec();
+
+    ASSERT_FALSE(timedOut) << "失败没有收场（判据等到超时）";
+    EXPECT_EQ(payloadInSlot, 0) << "发失败信号时响应载荷应已放掉";
+    EXPECT_EQ(fetcher.bufferedPayloadBytesForTesting(), 0);
+}

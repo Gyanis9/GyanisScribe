@@ -78,6 +78,12 @@ namespace GyanisScribe::App
          */
         [[nodiscard]] bool isBusy() const noexcept;
 
+        /**
+         * @brief 用例入口：当前还留在手里的响应字节数
+         * @return 响应载荷的字节数；收场后应为 0，与是否还有在飞的回复无关
+         */
+        [[nodiscard]] qsizetype bufferedPayloadBytesForTesting() const noexcept;
+
     signals:
         /// 取到了
         void fetched(const GyanisScribe::App::ImageFetchResult &result);
