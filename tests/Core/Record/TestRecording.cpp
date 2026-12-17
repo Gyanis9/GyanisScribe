@@ -18,11 +18,13 @@
 #include <QStringList>
 #include <QImage>
 #include <QString>
+#include <QUuid>
 #include <QtGlobal>
 
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <memory>
 #include <ranges>
@@ -807,7 +809,10 @@ TEST(FfmpegAudioCaptureEndToEnd, CapturesAReadableWavWithARealFfmpeg)
         GTEST_SKIP() << "没有 GYANISSCRIBE_FFMPEG 或 GYANISSCRIBE_AUDIO_DEVICE，这一条要真 ffmpeg 与一路真设备";
     }
 
-    const auto wav   = std::filesystem::temp_directory_path() / "GyanisScribe-audio-capture-probe.wav";
+    // 每次运行一份唯一名字：ctest 可能多进程跑，同一个固定 wav 会互相覆盖/删掉对方的文件
+    const auto probeName = std::format("GyanisScribe-audio-capture-probe-{}-{}.wav", QCoreApplication::applicationPid(),
+                                       QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
+    const auto wav       = std::filesystem::temp_directory_path() / probeName;
     const auto built = GyanisScribe::Plugins::audioCaptureArguments(device, QString(), wav);
     ASSERT_TRUE(static_cast<bool>(built)) << built.error().message;
 

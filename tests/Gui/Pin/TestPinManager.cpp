@@ -1555,16 +1555,18 @@ namespace GyanisScribe
     }
 
     /**
-     * @brief 读数用例：贴 20 张 4K 图之后进程工作集涨了多少（不断言数字）
-     * @details 结论要进 README 的「性能实测」：贴图是这类工具的常驻大头，一张 4K 图的像素就是 33MB 这个量级。
-     *          量法写死在这一处：先记一次基线，再贴 20 张 3840×2160、底色各不相同的图（真的建 20 扇贴图窗），
-     *          再记一次，报「涨了多少、平均每张多少」。它不断言数字：跑在什么机器上就报什么数。
+     * @brief 贴 20 张 4K 图：每张都上桌、逻辑尺寸与图一致，进程工作集确实按 20 张的像素量上涨
+     * @details 贴图是这类工具的常驻大头，一张 4K 图的像素就是 33MB 这个量级。先记一次工作集基线，
+     *          再贴 20 张 3840×2160、底色各不相同的图（真的建 20 扇贴图窗），最后核对管理器的账与工作集涨幅。
+     *          工作集门槛取 20 张像素量的一半：只要像素被真的持有（不共享同一份、不被提前丢弃），
+     *          读数远高于它；门槛留出系统记账抖动，又足以让「贴了等于没贴」或「共用一份缓冲」判红。
      */
     TEST_F(PinManagerFixture, ReportsTheWorkingSetAfterTwentyUltraHdPins)
     {
         constexpr int kWide  = 3840;
         constexpr int kHigh  = 2160;
         constexpr int kCount = 20;
+        constexpr std::size_t kImageBytes = static_cast<std::size_t>(kWide) * static_cast<std::size_t>(kHigh) * 4;
 
         const auto baseline = currentWorkingSetBytes();
         if (baseline == 0)
@@ -1581,10 +1583,23 @@ namespace GyanisScribe
             pins.addPin(image, QPoint(20 + index * 6, 20 + index * 6));
         }
 
+        ASSERT_EQ(pins.count(), kCount) << "贴了 20 张，登记册里的张数不对";
+        EXPECT_EQ(pins.visiblePinCount(), kCount) << "新贴的 20 张应当都在桌上";
+        for (int index = 0; index < kCount; ++index)
+        {
+            const auto *pin = pins.pinAt(index);
+            ASSERT_NE(pin, nullptr) << "第 " << index << " 张贴图不在登记册里";
+            EXPECT_EQ(pin->state().logicalSize, (QSizeF{kWide, kHigh})) << "第 " << index << " 张的逻辑尺寸没跟着原图";
+            EXPECT_GT(pin->globalRect().width(), 0) << "第 " << index << " 张在桌上没有宽度";
+            EXPECT_GT(pin->globalRect().height(), 0) << "第 " << index << " 张在桌上没有高度";
+        }
+
         const auto loaded = currentWorkingSetBytes();
         const auto growth = loaded > baseline ? loaded - baseline : 0;
         std::printf("[读数] 贴 %d 张 %d×%d 的图后进程工作集：基线 %.0f MiB → %.0f MiB（涨 %.0f MiB，每张约 %.1f MiB）%s", kCount, kWide, kHigh,
                     static_cast<double>(baseline) / (1024.0 * 1024.0), static_cast<double>(loaded) / (1024.0 * 1024.0), static_cast<double>(growth) / (1024.0 * 1024.0),
                     static_cast<double>(growth) / (1024.0 * 1024.0) / kCount, "\n");
+        EXPECT_GE(growth, static_cast<std::size_t>(kCount) * kImageBytes / 2)
+                << "贴了 20 张 4K 图，工作集只涨了 " << growth << " 字节（不到像素量的一半）：贴图像素没有各自留在内存里";
     }
 } // namespace GyanisScribe

@@ -1029,7 +1029,7 @@ TEST_F(HistoryViewFixture, ListUsesTabularFigures)
  *          搜索刷新与两轮抽干同在这一扇窗里，第二轮不再落在计时之外。
  *          窗内另挂 10ms 定时器量最大间隔，阈值取规格的 250ms（工作线程路径实测约 15ms）。
  *          解码跑在哪个线程由 DecodesThumbnailsOffTheGuiThread 直接钉住；本用例只管界面线程不被单次任务占住。
- *          机器负载把抽干拖过时限时跳过本用例并报出已完成张数，不让慢机器把整支套件判红。
+ *          60 秒内没抽干就是失败并报出已完成张数：这是解码路径的回归信号，不能当机器慢跳过（跳过等于假绿）。
  */
 TEST_F(HistoryViewFixture, ReportsTheCostOfRefreshingTwoHundredFourKHistoryEntries)
 {
@@ -1082,10 +1082,8 @@ TEST_F(HistoryViewFixture, ReportsTheCostOfRefreshingTwoHundredFourKHistoryEntri
     view->show();
     const auto windowReadyMilliseconds = firstShow.elapsed();
 
-    if (!waitForDecodeCount(*view, kEntries, kTimeoutMilliseconds))
-    {
-        GTEST_SKIP() << std::format("首屏解码在 {} 秒内只完成 {}/{} 张：机器负载过重，读数用例跳过", kTimeoutMilliseconds / 1000, view->thumbnailDecodeCountForTesting(), kEntries);
-    }
+    ASSERT_TRUE(waitForDecodeCount(*view, kEntries, kTimeoutMilliseconds))
+            << std::format("首屏解码在 {} 秒内只完成 {}/{} 张：解码没有在时限内抽干", kTimeoutMilliseconds / 1000, view->thumbnailDecodeCountForTesting(), kEntries);
     const auto firstDrainMilliseconds = firstShow.elapsed();
     EXPECT_EQ(view->thumbnailDecodeCountForTesting(), kEntries);
 
@@ -1100,11 +1098,9 @@ TEST_F(HistoryViewFixture, ReportsTheCostOfRefreshingTwoHundredFourKHistoryEntri
 
     // 缓存只留 65 张，而列表按时间倒序装填，第一轮先把最新的一批挤掉；第二轮正好补解这 135 张
     const auto expectedSecondDrain = kEntries + (kEntries - kCachedEntries);
-    if (!waitForDecodeCount(*view, expectedSecondDrain, kTimeoutMilliseconds))
-    {
-        GTEST_SKIP() << std::format("搜索刷新在 {} 秒内只补解到 {}/{} 张：机器负载过重，读数用例跳过", kTimeoutMilliseconds / 1000, view->thumbnailDecodeCountForTesting(),
-                                    expectedSecondDrain);
-    }
+    ASSERT_TRUE(waitForDecodeCount(*view, expectedSecondDrain, kTimeoutMilliseconds))
+            << std::format("搜索刷新在 {} 秒内只补解到 {}/{} 张：缓存淘汰后的补解没有在时限内抽干", kTimeoutMilliseconds / 1000,
+                           view->thumbnailDecodeCountForTesting(), expectedSecondDrain);
     const auto searchDrainMilliseconds = searchRefresh.elapsed();
 
     // 第二轮抽干是这扇窗的最后一格：到这里才停表，把搜索刷新与补解也算进最大间隔

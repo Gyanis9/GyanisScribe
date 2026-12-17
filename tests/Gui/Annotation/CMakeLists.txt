@@ -25,4 +25,5 @@ add_custom_command(TARGET TestGuiAnnotation POST_BUILD
         "$<TARGET_FILE_DIR:TestGuiAnnotation>/")
 
 include(GoogleTest)
-gtest_discover_tests(TestGuiAnnotation)
+# 真实桌面上的抓屏、前台焦点与顶层遮罩是跨进程共享资源：与 TestGuiCapture 互斥，-j 并行下才不会被对方顶掉前台
+gtest_discover_tests(TestGuiAnnotation PROPERTIES RESOURCE_LOCK desktopShared)

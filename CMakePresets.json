@@ -49,6 +49,9 @@
       "configurePreset": "debug",
       "output": {
         "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 1
       }
     },
     {
@@ -56,6 +59,9 @@
       "configurePreset": "release",
       "output": {
         "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 1
       }
     }
   ]

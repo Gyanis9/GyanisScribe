@@ -19,4 +19,6 @@ if (MSVC)
     target_compile_options(TestPluginsBarcode PRIVATE /W4 /WX)
 endif ()
 
+add_dependencies(TestPluginsBarcode DeployQtRuntime)
+
 gtest_discover_tests(TestPluginsBarcode)
