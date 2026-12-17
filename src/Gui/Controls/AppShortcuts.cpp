@@ -4,6 +4,9 @@
 #include "Core/Settings/ISettingsStore.h"
 #include "Core/Settings/SettingsKeys.h"
 
+#include <QHash>
+#include <QSet>
+
 #include <algorithm>
 #include <array>
 #include <format>
@@ -14,6 +17,46 @@ namespace GyanisScribe::Gui
 {
     namespace
     {
+        // 解析一颗键的文本并不便宜，而分派要在每次按键时按清册顺序问一圈。解析结果只由「这一档 + 存下的原文」决定，
+        // 于是按这一对记下结果：同一串原文不重复解析，读不出的那一串也只告警一次，不把日志刷屏。
+        struct ResolvedShortcut
+        {
+            Core::HotkeyCombination value;    ///< 这一档现在认的键（读不出时是默认键）
+            bool                    readable; ///< 存下的原文本身是不是一颗能用的界面按键
+        };
+
+        struct ShortcutLookupCache
+        {
+            QHash<QString, ResolvedShortcut>         resolved; ///< 键：标识 + 换行 + 存下的原文
+            QSet<QString>                            warned;   ///< 已为哪几串读不出的原文告警过
+            QHash<const AppShortcutEntry *, ResolvedShortcut> defaults; ///< 清册各档的默认键只解析一次
+        };
+
+        constexpr int kLookupCacheLimit = 128;
+
+        ShortcutLookupCache &shortcutLookupCache()
+        {
+            thread_local ShortcutLookupCache cache;
+            return cache;
+        }
+
+        QString lookupCacheKey(const AppShortcutEntry &entry, const QString &stored)
+        {
+            return QString::fromUtf8(entry.token.data(), static_cast<qsizetype>(entry.token.size())) + QLatin1Char{'\n'} + stored;
+        }
+
+        ResolvedShortcut parseDefaultShortcut(const AppShortcutEntry &entry)
+        {
+            const auto fallback = Core::HotkeyCombination::parse(entry.defaultKey);
+            if (!fallback)
+            {
+                // 清册自己写错了默认键：这里没有更下一档可回落，报出来并交回「未设」，
+                // 让那一档按键按下去没反应，也比替用户猜一颗键安全
+                Base::Logger::error(std::format("界面按键清册的默认键「{}」读不出：{}", entry.defaultKey, fallback.error().message));
+                return {Core::HotkeyCombination{}, false};
+            }
+            return {*fallback, true};
+        }
         // 可换键的界面动作。默认那颗与中文名与各自模块的分派同解：标注窗那十四档对齐 Gui::kToolTable
         // （由 TestAnnotationToolbar 的独立清单钉住），遮罩与贴图那十二颗对齐两边的按键判据。
         // 同一窗口里两档不许共用一颗键；不同窗口撞字母是常态（遮罩的 V 复制尺寸、贴图的 V 上下翻转，各管各的）
@@ -69,25 +112,48 @@ namespace GyanisScribe::Gui
 
     Core::HotkeyCombination appShortcutValue(const Core::ISettingsStore &settings, const AppShortcutEntry &entry)
     {
-        const auto fallback = Core::HotkeyCombination::parse(entry.defaultKey);
-        if (!fallback)
+        auto &cache = shortcutLookupCache();
+        auto  fallback = cache.defaults.constFind(&entry);
+        if (fallback == cache.defaults.constEnd())
         {
-            // 清册自己写错了默认键：这里没有更下一档可回落，报出来并交回「未设」，
-            // 让那一档按键按下去没反应，也比替用户猜一颗键安全
-            Base::Logger::error(std::format("界面按键清册的默认键「{}」读不出：{}", entry.defaultKey, fallback.error().message));
+            fallback = cache.defaults.insert(&entry, parseDefaultShortcut(entry));
+        }
+        if (!fallback->readable)
+        {
             return {};
         }
 
         // 默认值直接给默认按键文本：没填过与填了空串都落回这一格，不会多读一次键
         const auto stored = settings.stringValue(appShortcutKey(entry.token).toStdString(), QString::fromUtf8(entry.defaultKey.data(), static_cast<int>(entry.defaultKey.size())));
-        const auto resolved = Core::HotkeyCombination::parse(stored.toStdString());
-        if (resolved && resolved->checkUsableInWindow())
+        const auto key    = lookupCacheKey(entry, stored);
+        const auto cached = cache.resolved.constFind(key);
+        if (cached != cache.resolved.constEnd())
         {
-            return *resolved;
+            return cached->value;
         }
 
-        Base::Logger::warning(std::format("界面按键「{}」那一格填的是「{}」，读不出或不能当按键：这一档按默认键 {} 走", entry.token, stored.toStdString(), entry.defaultKey));
-        return *fallback;
+        ResolvedShortcut result{fallback->value, false};
+        const auto       resolved = Core::HotkeyCombination::parse(stored.toStdString());
+        if (resolved && resolved->checkUsableInWindow())
+        {
+            result = {*resolved, true};
+        }
+        else if (!cache.warned.contains(key))
+        {
+            // 同一串坏原文只报一次：每次按键都按清册问一圈，不去重会把日志刷成一片
+            cache.warned.insert(key);
+            Base::Logger::warning(std::format("界面按键「{}」那一格填的是「{}」，读不出或不能当按键：这一档按默认键 {} 走", entry.token, stored.toStdString(), entry.defaultKey));
+        }
+        if (cache.resolved.size() >= kLookupCacheLimit)
+        {
+            cache.resolved.clear();
+        }
+        if (cache.warned.size() >= kLookupCacheLimit)
+        {
+            cache.warned.clear();
+        }
+        cache.resolved.insert(key, result);
+        return result.value;
     }
 
     QString appShortcutText(const Core::ISettingsStore &settings, const AppShortcutEntry &entry)

@@ -15,6 +15,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QThread>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -29,6 +30,30 @@ using GyanisScribe::Gui::HotkeyEditScope;
 namespace
 {
     std::unique_ptr<QApplication> application;
+
+    /// 等窗口真正变成活动窗口：activateWindow 只是请求，桌面繁忙时一轮 processEvents 不够
+    bool activateAndWait(QWidget &window)
+    {
+        window.activateWindow();
+        for (int attempt = 0; attempt < 100 && !window.isActiveWindow(); ++attempt)
+        {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(10);
+        }
+        return window.isActiveWindow();
+    }
+
+    /// 等焦点真正落到某个控件：setFocus 也只是发出请求，桌面繁忙时一轮 processEvents 不够
+    bool focusAndWait(QWidget &widget, Qt::FocusReason reason = Qt::MouseFocusReason)
+    {
+        widget.setFocus(reason);
+        for (int attempt = 0; attempt < 100 && !widget.hasFocus(); ++attempt)
+        {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(10);
+        }
+        return widget.hasFocus();
+    }
 
     /// 录制框要真焦点才收得到 focusOut：起一份 QApplication，配置走本用例专属 INI
     class HotkeyEditFixture : public ::testing::Test
@@ -118,8 +143,7 @@ TEST_F(HotkeyEditFixture, FocusOutCancelsRecording)
     layout->addWidget(edit);
     layout->addWidget(other);
     container.show();
-    container.activateWindow();
-    QCoreApplication::processEvents();
+    ASSERT_TRUE(activateAndWait(container)) << "窗口没能拿到活动状态，焦点判据没有落点";
 
     const auto key     = GyanisScribe::Core::kHotkeyCapture;
     const auto bound   = QStringLiteral("Ctrl+Alt+A");
@@ -132,25 +156,20 @@ TEST_F(HotkeyEditFixture, FocusOutCancelsRecording)
     ASSERT_EQ(display->text(), bound);
 
     // 点一下进入录制态；焦点也要真的落上来，后面的失焦才有人收
-    edit->setFocus(Qt::MouseFocusReason);
-    QCoreApplication::processEvents();
-    ASSERT_TRUE(edit->hasFocus()) << "焦点没落到录制框，失焦判据没有落点";
+    ASSERT_TRUE(focusAndWait(*edit)) << "焦点没落到录制框，失焦判据没有落点";
     QMouseEvent press{QEvent::MouseButtonPress, QPointF{5, 5}, QPointF{5, 5}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
     QCoreApplication::sendEvent(edit, &press);
     ASSERT_TRUE(display->property("recording").toBool()) << "点一下没有进入录制态，判据没有落点";
     ASSERT_NE(display->text(), bound) << "进入录制态后还显示旧组合，用户不知道程序在等按键";
 
     // 点走别处：等于放弃这次录制
-    other->setFocus(Qt::MouseFocusReason);
-    QCoreApplication::processEvents();
+    ASSERT_TRUE(focusAndWait(*other)) << "焦点没有转走，失焦事件根本没发生";
     ASSERT_FALSE(edit->hasFocus()) << "焦点没有转走，失焦事件根本没发生";
     EXPECT_FALSE(display->property("recording").toBool()) << "失焦后仍留在录制态：下一次 Tab 回来按的键会被当成这次录制的结果";
     EXPECT_EQ(display->text(), bound) << "失焦没有恢复显示值，录制中的提示停在框里";
 
     // Tab 回来再按一个普通键：这次录制已经取消，配置不许被改写
-    edit->setFocus(Qt::TabFocusReason);
-    QCoreApplication::processEvents();
-    ASSERT_TRUE(edit->hasFocus());
+    ASSERT_TRUE(focusAndWait(*edit, Qt::TabFocusReason));
     QKeyEvent keyPress{QEvent::KeyPress, Qt::Key_K, Qt::ControlModifier};
     QCoreApplication::sendEvent(edit, &keyPress);
     QCoreApplication::processEvents();
@@ -171,8 +190,7 @@ TEST_F(HotkeyEditFixture, EscapeRestoresTheBoundValue)
     auto *edit   = new HotkeyEdit{*m_store, &container};
     layout->addWidget(edit);
     container.show();
-    container.activateWindow();
-    QCoreApplication::processEvents();
+    ASSERT_TRUE(activateAndWait(container)) << "窗口没能拿到活动状态，焦点判据没有落点";
 
     const auto key     = GyanisScribe::Core::kHotkeyCapture;
     const auto bound   = QStringLiteral("Ctrl+Alt+A");
@@ -183,9 +201,7 @@ TEST_F(HotkeyEditFixture, EscapeRestoresTheBoundValue)
     auto *display = edit->findChild<QLabel *>(QStringLiteral("hotkeyDisplay"));
     ASSERT_NE(display, nullptr) << "录制框里没有显示组合的那一格";
 
-    edit->setFocus(Qt::MouseFocusReason);
-    QCoreApplication::processEvents();
-    ASSERT_TRUE(edit->hasFocus()) << "焦点没落到录制框，按键判据没有落点";
+    ASSERT_TRUE(focusAndWait(*edit)) << "焦点没落到录制框，按键判据没有落点";
     QMouseEvent press{QEvent::MouseButtonPress, QPointF{5, 5}, QPointF{5, 5}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
     QCoreApplication::sendEvent(edit, &press);
     ASSERT_TRUE(display->property("recording").toBool()) << "点一下没有进入录制态，判据没有落点";
@@ -213,8 +229,7 @@ TEST_F(HotkeyEditFixture, FollowsTheStoredValueWhenItChangesElsewhere)
     auto *edit   = new HotkeyEdit{*m_store, &container};
     layout->addWidget(edit);
     container.show();
-    container.activateWindow();
-    QCoreApplication::processEvents();
+    ASSERT_TRUE(activateAndWait(container)) << "窗口没能拿到活动状态，焦点判据没有落点";
 
     const auto key = GyanisScribe::Core::kHotkeyCapture;
     ASSERT_TRUE(m_store->setValue(key, QStringLiteral("Ctrl+Alt+A")).has_value());
@@ -228,9 +243,7 @@ TEST_F(HotkeyEditFixture, FollowsTheStoredValueWhenItChangesElsewhere)
     EXPECT_EQ(display->text(), QStringLiteral("Ctrl+Alt+D")) << "配置在别处改了，这一格还显示旧值：用户看到的热键不是实际生效的那颗";
 
     // 点一下进入录制态；外部再改配置只更新现值，不许把「按下快捷键」的提示顶掉
-    edit->setFocus(Qt::MouseFocusReason);
-    QCoreApplication::processEvents();
-    ASSERT_TRUE(edit->hasFocus()) << "焦点没落到录制框，录制判据没有落点";
+    ASSERT_TRUE(focusAndWait(*edit)) << "焦点没落到录制框，录制判据没有落点";
     QMouseEvent press{QEvent::MouseButtonPress, QPointF{5, 5}, QPointF{5, 5}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
     QCoreApplication::sendEvent(edit, &press);
     ASSERT_TRUE(display->property("recording").toBool()) << "点一下没有进入录制态，判据没有落点";
@@ -262,8 +275,7 @@ TEST_F(HotkeyEditFixture, RolledBackCombinationStaysOnScreen)
     auto *edit   = new HotkeyEdit{*m_store, &container};
     layout->addWidget(edit);
     container.show();
-    container.activateWindow();
-    QCoreApplication::processEvents();
+    ASSERT_TRUE(activateAndWait(container)) << "窗口没能拿到活动状态，焦点判据没有落点";
 
     const auto key       = GyanisScribe::Core::kHotkeyCapture;
     const auto keyText   = QString::fromUtf8(key.data(), static_cast<int>(key.size()));
@@ -295,9 +307,7 @@ TEST_F(HotkeyEditFixture, RolledBackCombinationStaysOnScreen)
                          rollingBack = false;
                      });
 
-    edit->setFocus(Qt::MouseFocusReason);
-    QCoreApplication::processEvents();
-    ASSERT_TRUE(edit->hasFocus()) << "焦点没落到录制框，按键判据没有落点";
+    ASSERT_TRUE(focusAndWait(*edit)) << "焦点没落到录制框，按键判据没有落点";
     QMouseEvent press{QEvent::MouseButtonPress, QPointF{5, 5}, QPointF{5, 5}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
     QCoreApplication::sendEvent(edit, &press);
     ASSERT_TRUE(display->property("recording").toBool()) << "点一下没有进入录制态，判据没有落点";
@@ -323,8 +333,7 @@ TEST_F(HotkeyEditFixture, ClearBindingFallsBackToTheDefaultText)
     auto *edit   = new HotkeyEdit{*m_store, &container};
     layout->addWidget(edit);
     container.show();
-    container.activateWindow();
-    QCoreApplication::processEvents();
+    ASSERT_TRUE(activateAndWait(container)) << "窗口没能拿到活动状态，焦点判据没有落点";
 
     const auto key      = GyanisScribe::Core::kHotkeyCapture;
     const auto bound    = QStringLiteral("Ctrl+Alt+Q");
@@ -356,8 +365,7 @@ TEST_F(HotkeyEditFixture, DisplayPaintsRecordingAndDisabledFillRoles)
     edit->setGeometry(0, 0, 320, 60);
     container.resize(320, 60);
     container.show();
-    container.activateWindow();
-    QCoreApplication::processEvents();
+    ASSERT_TRUE(activateAndWait(container)) << "窗口没能拿到活动状态，焦点判据没有落点";
 
     auto *display = edit->findChild<QLabel *>(QStringLiteral("hotkeyDisplay"));
     ASSERT_NE(display, nullptr) << "录制框里没有显示组合的那一格";
@@ -415,8 +423,7 @@ TEST_F(HotkeyEditFixture, HighContrastKeepsTheRecordingAccentEdge)
     edit->setGeometry(0, 0, 320, 60);
     container.resize(320, 60);
     container.show();
-    container.activateWindow();
-    QCoreApplication::processEvents();
+    ASSERT_TRUE(activateAndWait(container)) << "窗口没能拿到活动状态，焦点判据没有落点";
 
     auto *display = edit->findChild<QLabel *>(QStringLiteral("hotkeyDisplay"));
     ASSERT_NE(display, nullptr) << "录制框里没有显示组合的那一格";
@@ -447,8 +454,7 @@ TEST_F(HotkeyEditFixture, RejectedCombinationRestoresTheBoundValue)
     auto *edit   = new HotkeyEdit{*m_store, &container};
     layout->addWidget(edit);
     container.show();
-    container.activateWindow();
-    QCoreApplication::processEvents();
+    ASSERT_TRUE(activateAndWait(container)) << "窗口没能拿到活动状态，焦点判据没有落点";
 
     const auto key     = GyanisScribe::Core::kHotkeyCapture;
     const auto bound   = QStringLiteral("Ctrl+Alt+A");
@@ -459,9 +465,7 @@ TEST_F(HotkeyEditFixture, RejectedCombinationRestoresTheBoundValue)
     auto *display = edit->findChild<QLabel *>(QStringLiteral("hotkeyDisplay"));
     ASSERT_NE(display, nullptr) << "录制框里没有显示组合的那一格";
 
-    edit->setFocus(Qt::MouseFocusReason);
-    QCoreApplication::processEvents();
-    ASSERT_TRUE(edit->hasFocus()) << "焦点没落到录制框，按键判据没有落点";
+    ASSERT_TRUE(focusAndWait(*edit)) << "焦点没落到录制框，按键判据没有落点";
     QMouseEvent press{QEvent::MouseButtonPress, QPointF{5, 5}, QPointF{5, 5}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
     QCoreApplication::sendEvent(edit, &press);
     ASSERT_TRUE(display->property("recording").toBool()) << "点一下没有进入录制态，判据没有落点";
@@ -474,4 +478,47 @@ TEST_F(HotkeyEditFixture, RejectedCombinationRestoresTheBoundValue)
     EXPECT_FALSE(display->property("recording").toBool()) << "被拒之后仍留在录制态";
     EXPECT_EQ(display->text(), bound) << "被拒的组合留在了框里，看起来像是改成功了";
     EXPECT_EQ(m_store->stringValue(key, QStringLiteral("missing")), bound) << "被拒的组合写进了配置";
+}
+
+/**
+ * @brief 钉住 Key_unknown 不会被当成可绑定按键收进配置
+ * @details 原生事件里未识别的键会带 Key_unknown；它既不是修饰键也不是可录的按键，
+ *          录下来存进配置后永远录不回。
+ */
+TEST(HotkeyEditMapping, UnknownKeyIsNotBindable)
+{
+    EXPECT_FALSE(editableKeyFromEvent(Qt::Key_unknown).has_value());
+}
+
+/**
+ * @brief 钉住同一格改绑到另一项后只跟随新项的设置变化，旧项变化不再改写显示
+ * @details bindTo 每次都会 connect valueChanged；不先断开旧连接的话，改绑后旧键的变化
+ *          仍会落到这一格上，显示被另一项的值覆盖。
+ */
+TEST_F(HotkeyEditFixture, RebindingStopsFollowingThePreviousKey)
+{
+    HotkeyEdit edit{*m_store};
+    auto      *display = edit.findChild<QLabel *>(QStringLiteral("hotkeyDisplay"));
+    ASSERT_NE(display, nullptr);
+
+    const auto firstKey  = GyanisScribe::Core::kHotkeyCapture;
+    const auto secondKey = GyanisScribe::Core::kHotkeyRecord;
+    ASSERT_TRUE(m_store->setValue(firstKey, QStringLiteral("Ctrl+Alt+A")).has_value());
+    ASSERT_TRUE(m_store->setValue(secondKey, QStringLiteral("Ctrl+Alt+R")).has_value());
+
+    edit.bindTo(firstKey, QStringLiteral("截图"), QStringLiteral("Ctrl+Alt+A"), HotkeyEditScope::Global);
+    EXPECT_EQ(display->text(), QStringLiteral("Ctrl+Alt+A"));
+
+    edit.bindTo(secondKey, QStringLiteral("录屏"), QStringLiteral("Ctrl+Alt+R"), HotkeyEditScope::Global);
+    EXPECT_EQ(display->text(), QStringLiteral("Ctrl+Alt+R"));
+
+    // 改旧键：这一格已经绑到录屏，不该再跟着截图走
+    ASSERT_TRUE(m_store->setValue(firstKey, QStringLiteral("Ctrl+Alt+B")).has_value());
+    QCoreApplication::processEvents();
+    EXPECT_EQ(display->text(), QStringLiteral("Ctrl+Alt+R")) << "改绑后仍被旧项的设置变化改写";
+
+    // 改新键：仍然要实时跟随
+    ASSERT_TRUE(m_store->setValue(secondKey, QStringLiteral("Ctrl+Alt+G")).has_value());
+    QCoreApplication::processEvents();
+    EXPECT_EQ(display->text(), QStringLiteral("Ctrl+Alt+G")) << "改绑后不再跟随新项的变化";
 }

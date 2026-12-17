@@ -29,6 +29,8 @@ namespace GyanisScribe::Gui
             case Qt::Key_CapsLock:
             case Qt::Key_NumLock:
             case Qt::Key_ScrollLock:
+            // Key_unknown 不是一颗可绑定的键：原生事件里未识别的键会落到这里，存进配置后永远录不回
+            case Qt::Key_unknown:
                 return {};
             default:
                 break;
@@ -65,6 +67,11 @@ namespace GyanisScribe::Gui
 
     void HotkeyEdit::bindTo(const std::string_view key, const QString &title, const QString &defaultText, const HotkeyEditScope scope)
     {
+        // 同一格被改绑到另一项：先断开上一项的订阅，否则旧键变化仍会改写这一格的显示
+        if (m_settingsConnection)
+        {
+            QObject::disconnect(m_settingsConnection);
+        }
         m_key         = std::string{key};
         m_scope       = scope;
         m_defaultText = defaultText;
@@ -77,7 +84,7 @@ namespace GyanisScribe::Gui
                                                     : GyanisScribe::Base::uiText("%1 的应用内快捷键。点击此输入框后按下所需按键；允许使用单键；按 Esc 取消。").arg(title));
 
         // 外部改了同一项（恢复的旧组合写回、导入配置）时跟着变：设置页开着的时候本来就该实时刷新
-        QObject::connect(&m_settings, &Core::ISettingsStore::valueChanged, this,
+        m_settingsConnection = QObject::connect(&m_settings, &Core::ISettingsStore::valueChanged, this,
                          [this](const QString &changedKey)
                          {
                              if (changedKey != QString::fromStdString(m_key))

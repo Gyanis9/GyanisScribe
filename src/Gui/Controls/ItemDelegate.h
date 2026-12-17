@@ -37,6 +37,8 @@ namespace GyanisScribe::Gui
          *          并把 HighlightedText 对齐正文色，基类只落文字与图标，不再叠一层方角选中底，
          *          样式表不在时也不会用浅色选中文字压在 accentSoft 上；
          *          未选中也未悬停时不铺底，列表容器或宿主底原样露出来
+         * @note 交回基类前会去掉 Selected 与 MouseOver 状态：Qt 6.12 的 Windows11 风格忽略
+         *       Highlight 画刷，会另绘一层选中指示盖住这里的底与竖条
          * @param painter 目标画家
          * @param option 项的绘制参数，含矩形与状态
          * @param index 项在模型里的下标

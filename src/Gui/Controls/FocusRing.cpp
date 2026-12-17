@@ -147,6 +147,20 @@ namespace GyanisScribe::Gui
         setStyleSheet(QStringLiteral("background: transparent;"));
     }
 
+    void FocusRingOverlay::retarget(QWidget *target, const FocusRingStyle style, const bool indicatorOnly, const ThemePalette &palette, QWidget *parent)
+    {
+        hide();
+        if (parentWidget() != parent)
+        {
+            setParent(parent);
+        }
+        m_target        = target;
+        m_style         = style;
+        m_indicatorOnly = indicatorOnly;
+        m_palette       = palette;
+        update();
+    }
+
     void FocusRingOverlay::setPalette(const ThemePalette &palette)
     {
         m_palette = palette;
@@ -218,9 +232,17 @@ namespace GyanisScribe::Gui
 
     FocusRingController::~FocusRingController()
     {
-        // 收尾阶段不再跑事件循环，deleteLater 不会执行；直接删掉仍活着的覆盖层
-        delete m_ring.data();
+        // 覆盖层不挂在控制器下，收尾阶段也不再跑事件循环；直接删掉仍活着的两块
+        if (m_ring != nullptr)
+        {
+            delete m_ring.data();
+        }
+        if (m_spare != nullptr)
+        {
+            delete m_spare.data();
+        }
         m_ring   = nullptr;
+        m_spare  = nullptr;
         m_target = nullptr;
     }
 
@@ -317,11 +339,25 @@ namespace GyanisScribe::Gui
             return;
         }
 
-        auto *overlay = new FocusRingOverlay{spec.widget, spec.style, spec.indicatorOnly, m_palette(), host};
-        m_target      = spec.widget;
-        m_ring        = overlay;
+        FocusRingOverlay *overlay = nullptr;
+        if (m_spare != nullptr)
+        {
+            overlay = m_spare.data();
+            m_spare = nullptr;
+            overlay->retarget(spec.widget, spec.style, spec.indicatorOnly, m_palette(), host);
+        }
+        else
+        {
+            overlay = new FocusRingOverlay{spec.widget, spec.style, spec.indicatorOnly, m_palette(), host};
+        }
+        m_target = spec.widget;
+        m_ring   = overlay;
         // 目标先于宿主销毁时，覆盖层跟着退场；宿主先销毁时 Qt 会把它一起带走
-        QObject::connect(spec.widget, &QObject::destroyed, overlay, &QObject::deleteLater);
+        if (m_targetConnection)
+        {
+            QObject::disconnect(m_targetConnection);
+        }
+        m_targetConnection = QObject::connect(spec.widget, &QObject::destroyed, overlay, &QObject::deleteLater);
         overlay->syncGeometry();
         if (spec.widget->isVisible())
         {
@@ -332,10 +368,23 @@ namespace GyanisScribe::Gui
 
     void FocusRingController::hideRing()
     {
+        if (m_targetConnection)
+        {
+            QObject::disconnect(m_targetConnection);
+            m_targetConnection = QMetaObject::Connection{};
+        }
         if (m_ring != nullptr)
         {
-            m_ring->hide();
-            m_ring->deleteLater();
+            FocusRingOverlay *overlay = m_ring.data();
+            overlay->hide();
+            // 覆盖层是纯画布，没有按目标缓存的状态：失焦后脱离组件树留作下一轮复用，不再 deleteLater；
+            // 挂在宿主下会被 findChildren 之类的扫描当成仍在显示的环，宿主也可能先于它销毁
+            overlay->setParent(nullptr);
+            if (m_spare != nullptr && m_spare != overlay)
+            {
+                m_spare->deleteLater();
+            }
+            m_spare = overlay;
         }
         m_ring   = nullptr;
         m_target = nullptr;

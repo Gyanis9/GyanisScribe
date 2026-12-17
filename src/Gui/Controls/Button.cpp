@@ -12,6 +12,9 @@
 #include <QStyleOptionButton>
 #include <QStyleOptionToolButton>
 
+#include <algorithm>
+#include <cmath>
+
 namespace GyanisScribe::Gui
 {
     namespace
@@ -28,15 +31,41 @@ namespace GyanisScribe::Gui
         }
 
         /**
+         * @brief sRGB 通道的线性化亮度分量（WCAG 相对亮度定义）
+         * @param channel 0..255 的通道值
+         * @return 0..1 的线性亮度
+         */
+        double linearChannel(const int channel)
+        {
+            const double scaled = static_cast<double>(channel) / 255.0;
+            return scaled <= 0.04045 ? scaled / 12.92 : std::pow((scaled + 0.055) / 1.055, 2.4);
+        }
+
+        /**
+         * @brief 两种颜色之间的 WCAG 对比度
+         * @param left 颜色一
+         * @param right 颜色二
+         * @return 1..21 的对比度
+         */
+        double contrastRatio(const QColor &left, const QColor &right)
+        {
+            const double first  = 0.2126 * linearChannel(left.red()) + 0.7152 * linearChannel(left.green()) + 0.0722 * linearChannel(left.blue());
+            const double second = 0.2126 * linearChannel(right.red()) + 0.7152 * linearChannel(right.green()) + 0.0722 * linearChannel(right.blue());
+            return (std::max(first, second) + 0.05) / (std::min(first, second) + 0.05);
+        }
+
+        /**
          * @brief 色板底上读得出来的标签色
          * @param color 色板底色
-         * @return 亮底给近黑，暗底给白色
-         * @note 亮度按 BT.601 的三通道权重算，0.55 是白色与近黑的分界
+         * @return 白色与近黑两者里对比度更高的那一个
+         * @note 按 WCAG AA 的对比度取色而不是按某个亮度阈值：中亮度底色（如灰蓝）用 BT.601
+         *          阈值会选到对比度不足 4.5:1 的白字，按对比度直接挑才在所有底色上最可读
          */
         QColor swatchLabelColor(const QColor &color)
         {
-            const auto luminance = 0.299 * color.redF() + 0.587 * color.greenF() + 0.114 * color.blueF();
-            return luminance >= 0.55 ? QColor{0x14, 0x14, 0x12} : QColor{Qt::white};
+            const QColor nearBlack{0x14, 0x14, 0x12};
+            const QColor white{Qt::white};
+            return contrastRatio(nearBlack, color) >= contrastRatio(white, color) ? nearBlack : white;
         }
     } // namespace
 

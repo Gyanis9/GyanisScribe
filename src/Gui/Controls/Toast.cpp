@@ -185,23 +185,6 @@ namespace GyanisScribe::Gui
             // 名称是给读屏与自动化测试的：一个没有名字的顶层窗在辅助技术里就是一块空白
             setAccessibleName(GyanisScribe::Base::uiText("提示"));
 
-            // 每 100ms 看一次光标是否还在气泡上；子控件与关闭按钮都算在矩形内
-            m_hoverTimer.setInterval(100);
-            QObject::connect(&m_hoverTimer, &QTimer::timeout, this,
-                             [this]
-                             {
-                                 const bool inside = rect().contains(mapFromGlobal(QCursor::pos()));
-                                 if (inside == m_hovered)
-                                 {
-                                     return;
-                                 }
-                                 m_hovered = inside;
-                                 if (m_hoverHandler)
-                                 {
-                                     m_hoverHandler(inside);
-                                 }
-                             });
-
             auto *layout = new QHBoxLayout{this};
             // 视觉内边距 16/12：图标自带 6px 留白，外边距与间距里扣掉，图标与文字之间仍是 8px
             layout->setContentsMargins(16 - SpringIcon::kMargin, 12 - SpringIcon::kMargin, 16, 12);
@@ -211,6 +194,7 @@ namespace GyanisScribe::Gui
 
             auto *textColumn   = new QWidget{this};
             auto *columnLayout = new QVBoxLayout{textColumn};
+            m_columnLayout     = columnLayout;
             // 卡片底色与描边只画在气泡上，文字列保持透明
             textColumn->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
             columnLayout->setSpacing(0);
@@ -239,9 +223,6 @@ namespace GyanisScribe::Gui
             m_body->setWordWrap(true);
             m_body->setTextInteractionFlags(Qt::TextSelectableByMouse);
             m_body->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-            const QFont font = m_body->font();
-            // em 高取真实像素字号；QFontMetrics::height() 是行距，会把 -0.125em 的契约撑大
-            m_iconTextPad = iconTextTopPad(static_cast<int>(IconSize::Medium), QFontMetrics{font}.ascent(), QFontInfo{font}.pixelSize(), SpringIcon::kMargin);
 
             m_footer = new QLabel{textColumn};
             m_footer->setObjectName(QStringLiteral("pageHint"));
@@ -251,10 +232,10 @@ namespace GyanisScribe::Gui
             m_footer->setContentsMargins(0, 8, 0, 0);
             m_footer->setVisible(false);
 
-            columnLayout->setContentsMargins(0, m_iconTextPad, 0, 0);
             columnLayout->addWidget(m_titleRow);
             columnLayout->addWidget(m_body);
             columnLayout->addWidget(m_footer);
+            refreshIconTextPad();
 
             layout->addWidget(m_icon, 0, Qt::AlignTop);
             layout->addWidget(textColumn, 1);
@@ -276,16 +257,19 @@ namespace GyanisScribe::Gui
             m_iconDevicePixelRatio = devicePixelRatio;
 
             const bool isCard = card.has_value();
-            m_titleRow->setVisible(isCard);
-            m_title->setText(isCard ? card->title : QString{});
+            // 空标题整行（含关闭按钮）都不画：它们挂在标题行里，见 ToastCard 的契约
+            const bool hasTitle = isCard && !card->title.isEmpty();
+            m_titleRow->setVisible(hasTitle);
+            m_title->setText(hasTitle ? card->title : QString{});
             m_body->setText(isCard ? card->lines.join(QChar{u'\n'}) : text);
             m_body->setVisible(isCard ? !card->lines.isEmpty() : !text.isEmpty());
             m_footer->setText(isCard ? card->footer : QString{});
             m_footer->setVisible(isCard && !card->footer.isEmpty());
-            m_close->setVisible(isCard);
+            m_close->setVisible(hasTitle);
 
             // 图标跟着种类换：颜色一样时，认图形比认文字快
             refreshIcon();
+            refreshIconTextPad();
             setAccessibleDescription(currentText());
         }
 
@@ -312,12 +296,13 @@ namespace GyanisScribe::Gui
         void playEnter(const QPoint &target)
         {
             stopMotion();
-            m_hovered = false;
-            m_hoverTimer.start();
+            m_exiting = false;
+            setHovered(false);
             if (!animationsEnabled())
             {
                 move(target);
                 setWindowOpacity(1.0);
+                syncHoverFromCursor();
                 return;
             }
 
@@ -341,6 +326,12 @@ namespace GyanisScribe::Gui
             group->addAnimation(slide);
             group->addAnimation(fade);
             m_motion = group;
+            // 气泡滑入时可能从静止的光标下方经过：只在入场动画的每一帧核对一次光标，不轮询
+            QObject::connect(slide, &QPropertyAnimation::valueChanged, this,
+                             [this](const QVariant &)
+                             {
+                                 syncHoverFromCursor();
+                             });
             group->start();
         }
 
@@ -350,7 +341,9 @@ namespace GyanisScribe::Gui
         void playExit()
         {
             stopMotion();
-            m_hoverTimer.stop();
+            // 出场后不再把悬停变化报给 Toast：否则恢复悬停会重新武装已到期的隐藏定时器
+            m_exiting = true;
+            setHovered(false);
             if (!animationsEnabled())
             {
                 hide();
@@ -392,6 +385,18 @@ namespace GyanisScribe::Gui
             update();
         }
 
+        /// 按此刻正文标签的字体重算文字列上边距：主题换字体后图标与首行基线不能错位
+        void refreshIconTextPad()
+        {
+            const QFont font = m_body->font();
+            // em 高取真实像素字号；QFontMetrics::height() 是行距，会把 -0.125em 的契约撑大
+            m_iconTextPad = iconTextTopPad(static_cast<int>(IconSize::Medium), QFontMetrics{font}.ascent(), QFontInfo{font}.pixelSize(), SpringIcon::kMargin);
+            if (m_columnLayout != nullptr)
+            {
+                m_columnLayout->setContentsMargins(0, m_iconTextPad, 0, 0);
+            }
+        }
+
         [[nodiscard]] QString currentText() const
         {
             QStringList parts;
@@ -426,15 +431,32 @@ namespace GyanisScribe::Gui
         }
 
     protected:
+        /**
+         * @brief 事件驱动悬停：进入置为悬停，离开时若光标仍在子控件上就保持悬停
+         * @details 子控件与关闭按钮都算在气泡矩形内；离开到子控件会先收到 Leave，
+         *          再用光标位置确认是否真的移出了整个气泡。
+         */
+        bool event(QEvent *event) override
+        {
+            if (event->type() == QEvent::Enter)
+            {
+                setHovered(true);
+            } else if (event->type() == QEvent::Leave)
+            {
+                syncHoverFromCursor();
+            }
+            return QWidget::event(event);
+        }
+
         void showEvent(QShowEvent *event) override
         {
             QWidget::showEvent(event);
-            m_hoverTimer.start();
+            syncHoverFromCursor();
         }
 
         void hideEvent(QHideEvent *event) override
         {
-            m_hoverTimer.stop();
+            setHovered(false);
             QWidget::hideEvent(event);
         }
 
@@ -451,6 +473,30 @@ namespace GyanisScribe::Gui
         }
 
     private:
+        /// 更新悬停态并只在变化时通知 Toast 暂停/恢复倒计时
+        void setHovered(const bool hovered)
+        {
+            if (m_hovered == hovered)
+            {
+                return;
+            }
+            m_hovered = hovered;
+            if (!m_exiting && m_hoverHandler)
+            {
+                m_hoverHandler(hovered);
+            }
+        }
+
+        /// 按当前全局光标位置核对悬停：入场滑动中经过光标、或在子控件与气泡之间移动时都靠它
+        void syncHoverFromCursor()
+        {
+            if (!isVisible())
+            {
+                return;
+            }
+            setHovered(rect().contains(mapFromGlobal(QCursor::pos())));
+        }
+
         /// 停掉正在跑的入场/出场并回到可再次入场的不透明态
         void stopMotion()
         {
@@ -470,14 +516,15 @@ namespace GyanisScribe::Gui
         QLabel                    *m_body     = nullptr;       ///< 提示正文
         QLabel                    *m_footer   = nullptr;       ///< 卡片脚注
         ToolButton                *m_close    = nullptr;       ///< 卡片关闭按钮
+        QVBoxLayout               *m_columnLayout = nullptr;   ///< 图标右侧的文字列布局，上边距随字体重算
         ToastKind                  m_kind     = ToastKind::Information; ///< 当前提示的种类
         QColor                     m_iconTint;                        ///< 当前图标的描边色，等于该条提示的语义色
         qreal                      m_iconDevicePixelRatio = 1.0;      ///< 图标位图的目标倍比
         int                        m_iconTextPad = 0;                 ///< 文字列的上边距，按标签真实字体算出
         ThemePalette               m_currentPalette{};                ///< 当前主题的语义色，由 Toast 在显示前灌进来
-        QTimer                     m_hoverTimer;                      ///< 100ms 一次的悬停检查
         std::function<void(bool)>  m_hoverHandler;                    ///< 悬停变化回调，由 Toast 注入
         bool                       m_hovered = false;                 ///< 光标此刻是否在气泡内
+        bool                       m_exiting = false;                 ///< 正在出场：悬停变化不再通知 Toast
         QParallelAnimationGroup   *m_motion  = nullptr;               ///< 入场/出场动画组
     };
 
@@ -502,6 +549,7 @@ namespace GyanisScribe::Gui
                              {
                                  m_bubble->setPalette(m_theme.palette());
                                  m_bubble->refreshIcon();
+                                 m_bubble->refreshIconTextPad();
                              }
                          });
     }

@@ -154,6 +154,7 @@ namespace GyanisScribe::Gui
         void setRecordingState(bool recording);
 
         Core::ISettingsStore &m_settings;                          ///< 配置存储，不拥有
+        QMetaObject::Connection m_settingsConnection;              ///< 当前绑定对 valueChanged 的订阅；改绑前先断开
         std::string           m_key;                               ///< 绑定的配置键名
         HotkeyEditScope       m_scope   = HotkeyEditScope::Global; ///< 这一格录下来的键归哪一档
         SurfaceLabel         *m_display = nullptr;                 ///< 显示组合文本的标签，也是录制状态的提示位

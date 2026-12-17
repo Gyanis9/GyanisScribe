@@ -176,3 +176,33 @@ TEST(MessageDialog, InformClosesOnItsOnlyButton)
 
     EXPECT_TRUE(clicked) << "inform 没等到按钮就返回了，弹窗可能没起来";
 }
+
+/**
+ * @brief 钉住对话框标题的半粗字重来自角色规格，主题刷新重放后不会掉回正文的 400
+ * @details 手工在标题上 setWeight(DemiBold) 会在 reapplyTextRole 时被正文角色覆盖；
+ *          标题必须是一个能重放字重的角色，且字号仍与正文同档。
+ */
+TEST(MessageDialog, TitleKeepsItsDemiBoldWeightWhenTheThemeReplays)
+{
+    GyanisScribe::Gui::MessageDialog dialog{makeRequest(false)};
+    auto                           *title = dialog.findChild<QLabel *>(QStringLiteral("messageDialogTitle"));
+    auto                           *body  = dialog.findChild<QLabel *>(QStringLiteral("messageDialogBody"));
+    ASSERT_NE(title, nullptr);
+    ASSERT_NE(body, nullptr);
+
+    EXPECT_EQ(static_cast<int>(title->font().weight()), 600) << "标题起始字重不是半粗";
+    EXPECT_EQ(title->font().pointSize(), body->font().pointSize()) << "标题字号不该比正文大一档";
+    EXPECT_EQ(static_cast<int>(body->font().weight()), 400);
+
+    // 模拟 ThemeManager::refresh 对每个控件做的事：切档后重放角色
+    for (const auto kind : {GyanisScribe::Gui::ThemeKind::Dark, GyanisScribe::Gui::ThemeKind::Light, GyanisScribe::Gui::ThemeKind::HighContrast})
+    {
+        GyanisScribe::Gui::setTextThemeKind(kind);
+        GyanisScribe::Gui::reapplyTextRole(*title);
+        GyanisScribe::Gui::reapplyTextRole(*body);
+        EXPECT_EQ(static_cast<int>(title->font().weight()), 600) << "主题重放把标题的半粗覆盖回了正文的字重";
+        EXPECT_EQ(title->font().pointSize(), body->font().pointSize());
+        EXPECT_EQ(static_cast<int>(body->font().weight()), 400);
+    }
+    GyanisScribe::Gui::setTextThemeKind(GyanisScribe::Gui::ThemeKind::Light);
+}

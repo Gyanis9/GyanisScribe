@@ -43,14 +43,12 @@ namespace GyanisScribe::Gui
         root->setContentsMargins(kSpacingLarge, kSpacingLarge, kSpacingLarge, kSpacingLarge);
         root->setSpacing(kSpacingMedium);
 
-        // 标题走 DemiBold 而不是 Bold：中文在 Bold 下会糊成一团，字号仍留在正文档
+        // 标题走 DialogTitle：半粗（不是 Bold，中文在 Bold 下会糊成一团），字号仍留在正文档；
+        // 字重由角色规格给出，主题刷新重放后不会丢
         auto *title = new QLabel{request.title, panel};
         title->setObjectName(QStringLiteral("messageDialogTitle"));
         title->setWordWrap(true);
-        applyTextRole(*title, TextRole::Body);
-        auto titleFont = title->font();
-        titleFont.setWeight(QFont::DemiBold);
-        title->setFont(titleFont);
+        applyTextRole(*title, TextRole::DialogTitle);
         root->addWidget(title);
 
         auto *body = new QLabel{request.body, panel};

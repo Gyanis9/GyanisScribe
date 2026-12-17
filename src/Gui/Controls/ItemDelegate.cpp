@@ -4,6 +4,7 @@
 #include "Gui/Theme/CornerStyle.h"
 #include "Gui/Theme/DesignTokens.h"
 
+#include <QAbstractItemView>
 #include <QPainter>
 #include <QPen>
 
@@ -46,6 +47,9 @@ namespace GyanisScribe::Gui
         opt.palette.setColor(QPalette::HighlightedText, opt.palette.color(QPalette::Text));
         // 选中底已经画过：把 Highlight 画刷清空，基类才不会在圆角底上再补一块方角
         opt.palette.setBrush(QPalette::Highlight, Qt::NoBrush);
+        // ponytail: Windows11 风格会忽略空 Highlight 画刷，自己再画一层选中指示盖住竖条；
+        // 去掉选中/悬停状态让基类只落文字与图标（底与竖条上面已画完）。
+        opt.state &= ~(QStyle::State_Selected | QStyle::State_MouseOver);
         QStyledItemDelegate::paint(painter, opt, index);
     }
 
@@ -56,6 +60,11 @@ namespace GyanisScribe::Gui
             return;
         }
         m_selectionBarVisible = visible;
+        // 视图直接调用本方法时也要重画；挂在视图上时委托的父对象就是该视图
+        if (auto *view = qobject_cast<QAbstractItemView *>(parent()))
+        {
+            view->viewport()->update();
+        }
     }
 
     void ItemDelegate::prepareOption(QStyleOptionViewItem &option, const QModelIndex &index) const

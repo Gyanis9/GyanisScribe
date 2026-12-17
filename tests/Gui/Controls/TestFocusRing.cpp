@@ -465,3 +465,57 @@ TEST_F(FocusRingFixture, ThemeChangeRingsAndUnringsTheFocusedWidget)
     flushDeferredDeletes();
     EXPECT_EQ(host.findChildren<FocusRingOverlay *>().size(), 1) << "从高对比度切到深色后没给当前焦点补环";
 }
+
+/**
+ * @brief 钉住焦点环覆盖层在失焦、换目标与切档后复用同一块画布
+ * @details 旧实现每次聚焦都 new 一个覆盖层并在收起时 deleteLater：同一窗口里轮流聚焦
+ *          只会不断分配回收。这里记下首个覆盖层的指针，焦点换到第二个输入框、失焦再回来、
+ *          切高对比度再切回来，宿主下能找到的那一枚必须始终是同一个指针，且几何跟着新目标。
+ */
+TEST_F(FocusRingFixture, FocusRingOverlayIsReusedAcrossTargetsAndThemeRoundTrip)
+{
+    QWidget host;
+    host.setStyleSheet(QStringLiteral("background-color: #FCFCFB;"));
+    host.resize(260, 120);
+    auto *first = new QLineEdit{&host};
+    first->setGeometry(30, 20, 180, 32);
+    auto *second = new QLineEdit{&host};
+    second->setGeometry(30, 70, 140, 32);
+    host.show();
+    first->setFocus();
+    QCoreApplication::processEvents();
+
+    auto rings = host.findChildren<FocusRingOverlay *>();
+    ASSERT_EQ(rings.size(), 1);
+    FocusRingOverlay *overlay = rings.first();
+    EXPECT_EQ(overlay->geometry(), (QRect{24, 14, 192, 44})) << "首个目标外的环几何不对";
+
+    second->setFocus();
+    QCoreApplication::processEvents();
+    rings = host.findChildren<FocusRingOverlay *>();
+    ASSERT_EQ(rings.size(), 1);
+    EXPECT_EQ(rings.first(), overlay) << "换焦点目标时又分配了一枚新覆盖层";
+    EXPECT_EQ(overlay->geometry(), (QRect{24, 64, 152, 44})) << "复用的覆盖层没跟到新目标";
+
+    second->clearFocus();
+    flushDeferredDeletes();
+    EXPECT_EQ(host.findChildren<FocusRingOverlay *>().size(), 0) << "失焦后覆盖层还挂在宿主下";
+
+    first->setFocus();
+    QCoreApplication::processEvents();
+    rings = host.findChildren<FocusRingOverlay *>();
+    ASSERT_EQ(rings.size(), 1);
+    EXPECT_EQ(rings.first(), overlay) << "再次聚焦时没有复用失焦时留下的画布";
+    EXPECT_EQ(overlay->geometry(), (QRect{24, 14, 192, 44}));
+
+    m_controller->setThemeKind(ThemeKind::HighContrast);
+    flushDeferredDeletes();
+    EXPECT_EQ(host.findChildren<FocusRingOverlay *>().size(), 0) << "切到高对比度后覆盖层没撤掉";
+
+    m_controller->setThemeKind(ThemeKind::Light);
+    flushDeferredDeletes();
+    rings = host.findChildren<FocusRingOverlay *>();
+    ASSERT_EQ(rings.size(), 1);
+    EXPECT_EQ(rings.first(), overlay) << "从高对比度切回来时又分配了一枚新覆盖层";
+    EXPECT_EQ(overlay->geometry(), (QRect{24, 14, 192, 44}));
+}

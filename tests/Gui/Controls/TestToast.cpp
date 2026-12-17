@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QColor>
 #include <QCoreApplication>
+#include <QCursor>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QEventLoop>
@@ -28,6 +29,7 @@
 #include <QToolButton>
 #include <QWidget>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -506,4 +508,107 @@ TEST_F(ToastFixture, CardCloseIconFollowsTheme)
     ASSERT_TRUE(theme().setTheme(ThemeKind::Dark).has_value());
     QApplication::processEvents();
     EXPECT_EQ(dominantIconColor(close), kDarkPalette.icon);
+}
+
+/**
+ * @brief 钉住卡片标题为空时整条标题行连同关闭按钮都不画
+ * @details ToastCard 的契约写明三格都可空，title 空时挂在标题行里的关闭按钮一起收掉。
+ *          旧实现只看 isCard 就显示标题行，空标题卡片右上角会多出一个无名可点的叉，
+ *          读屏描述也混进关闭提示。这里只给正文行，要求标题不可见、关闭按钮不可见，
+ *          可读文本只剩正文。
+ */
+TEST_F(ToastFixture, CardWithEmptyTitleHidesTheTitleRowAndCloseButton)
+{
+    ToastCard card;
+    card.title  = QString{};
+    card.lines  = {QStringLiteral("只剩正文"), QStringLiteral("第二行")};
+    card.footer = QStringLiteral("脚注仍在");
+    toast().showCard(card, ToastKind::Information);
+
+    QWidget *bubble = visibleToastBubble();
+    ASSERT_NE(bubble, nullptr);
+    auto *title = bubble->findChild<QLabel *>(QStringLiteral("toastTitle"));
+    auto *body  = bubble->findChild<QLabel *>(QStringLiteral("toastBody"));
+    auto *close = bubble->findChild<QToolButton *>(QStringLiteral("toastClose"));
+    ASSERT_NE(body, nullptr);
+    EXPECT_TRUE(title == nullptr || (!title->isVisible() && title->text().isEmpty())) << "空标题还占着标题行";
+    EXPECT_TRUE(close == nullptr || !close->isVisible()) << "空标题卡片还留着关闭按钮";
+    EXPECT_TRUE(body->isVisible());
+    EXPECT_EQ(body->text(), card.lines.join(QChar{u'\n'}));
+    EXPECT_TRUE(bubble->accessibleDescription().contains(QStringLiteral("只剩正文")));
+    EXPECT_TRUE(bubble->accessibleDescription().contains(QStringLiteral("脚注仍在")));
+    EXPECT_FALSE(bubble->accessibleDescription().contains(QStringLiteral("关闭")));
+}
+
+/**
+ * @brief 钉住悬停暂停/恢复由气泡的进入离开事件驱动
+ * @details 旧实现靠 100ms 一次的 QTimer 轮询全局光标位置。这里不跑轮询定时器（动画已关），
+ *          只给气泡送 Enter/Leave：Enter 后过了期限仍必须可见，Leave 后才按剩余时间消失。
+ *          气泡放到远离光标的可用区，Leave 时的位置复核因此不会把光标认成还在气泡上。
+ */
+TEST_F(ToastFixture, HoverEnterAndLeaveEventsPauseTheDismissTimer)
+{
+    toast().setVisibleDurationForTesting(80);
+    const QRect offCursor{-3000, -3000, 500, 400};
+    toast().show(QStringLiteral("可读一会儿"), ToastKind::Information, offCursor);
+    QWidget *bubble = visibleToastBubble();
+    ASSERT_NE(bubble, nullptr);
+    if (bubble->rect().contains(bubble->mapFromGlobal(QCursor::pos())))
+    {
+        GTEST_SKIP() << "真实光标此刻正落在气泡上，无法用 Enter/Leave 判定悬停切换";
+    }
+
+    QEvent enter{QEvent::Enter};
+    QCoreApplication::sendEvent(bubble, &enter);
+    QElapsedTimer clock;
+    clock.start();
+    spinEventsUntil(clock, 160);
+    EXPECT_NE(visibleToastBubble(), nullptr) << "Enter 之后提示仍被自动收走，没有暂停计时";
+
+    QEvent leave{QEvent::Leave};
+    QCoreApplication::sendEvent(bubble, &leave);
+    clock.restart();
+    spinEventsUntil(clock, 160);
+    EXPECT_EQ(visibleToastBubble(), nullptr) << "Leave 之后没有按剩余时间继续倒计时";
+}
+
+/**
+ * @brief 钉住可见气泡在主题换字体后按真实标签字体重算文字列上边距
+ * @details 旧实现只在气泡构造时算一次 m_iconTextPad，之后标签字体变了也不重算。
+ *          这里把正文标签字号调大，再切主题触发重算：当前值必须等于按此刻字体度量重算的结果，
+ *          而不是构造时留下的那个数。
+ */
+TEST_F(ToastFixture, IconTextPadRecomputesAfterTheLabelFontChanges)
+{
+    toast().show(QStringLiteral("基线"), ToastKind::Information);
+    QWidget *bubble = visibleToastBubble();
+    ASSERT_NE(bubble, nullptr);
+    auto *label = bubble->findChild<QLabel *>(QStringLiteral("toastBody"));
+    ASSERT_NE(label, nullptr);
+    const int beforePad  = toast().currentIconTextPad();
+    const int beforeEm   = QFontInfo{label->font()}.pixelSize();
+    ASSERT_GT(beforeEm, 0);
+
+    QFont larger = label->font();
+    larger.setPixelSize(beforeEm + 8);
+    label->setFont(larger);
+
+    // 主题变化会让可见气泡重取图标并重算上边距
+    ASSERT_TRUE(theme().setTheme(ThemeKind::Dark).has_value());
+    QApplication::processEvents();
+    int em = QFontInfo{label->font()}.pixelSize();
+    if (em <= beforeEm)
+    {
+        // 应用样式表把标签字体刷回了默认档：再调一次并切档，确保重算发生在调大字号之后
+        label->setFont(larger);
+        QApplication::processEvents();
+        ASSERT_TRUE(theme().setTheme(ThemeKind::Light).has_value());
+        QApplication::processEvents();
+        em = QFontInfo{label->font()}.pixelSize();
+    }
+    ASSERT_GT(em, beforeEm) << "标签字号没有调大，用例前提不成立";
+
+    const int expected = iconTextTopPad(static_cast<int>(IconSize::Medium), label->fontMetrics().ascent(), em, 6);
+    EXPECT_EQ(toast().currentIconTextPad(), expected) << "上边距还停在构造时的字体上";
+    EXPECT_NE(toast().currentIconTextPad(), beforePad);
 }

@@ -1496,3 +1496,114 @@ TEST_F(CornerControlsFixture, ControlPaletteMapsStatesToThemeRoles)
     EXPECT_EQ(restingInput.border, contrast.borderStrong);
     EXPECT_EQ(restingInput.borderWidth, 2);
 }
+
+/**
+ * @brief 钉住色板按钮按 WCAG 对比度择优取深色或白色标签
+ * @details 旧实现按 BT.601 亮度阈值一刀切：中亮度底色（如 0,136,187）会配白字，
+ *          对比度只有 4.01:1。这里取几支中亮度色：前两支按 WCAG 必须落到近黑，
+ *          第三支仍应以白字胜出；标签笔画像素计数直接判实际落笔色。
+ */
+TEST_F(CornerControlsFixture, SwatchLabelPicksTheHigherContrastInkForMidLuminanceColors)
+{
+    struct SwatchCase
+    {
+        QColor  fill;
+        QString label;
+        bool    expectNearBlack;
+    };
+    // 期望值按 WCAG 2.1 相对亮度算：0x141412 对第一支 4.60:1、对第二支 4.88:1；白色对第三支 4.98:1
+    const SwatchCase cases[] = {
+        {QColor{0, 136, 187}, QStringLiteral("中亮青"), true},
+        {QColor{0, 153, 0}, QStringLiteral("中绿"), true},
+        {QColor{0, 119, 170}, QStringLiteral("深青"), false},
+    };
+    const auto isWhite     = [](const QColor &color) { return color.alpha() == 255 && color.red() > 240 && color.green() > 240 && color.blue() > 240; };
+    const auto isNearBlack = [](const QColor &color) { return color.alpha() == 255 && color.red() < 60 && color.green() < 60 && color.blue() < 60; };
+
+    for (const auto &entry: cases)
+    {
+        GyanisScribe::Gui::Button button{QStringLiteral("ABB"), nullptr};
+        button.setSwatchColor(entry.fill);
+        button.resize(96, 30);
+        button.show();
+        QCoreApplication::processEvents();
+        // 刚显示时首个按钮会拿到焦点，聚焦描边与圆角反锯齿都落在边带上；这里只量标签区域的墨水
+        button.clearFocus();
+        QCoreApplication::processEvents();
+
+        const QImage image = button.grab().toImage();
+        const QRect  ink   = button.rect().adjusted(8, 5, -8, -5);
+        if (entry.expectNearBlack)
+        {
+            EXPECT_GT(countPixelsWhere(image, ink, isNearBlack), 10) << entry.label.toStdString() << " 底色没有配近黑标签";
+            EXPECT_EQ(countPixelsWhere(image, ink, isWhite), 0) << entry.label.toStdString() << " 底色还在用对比度不足的白字";
+        }
+        else
+        {
+            EXPECT_GT(countPixelsWhere(image, ink, isWhite), 10) << entry.label.toStdString() << " 底色应保留白字";
+            EXPECT_EQ(countPixelsWhere(image, ink, isNearBlack), 0) << entry.label.toStdString() << " 底色误配了近黑标签";
+        }
+    }
+}
+
+/**
+ * @brief 钉住直接拨委托的选中竖条开关也会请求重绘
+ * @details 列表的封装会自己再调一次 viewport()->update()，但委托才是开关的宿主：
+ *          只拨委托时旧实现改了成员却不排重绘，画面要等下一次无关刷新才变。
+ *          这里不碰视图的 update，只数视口的 Paint 事件并在抓图里核对竖条。
+ */
+TEST_F(CornerControlsFixture, SelectionBarToggleOnDelegateSchedulesRepaint)
+{
+    GyanisScribe::Gui::ListWidget list;
+    list.resize(200, 120);
+    list.addItem(QStringLiteral("第一项"));
+    list.addItem(QStringLiteral("第二项"));
+    list.setSelectionBarVisible(false);
+    list.setCurrentRow(0);
+    list.show();
+    QCoreApplication::processEvents();
+
+    auto *delegate = qobject_cast<GyanisScribe::Gui::ItemDelegate *>(list.itemDelegate());
+    ASSERT_NE(delegate, nullptr);
+
+    class PaintCounter final : public QObject
+    {
+    public:
+        explicit PaintCounter(QObject *parent = nullptr) : QObject{parent}
+        {
+        }
+
+        int paints = 0;
+
+    protected:
+        bool eventFilter(QObject *watched, QEvent *event) override
+        {
+            if (event->type() == QEvent::Paint)
+            {
+                ++paints;
+            }
+            return QObject::eventFilter(watched, event);
+        }
+    };
+    PaintCounter counter;
+    list.viewport()->installEventFilter(&counter);
+
+    delegate->setSelectionBarVisible(true);
+    QCoreApplication::processEvents();
+    EXPECT_GT(counter.paints, 0) << "只拨委托开关没有排重绘";
+
+    const auto &palette = GyanisScribe::Gui::activePalette();
+    const QImage image  = list.viewport()->grab().toImage();
+    const QRect selected = list.visualItemRect(list.item(0));
+    ASSERT_FALSE(selected.isEmpty());
+    bool hasBar = false;
+    for (int x = selected.left(); x <= selected.left() + 10; ++x)
+    {
+        if (image.pixelColor(x, selected.center().y()) == palette.accent)
+        {
+            hasBar = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(hasBar) << "委托开关拨开后选中项左侧没有主色竖条";
+}

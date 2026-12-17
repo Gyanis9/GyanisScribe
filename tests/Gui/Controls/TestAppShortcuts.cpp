@@ -179,4 +179,33 @@ namespace
         EXPECT_TRUE(isAppShortcutHit(*m_settings, *rotate, Qt::Key_G, Qt::ControlModifier | Qt::ShiftModifier, true)) << "反向挡也跟着搬：那颗组合再加一个 Shift";
         EXPECT_FALSE(isAppShortcutHit(*m_settings, *rotate, Qt::Key_R, Qt::NoModifier, true)) << "旧那颗键不再归这一档";
     }
+
+    /**
+     * @brief 钉住查键缓存跟着配置值走，读不出的那一格重复查仍回默认
+     * @details 解析结果按「标识 + 配置原文」缓存：同一格连续查两次走缓存，用户改键后
+     *          下一次查必须拿到新键；填歪的那一格连续查两次都回默认，原文不被改写。
+     *          这条同时钉住重复告警只记一次不会改变返回值。
+     */
+    TEST_F(AppShortcutFixture, CachedLookupFollowsStoredValueChangesAndKeepsTheDefaultForBadText)
+    {
+        const auto *pen = appShortcutEntry("Annotation/Pen");
+        ASSERT_NE(pen, nullptr);
+        ASSERT_TRUE(storeKey(pen->token, QStringLiteral("K"))) << "写入失败";
+        EXPECT_EQ(appShortcutValue(*m_settings, *pen).toText(), QStringLiteral("K"));
+        EXPECT_EQ(appShortcutValue(*m_settings, *pen).key(), Qt::Key_K) << "同一格再查一次没有走对缓存";
+
+        ASSERT_TRUE(storeKey(pen->token, QStringLiteral("J"))) << "改键写入失败";
+        EXPECT_EQ(appShortcutValue(*m_settings, *pen).key(), Qt::Key_J) << "改键后还停在旧键的缓存上";
+
+        const auto *arrow = appShortcutEntry("Annotation/Arrow");
+        ASSERT_NE(arrow, nullptr);
+        ASSERT_TRUE(storeKey(arrow->token, QStringLiteral("Ctrl+"))) << "写入失败";
+        const HotkeyCombination first  = appShortcutValue(*m_settings, *arrow);
+        const HotkeyCombination second = appShortcutValue(*m_settings, *arrow);
+        EXPECT_EQ(first.toText(), QStringLiteral("A"));
+        EXPECT_EQ(second.toText(), QStringLiteral("A")) << "同一格坏值再查一次没有回到默认键";
+        EXPECT_EQ(m_settings->stringValue(appShortcutKey(arrow->token).toStdString(), QString{}), QStringLiteral("Ctrl+"))
+                << "缓存或告警不该回写用户的原文";
+        EXPECT_TRUE(isAppShortcutHit(*m_settings, *arrow, Qt::Key_A, Qt::NoModifier, false)) << "坏值格仍要认默认键";
+    }
 } // namespace

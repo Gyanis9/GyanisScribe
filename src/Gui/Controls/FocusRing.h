@@ -62,6 +62,18 @@ namespace GyanisScribe::Gui
          */
         void syncGeometry();
 
+        /**
+         * @brief 换一个目标与宿主后复用同一块覆盖层
+         * @param target 新的焦点环围绕控件，必须已有父控件
+         * @param style 双环或单环
+         * @param indicatorOnly 为 true 时只圈复选框的指示器
+         * @param palette 当前主题的语义色
+         * @param parent 能装下 6px 外扩的宿主控件
+         * @details 覆盖层是纯画布，没有按目标缓存的状态；换目标只需换指针、形状与宿主，
+         *          不重新分配原生窗口资源。目标在覆盖层复用期间销毁时由控制器负责断开旧连接。
+         */
+        void retarget(QWidget *target, FocusRingStyle style, bool indicatorOnly, const ThemePalette &palette, QWidget *parent);
+
     protected:
         /**
          * @brief 画焦点环
@@ -87,8 +99,10 @@ namespace GyanisScribe::Gui
 
     /**
      * @brief 应用级焦点环控制器：按焦点落点决定画哪种环
-     * @details 作为应用事件过滤器使用。只有第一次聚焦到可映射控件时才创建覆盖层；
-     *          失焦、目标隐藏或切到高对比度档时收起。控件销毁时覆盖层随宿主或目标一起回收。
+     * @details 作为应用事件过滤器使用。覆盖层在第一次聚焦到可映射控件时创建，之后切换焦点
+     *          只改目标、形状与宿主并重新挂回，不再每次聚焦都新建与 deleteLater；
+     *          失焦、目标隐藏或切到高对比度档时收起并留作下一轮的备用层。
+     *          控件销毁时覆盖层随宿主或目标一起回收，控制器析构时直接删掉仍活着的那块。
      */
     class FocusRingController final : public QObject
     {
@@ -147,17 +161,20 @@ namespace GyanisScribe::Gui
         [[nodiscard]] std::optional<TargetSpec> resolveTarget(QWidget *focused) const;
 
         /**
-         * @brief 为规格创建并显示覆盖层
+         * @brief 为规格复用或创建并显示覆盖层
          * @param spec 目标控件与环的形状
+         * @details 有备用覆盖层时换目标与宿主后复用；没有时才新建一块
          */
         void showFor(const TargetSpec &spec);
 
-        /// 收起并回收当前覆盖层
+        /// 收起当前覆盖层并留作备用（不销毁对象）
         void hideRing();
 
         PaletteProvider            m_palette;                      ///< 主题色板来源
         ThemeKind                  m_themeKind = ThemeKind::Light; ///< 当前档位
         QPointer<QWidget>          m_target;                       ///< 当前围绕的控件
-        QPointer<FocusRingOverlay> m_ring;                         ///< 当前覆盖层
+        QPointer<FocusRingOverlay> m_ring;                         ///< 当前正在显示的覆盖层
+        QPointer<FocusRingOverlay> m_spare;                        ///< 隐藏且脱离组件树的备用覆盖层
+        QMetaObject::Connection    m_targetConnection;             ///< 目标销毁到覆盖层退场的连接
     };
 } // namespace GyanisScribe::Gui
