@@ -2483,7 +2483,7 @@ namespace GyanisScribe::Main
         auto *rewindNote = new QLabel{uiText("仅保存在内存中，不写入磁盘、不上传；锁屏或退出程序时清空。"), page};
         rewindNote->setObjectName(QStringLiteral("rewindPrivacyNote"));
         rewindNote->setWordWrap(true);
-        section->addRow(uiText("内存回溯说明"), uiText("仅保存在内存中，不写入磁盘、不上传；锁屏或退出程序时清空。"), rewindNote);
+        section->addRow(uiText("内存回溯说明"), {}, rewindNote);
         return page;
     }
 

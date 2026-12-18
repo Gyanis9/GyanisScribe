@@ -6243,5 +6243,49 @@
             <source>输出不是张量</source>
             <translation>The output is not a tensor</translation>
         </message>
+        <message>
+            <source>没有匹配的设置</source>
+            <translation>No matching settings</translation>
+        </message>
+        <message>
+            <source>清空搜索</source>
+            <translation>Clear search</translation>
+        </message>
+        <message>
+            <source>搜索设置</source>
+            <translation>Search settings</translation>
+        </message>
+        <message>
+            <source>内存回溯说明</source>
+            <translation>In-memory rewind</translation>
+        </message>
+        <message>
+            <source>在智录窗口内生效，不受全局热键能力限制。</source>
+            <translation>Active inside GyanisScribe windows; global hotkey availability does not affect these shortcuts.</translation>
+        </message>
+        <message>
+            <source>查看、保存与清理最近截取的画面。</source>
+            <translation>Review, save and remove your recent captures.</translation>
+        </message>
+        <message>
+            <source>在本机搜索截图的文字、来源与管理索引。</source>
+            <translation>Search captures by text and source, and manage the local index.</translation>
+        </message>
+        <message>
+            <source>智录的工具入口、版本信息与更新检查。</source>
+            <translation>Application information, version details and update checks.</translation>
+        </message>
+        <message>
+            <source>常规</source>
+            <translation>General</translation>
+        </message>
+        <message>
+            <source>采集与识别</source>
+            <translation>Capture &amp; recognition</translation>
+        </message>
+        <message>
+            <source>数据</source>
+            <translation>Data</translation>
+        </message>
     </context>
 </TS>

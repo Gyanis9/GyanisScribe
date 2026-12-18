@@ -5,7 +5,9 @@
 // 跑法：UiShotTool <输出目录>；产图文件名与页面对应关系见下面 kShots 那张表。
 
 #include "Main/MainWindow.h"
+#include "OfflineUpdateNetwork.h"
 
+#include "Base/Text.h"
 #include "Base/Types.h"
 #include "Core/Annotation/AnnotationEngine.h"
 #include "Core/Annotation/AnnotationTool.h"
@@ -13,10 +15,12 @@
 #include "Core/Annotation/PenParameters.h"
 #include "Core/BugReport/BugReport.h"
 #include "Core/Capture/SourceInfo.h"
+#include "Core/History/HistoryRules.h"
 #include "Core/History/HistoryStore.h"
 #include "Core/Memory/MemoryIndex.h"
 #include "Core/Ocr/OcrTypes.h"
 #include "Core/Privacy/PiiTypes.h"
+#include "App/UpdateCheck.h"
 #include "Core/Record/RecordingSession.h"
 #include "Core/Rewind/RewindTypes.h"
 #include "Core/Steps/StepSession.h"
@@ -32,10 +36,15 @@
 #include "Gui/Pin/PinWindow.h"
 #include "Gui/Privacy/PrivacyReviewDialog.h"
 #include "Gui/Record/RecordingHud.h"
+#include "Gui/Controls/Button.h"
 #include "Gui/Resources/IconProvider.h"
+#include "Gui/Settings/SettingsBrowser.h"
+#include "Gui/Settings/SettingsPage.h"
+#include "Gui/Settings/SettingsSearchEdit.h"
 #include "Gui/Rewind/RewindPickerWindow.h"
 #include "Gui/Share/ShareDialog.h"
 #include "Gui/Steps/StepReviewWindow.h"
+#include "Gui/Theme/DesignTokens.h"
 #include "Gui/Theme/ThemeManager.h"
 #include "Gui/Theme/SquircleStyle.h"
 
@@ -44,8 +53,10 @@
 #include <QDateTime>
 #include <QFont>
 #include <QFontDatabase>
+#include <QImage>
 #include <QKeyEvent>
 #include <QLinearGradient>
+#include <QListWidget>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -59,6 +70,9 @@
 #include <filesystem>
 #include <format>
 #include <memory>
+#include <optional>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace
@@ -73,7 +87,7 @@ namespace
     };
 
     /// 全部要拍的主窗口页；加了新页想进文档就往这张表里补一行
-    constexpr std::array<ShotPage, 10> kShots{{
+    constexpr std::array<ShotPage, 11> kShots{{
             {MainWindowPage::General, "main-general"},
             {MainWindowPage::Capture, "main-capture"},
             {MainWindowPage::Annotation, "main-annotation"},
@@ -83,8 +97,118 @@ namespace
             {MainWindowPage::Hotkey, "main-hotkey"},
             {MainWindowPage::Theme, "main-theme"},
             {MainWindowPage::History, "main-history"},
+            {MainWindowPage::Memory, "main-memory"},
             {MainWindowPage::About, "main-about"},
     }};
+
+    /// 拍一个主题的页面图：主题、尺寸与托盘状态都写进文件名，不让临时图冒充默认图。
+    struct ThemePageShot
+    {
+        GyanisScribe::Gui::ThemeKind theme; ///< 目录卡、外壳与控件实际使用的主题
+        const char                    *name; ///< 文件名里的主题标识
+    };
+
+    /// 每个主题一张最小宽图；四页覆盖不同行型、快捷键复合字段与长路径滚动。
+    constexpr std::array<ThemePageShot, 3> kThemeShots{{
+            {GyanisScribe::Gui::ThemeKind::Light, "light"},
+            {GyanisScribe::Gui::ThemeKind::Dark, "dark"},
+            {GyanisScribe::Gui::ThemeKind::HighContrast, "high-contrast"},
+    }};
+
+    /// 需在三个主题下检查的页面：主题本身也在此列，不随主题循环选择项而切换当前页。
+    constexpr std::array<ShotPage, 4> kCompactThemePages{{
+            {MainWindowPage::General, "general"},
+            {MainWindowPage::Capture, "capture"},
+            {MainWindowPage::Hotkey, "hotkey"},
+            {MainWindowPage::Theme, "theme"},
+    }};
+
+    QImage makeSampleReport();
+    QImage makeSampleGuide();
+
+    /// 让离屏事件与异步缩略图、布局请求有机会落定；只等这一小段，不阻塞前台交互。
+    void waitForUi(const int milliseconds = 200)
+    {
+        const int slices = std::max(1, milliseconds / 20);
+        for (int slice = 0; slice < slices; ++slice)
+        {
+            QCoreApplication::processEvents();
+            QThread::msleep(20);
+        }
+        QCoreApplication::processEvents();
+    }
+
+    /// 读取设置或索引错误时报错退出，不把空列表或半份样本当成成功。
+    bool requireSuccess(const GyanisScribe::Base::Expected<void> &result, const char *message)
+    {
+        if (result)
+        {
+            return true;
+        }
+        std::fprintf(stderr, "%s\n", message);
+        return false;
+    }
+
+    /// 在独立临时目录里放两张真实 PNG 成品，供历史与记忆库截图使用；工具不复制用户数据。
+    bool seedScreenshots(const std::filesystem::path &root, GyanisScribe::Core::HistoryStore &history, GyanisScribe::Core::MemoryIndex &memory,
+                         const QDateTime &now)
+    {
+        const auto shotPath = root / "sample-report.png";
+        const auto guidePath = root / "sample-guide.png";
+        const auto saveSample = [](const QImage &image, const std::filesystem::path &path)
+        {
+            return image.save(QString::fromStdString(path.string()));
+        };
+        if (!saveSample(makeSampleReport(), shotPath) || !saveSample(makeSampleGuide(), guidePath))
+        {
+            return false;
+        }
+        const auto policy = GyanisScribe::Core::HistoryRetentionPolicy{};
+        if (!requireSuccess(history.append({now.addSecs(-2600), GyanisScribe::Core::HistoryKind::Screenshot, shotPath, QSize{720, 420}}, policy, now),
+                            "failed to seed the screenshot history sample"))
+        {
+            return false;
+        }
+        if (!requireSuccess(history.append({now.addSecs(-125), GyanisScribe::Core::HistoryKind::Screenshot, guidePath, QSize{720, 420}}, policy, now),
+                            "failed to seed the guide history sample"))
+        {
+            return false;
+        }
+        if (!memory.isOpen())
+        {
+            std::fprintf(stderr, "failed to open the temporary memory index\n");
+            return false;
+        }
+        const auto itemReport = memory.upsertPending(GyanisScribe::Core::MemoryUpsert{
+                .filePath = shotPath, .source = GyanisScribe::Core::MemorySource::Capture, .capturedAt = now.addSecs(-2600),
+                .size = {720, 420}, .processName = QStringLiteral("数据分析"), .windowTitle = QStringLiteral("季度复盘 · 示例工作簿")});
+        if (!itemReport)
+        {
+            std::fprintf(stderr, "failed to seed the first memory sample\n");
+            return false;
+        }
+        if (!requireSuccess(memory.updateOcr(*itemReport, QStringLiteral("本季度订单量同比增长百分之十二"), QStringLiteral("0000000000000001"),
+                                            QStringLiteral("done"), QString{}, false),
+                            "failed to finish the report OCR sample"))
+        {
+            return false;
+        }
+        const auto itemGuide = memory.upsertPending(GyanisScribe::Core::MemoryUpsert{
+                .filePath = guidePath, .source = GyanisScribe::Core::MemorySource::Import, .capturedAt = now.addSecs(-125), .size = {720, 420},
+                .processName = QString{}, .windowTitle = QStringLiteral("发布步骤与检查清单")});
+        if (!itemGuide)
+        {
+            std::fprintf(stderr, "failed to seed the second memory sample\n");
+            return false;
+        }
+        if (!requireSuccess(memory.updateOcr(*itemGuide, QStringLiteral("确认版本说明与更新日志"), QStringLiteral("ffffffffffffffff"),
+                                            QStringLiteral("done"), QString{}, false),
+                            "failed to finish the checklist OCR sample"))
+        {
+            return false;
+        }
+        return true;
+    }
 
     /// 动作图的桌面底图尺寸（逻辑像素，离屏档缩放因子恒为 1）
     const QSize kDesktopSize{1280, 800};
@@ -259,6 +383,51 @@ namespace
         return frame;
     }
 
+    /// 造一张中性的工作笔记预览：给历史与记忆库的临时样本当真实缩略图，不读取用户机器。
+    QImage makeSampleScreenshot(const QString &heading, const QString &detail, const QColor &tint)
+    {
+        const QSize size{720, 420};
+        QImage image{size, QImage::Format_RGB32};
+        image.fill(QColor{0xf7, 0xf5, 0xef});
+        QPainter painter{&image};
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setRenderHint(QPainter::TextAntialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(tint);
+        painter.drawRoundedRect(24, 24, size.width() - 48, 372, 16, 16);
+        painter.setBrush(QColor{255, 255, 255});
+        painter.drawRoundedRect(52, 58, size.width() - 104, 304, 12, 12);
+        QFont font = QApplication::font();
+        font.setPointSize(21);
+        font.setBold(true);
+        painter.setFont(font);
+        painter.setPen(QColor{43, 46, 43});
+        painter.drawText(QRect{88, 88, 544, 48}, Qt::AlignVCenter | Qt::AlignLeft, heading);
+        font.setPointSize(13);
+        font.setBold(false);
+        painter.setFont(font);
+        painter.setPen(QColor{75, 82, 77});
+        painter.drawText(QRect{88, 156, 544, 74}, Qt::AlignTop | Qt::AlignLeft | Qt::TextWordWrap, detail);
+        painter.setBrush(QColor{230, 227, 216});
+        for (int index = 0; index < 4; ++index)
+        {
+            painter.drawRoundedRect(88, 268 + index * 18, index == 3 ? 312 : 544, 7, 3, 3);
+        }
+        return image;
+    }
+
+    /// 历史样本中的示例报告缩略图。
+    QImage makeSampleReport()
+    {
+        return makeSampleScreenshot(QStringLiteral("本周概览"), QStringLiteral("订单量与转化率 · 示例报告"), QColor{204, 221, 210});
+    }
+
+    /// 记忆库样本中的示例笔记缩略图。
+    QImage makeSampleGuide()
+    {
+        return makeSampleScreenshot(QStringLiteral("发布清单"), QStringLiteral("版本说明与更新日志 · 示例笔记"), QColor{218, 220, 232});
+    }
+
     /**
      * @brief 给标注引擎落一组示例标注
      * @param engine 已载入底图的引擎
@@ -410,35 +579,199 @@ int main(int argc, char *argv[])
     GyanisScribe::Core::HistoryStore history(dataDirectory / "history.json");
     // 记忆库页要一份索引：出图只读，落在这个临时目录里，不碰真实应用数据
     GyanisScribe::Core::MemoryIndex memory(dataDirectory / "memory.sqlite");
-    static_cast<void>(memory.open());
+    if (!memory.open())
+    {
+        std::fprintf(stderr, "failed to open the temporary memory index\n");
+        return 1;
+    }
+    const auto now = QDateTime::currentDateTime();
+    if (!seedScreenshots(dataDirectory, history, memory, now))
+    {
+        return 1;
+    }
     const auto integration = GyanisScribe::Platform::createPlatformIntegration();
+    GyanisScribe::TestSupport::OfflineUpdateNetwork updateNetwork;
     // 样式表要落一次：真实程序里这一步在 AppController 构造里做，这里没有控制器
     theme.applyFromSettings();
 
-    GyanisScribe::Main::MainWindow window(settings, theme, icons, history, memory, integration->capabilities(), *integration);
-    window.resize(1000, 680);
+    GyanisScribe::Main::MainWindow window(settings, theme, icons, history, memory, integration->capabilities(), *integration, nullptr, &updateNetwork);
+    // 默认展示带托盘菜单的主程序形态；无托盘与紧凑档另行出图，不混进默认图。
+    window.setTrayMenuAvailable(true);
+    window.setMemoryEnabled(true);
 
-    for (const auto &shot: kShots)
+    // 给关于页的离线检查准备一条可以控制放行时机的回应，不向真实网络发请求。
+    const QByteArray aboutSuccess{R"({"tag_name":"v9.8.7","html_url":"https://example.invalid/releases/v9.8.7"})"};
+    updateNetwork.queueReply(aboutSuccess);
+
+    /// 先落主题与尺寸，再打开页面，最后抓帧并写文件；等一会儿只为离屏解码与布局落定。
+    const auto shootPage = [&](GyanisScribe::Main::MainWindow &currentWindow, const QString &name) -> bool
     {
-        window.open(shot.page);
-        // 让布局与第一帧画完之后再拍：抓的是控件自己渲染的那一份，与屏幕上看到的是同一套画法
-        QCoreApplication::processEvents();
+        waitForUi();
 
-        QImage page{window.size() * kScale, QImage::Format_ARGB32_Premultiplied};
+        QImage page{currentWindow.size() * kScale, QImage::Format_ARGB32_Premultiplied};
         {
             QPainter painter{&page};
             painter.scale(kScale, kScale);
-            window.render(&painter, QPoint{0, 0});
+            currentWindow.render(&painter, QPoint{0, 0});
         }
         const auto pixmap   = QPixmap::fromImage(page);
-        const auto filePath = outputDirectory / std::format("{}.png", shot.name);
+        const auto filePath = outputDirectory / std::format("{}.png", name.toStdString());
         if (!pixmap.save(QString::fromUtf8(filePath.string().c_str())))
         {
             std::fprintf(stderr, "save failed: %s\n", filePath.string().c_str());
-            return 1;
+            return false;
         }
         std::printf("%s\n", filePath.string().c_str());
+        return true;
+    };
+
+    window.resize(GyanisScribe::Gui::kSettingsWindowDefaultWidth, GyanisScribe::Gui::kSettingsWindowDefaultHeight);
+    for (const auto &shot: kShots)
+    {
+        window.open(shot.page);
+        if (shot.page == MainWindowPage::Memory)
+        {
+            // 真实应用由控制器在 memoryPageShown 后刷新；这里没有控制器，出图前显式补一次。
+            window.refreshMemory();
+        }
+        // 让布局与第一帧画完之后再拍：抓的是控件自己渲染的那一份，与屏幕上看到的是同一套画法
+        QCoreApplication::processEvents();
+        if (shot.page == MainWindowPage::Memory)
+        {
+            const auto *list = window.findChild<QListWidget *>(QStringLiteral("memoryList"));
+            if (list == nullptr || list->count() != 2)
+            {
+                std::fprintf(stderr, "memory page did not load both sample screenshots\n");
+                return 1;
+            }
+        }
+
+        if (!shootPage(window, QString::fromLatin1(shot.name)))
+        {
+            return 1;
+        }
     }
+
+    // 关于页的运行态：先拍处理中，再放行由上而下拍有新版本；临时网络替身仍可核对不产生意外请求。
+    window.open(MainWindowPage::About);
+    waitForUi(60);
+    if (auto *about = qobject_cast<GyanisScribe::Gui::SettingsPage *>(window.findChild<GyanisScribe::Gui::SettingsBrowser *>()->currentPage()); about == nullptr)
+    {
+        std::fprintf(stderr, "about page is not a settings page\n");
+        return 1;
+    } else
+    {
+        GyanisScribe::Gui::Button *check = nullptr;
+        for (auto *button: about->findChildren<QPushButton *>())
+        {
+            if (button->accessibleName() == GyanisScribe::Base::uiText("检查更新"))
+            {
+                check = static_cast<GyanisScribe::Gui::Button *>(button);
+                break;
+            }
+        }
+        if (check == nullptr || !check->isEnabled())
+        {
+            std::fprintf(stderr, "about update button is not available\n");
+            return 1;
+        }
+        check->click();
+        if (updateNetwork.replies().size() != 1 || check->isEnabled())
+        {
+            std::fprintf(stderr, "about update check did not enter pending state\n");
+            return 1;
+        }
+        if (!shootPage(window, QStringLiteral("main-about-checking")))
+        {
+            return 1;
+        }
+        updateNetwork.replies().back()->finish();
+        if (!check->isEnabled() || updateNetwork.unexpectedRequests() != 0)
+        {
+            std::fprintf(stderr, "about update check did not settle offline\n");
+            return 1;
+        }
+        if (!shootPage(window, QStringLiteral("main-about-newer")))
+        {
+            return 1;
+        }
+    }
+
+    // 三主题 × 最小宽：导航、行式表单、快捷键复合字段与主题自身都要实际过一遍。
+    for (const auto &themeShot: kThemeShots)
+    {
+        if (!theme.setTheme(themeShot.theme))
+        {
+            std::fprintf(stderr, "failed to select theme %s\n", themeShot.name);
+            return 1;
+        }
+        window.resize(window.minimumWidth(), window.minimumHeight());
+        for (const auto &shot: kCompactThemePages)
+        {
+            window.open(shot.page);
+            if (!shootPage(window, std::format("main-{}-{}", shot.name, themeShot.name).c_str()))
+            {
+                return 1;
+            }
+        }
+    }
+
+    // 浅色下最小宽但有托盘与无托盘的对照；无托盘时动作条应完整可见，窗口不可低于已定下限。
+    if (!theme.setTheme(GyanisScribe::Gui::ThemeKind::Light))
+    {
+        return 1;
+    }
+    window.setTrayMenuAvailable(false);
+    window.resize(window.minimumWidth(), window.minimumHeight());
+    window.open(MainWindowPage::General);
+    if (!shootPage(window, QStringLiteral("main-general-no-tray")))
+    {
+        return 1;
+    }
+    window.resize(GyanisScribe::Gui::kSettingsWindowDefaultWidth, GyanisScribe::Gui::kSettingsWindowDefaultHeight);
+    window.setTrayMenuAvailable(true);
+
+    // 搜索三个可见状态：命中页名保留整页、命中项名保留所在组、无命中显示空态；拍完清空搜索再进入动作图。
+    auto *browser = window.findChild<GyanisScribe::Gui::SettingsBrowser *>();
+    if (browser == nullptr)
+    {
+        std::fprintf(stderr, "settings browser is missing\n");
+        return 1;
+    }
+    window.open(MainWindowPage::General);
+    browser->focusSearch();
+    browser->searchEdit()->setText(GyanisScribe::Base::uiText("记忆库"));
+    if (browser->currentPageId() != QVariant::fromValue(static_cast<int>(MainWindowPage::Memory)) || browser->searchEdit()->text().isEmpty())
+    {
+        std::fprintf(stderr, "search did not activate the screenshot page (active page %d)\n", browser->currentPageId().toInt());
+        return 1;
+    }
+    if (!shootPage(window, QStringLiteral("main-search-page")))
+    {
+        return 1;
+    }
+    browser->searchEdit()->setText(GyanisScribe::Base::uiText("配色方案"));
+    if (browser->currentPageId() != QVariant::fromValue(static_cast<int>(MainWindowPage::Theme)))
+    {
+        std::fprintf(stderr, "search did not activate the theme page\n");
+        return 1;
+    }
+    if (!shootPage(window, QStringLiteral("main-search-row")))
+    {
+        return 1;
+    }
+    browser->searchEdit()->setText(QStringLiteral("no-such-settings-entry"));
+    if (browser->searchEdit()->text().isEmpty() || browser->currentPageId() != QVariant::fromValue(static_cast<int>(MainWindowPage::Theme)))
+    {
+        std::fprintf(stderr, "search did not reach an empty result\n");
+        return 1;
+    }
+    if (!shootPage(window, QStringLiteral("main-search-empty")))
+    {
+        return 1;
+    }
+    browser->searchEdit()->clear();
+    browser->focusSearch();
 
     // 动作图的产线：与主窗口那批共用同一份设置、图标与平台集成
     const auto saveShot = [&outputDirectory](const QPixmap &pixmap, const char *name)

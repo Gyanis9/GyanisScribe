@@ -15,6 +15,8 @@ if not defined CONAN_HOST_PROFILE set "CONAN_HOST_PROFILE=%~dp0..\conan\Profiles
 if "%~1"=="" (set "PRESET=debug") else (set "PRESET=%~1")
 cd /d "%~dp0.."
 
+rem CMake captures MSVC /showIncludes text in the console code page; UTF-8 lets it record a prefix that matches the UTF-8 diagnostics.
+chcp 65001 >nul
 call "%VCVARS%" >nul || exit /b 1
 cmake --preset %PRESET% -DCONAN_HOST_PROFILE="%CONAN_HOST_PROFILE%" || exit /b 1
 cmake --build --preset %PRESET% || exit /b 1

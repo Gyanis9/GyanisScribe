@@ -6,6 +6,7 @@
 #include "App/HotkeyLabels.h"
 #include "Core/Hotkey/HotkeyManager.h"
 #include "Main/MainWindow.h"
+#include "OfflineUpdateNetwork.h"
 
 #include "App/TrayController.h"
 #include "Gui/Annotation/AnnotationToolbar.h"
@@ -54,6 +55,8 @@
 using GyanisScribe::App::UpdateVerdict;
 using GyanisScribe::Main::screenCaptureLabels;
 using GyanisScribe::Main::updateStatusHtml;
+using GyanisScribe::TestSupport::OfflineUpdateNetwork;
+using GyanisScribe::TestSupport::OfflineUpdateReply;
 
 #include <QAbstractButton>
 #include <QAbstractItemView>
@@ -142,96 +145,6 @@ namespace
     {
         return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
     }
-
-    /// 离线回应替身：待用例放行后才把预先摆好的状态、正文与错误按真实次序交回。
-    class OfflineUpdateReply final : public QNetworkReply
-    {
-    public:
-        explicit OfflineUpdateReply(const QByteArray &payload = {}, const QNetworkReply::NetworkError error = QNetworkReply::NoError,
-                                    const int httpStatus = 200, QObject *parent = nullptr) :
-            QNetworkReply(parent), m_payload(payload)
-        {
-            setAttribute(QNetworkRequest::HttpStatusCodeAttribute, httpStatus);
-            open(ReadOnly | Unbuffered);
-            if (error != QNetworkReply::NoError)
-            {
-                setError(error, QStringLiteral("离线回应指定的错误"));
-            }
-        }
-
-        void abort() override
-        {}
-
-        [[nodiscard]] qint64 bytesAvailable() const override
-        {
-            return (m_payload.size() - m_offset) + QNetworkReply::bytesAvailable();
-        }
-
-        [[nodiscard]] bool isSequential() const override
-        {
-            return true;
-        }
-
-        void finish()
-        {
-            setFinished(true);
-            emit finished();
-        }
-
-    protected:
-        [[nodiscard]] qint64 readData(char *data, const qint64 maxSize) override
-        {
-            const qint64 take = std::min(m_payload.size() - m_offset, maxSize);
-            if (take <= 0)
-            {
-                return -1;
-            }
-            std::copy_n(m_payload.constData() + m_offset, take, data);
-            m_offset += take;
-            return take;
-        }
-
-    private:
-        QByteArray m_payload;
-        qint64 m_offset = 0;
-    };
-
-    /// 离线更新入口：没有排好回应就记失败，避免关于页在未察觉时访问真实网络。
-    class OfflineUpdateNetwork final : public QNetworkAccessManager
-    {
-    public:
-        void queueReply(const QByteArray &payload = {}, const QNetworkReply::NetworkError error = QNetworkReply::NoError,
-                        const int httpStatus = 200)
-        {
-            m_queued.push_back(std::tuple{payload, error, httpStatus});
-        }
-
-        [[nodiscard]] const std::vector<OfflineUpdateReply *> &replies() const noexcept
-        {
-            return m_replies;
-        }
-
-    protected:
-        QNetworkReply *createRequest(Operation, const QNetworkRequest &request, QIODevice *) override
-        {
-            m_lastRequest = request;
-            if (m_queued.empty())
-            {
-                ADD_FAILURE() << "关于页发了一次未准备回应的更新请求";
-                return new OfflineUpdateReply({}, QNetworkReply::UnknownNetworkError, 0, this);
-            }
-            const auto [payload, error, status] = m_queued.front();
-            m_queued.pop_front();
-            auto *reply = new OfflineUpdateReply(payload, error, status, this);
-            m_replies.push_back(reply);
-            return reply;
-        }
-
-    private:
-        std::deque<std::tuple<QByteArray, QNetworkReply::NetworkError, int>> m_queued;
-        std::vector<OfflineUpdateReply *> m_replies;
-        QNetworkRequest m_lastRequest;
-    };
 
     /// 记录关于页交给系统的链接，不启动浏览器。
     class AboutUrlCapture final : public QObject
@@ -1908,6 +1821,11 @@ namespace
         auto *note = m_window->findChild<QLabel *>(QStringLiteral("rewindPrivacyNote"));
         ASSERT_NE(note, nullptr) << "回溯分组没有一行说明";
         EXPECT_EQ(note->text(), GyanisScribe::Base::uiText("仅保存在内存中，不写入磁盘、不上传；锁屏或退出程序时清空。"));
+        auto *noteRow = qobject_cast<GyanisScribe::Gui::SettingsRow *>(note->parentWidget());
+        ASSERT_NE(noteRow, nullptr);
+        EXPECT_EQ(noteRow->titleLabel()->text(), GyanisScribe::Base::uiText("内存回溯说明"));
+        EXPECT_TRUE(noteRow->descriptionLabel()->isHidden()) << "隐私说明不应在标题下再显示一遍";
+        EXPECT_TRUE(noteRow->descriptionLabel()->text().isEmpty());
     }
 
     /**
@@ -3189,6 +3107,116 @@ TEST_F(MainWindowFixture, ShortcutRowsKeepFullTextAtLargeTypeAndStillScrollToThe
     ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Light).has_value());
     settleEvents();
 }
+
+/**
+ * @brief 通用与截图页在最小窗口、200% 行文字下折行增高，字段仍留在行内且能滚到底
+ * @details 字号直接改在真实行标题与说明上，布局必须自行重排而不重建控件；
+ *          最小窗口给出最窄正文，任何标题或说明都不能被裁掉最后几行。
+ */
+TEST_F(MainWindowFixture, GeneralAndCaptureRowsKeepFullTextAtLargeTypeAndStillScroll)
+{
+    using GyanisScribe::Gui::SettingsRow;
+    makeWindow();
+    m_window->resize(m_window->minimumWidth(), m_window->minimumHeight());
+    for (const auto pageId: {MainWindowPage::General, MainWindowPage::Capture})
+    {
+        m_window->open(pageId);
+        settleEvents();
+        auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+        ASSERT_NE(page, nullptr);
+        auto *scroll = page->scrollArea();
+        auto *heading = page->titleLabel();
+        auto *intro = page->introLabel();
+        ASSERT_NE(scroll, nullptr);
+        ASSERT_NE(heading, nullptr);
+        ASSERT_NE(intro, nullptr);
+        const int headerY = heading->mapTo(page, QPoint(0, 0)).y();
+        QList<SettingsRow *> rows;
+        for (auto *section: page->sections())
+        {
+            rows.append(section->rows(true));
+        }
+        ASSERT_GT(rows.size(), 5) << static_cast<int>(pageId);
+        const auto enlarge = [](QFont font)
+        {
+            const qreal pointSize = font.pointSizeF();
+            if (pointSize > 0)
+            {
+                font.setPointSizeF(pointSize * 2.0);
+            }
+            return font;
+        };
+        ASSERT_FALSE(intro->text().isEmpty());
+        intro->setFont(enlarge(intro->font()));
+        for (SettingsRow *row: rows)
+        {
+            auto *title = row->titleLabel();
+            auto *description = row->descriptionLabel();
+            ASSERT_NE(title, nullptr);
+            ASSERT_NE(description, nullptr);
+            title->setFont(enlarge(title->font()));
+            if (!description->isHidden())
+            {
+                description->setFont(enlarge(description->font()));
+            }
+        }
+        for (int turn = 0; turn < 3; ++turn)
+        {
+            settleEvents();
+        }
+        int wrappedLabels = 0;
+        EXPECT_TRUE(intro->wordWrap());
+        EXPECT_GE(intro->height(), intro->heightForWidth(intro->width())) << static_cast<int>(pageId) << " 页说明放大后末行被裁掉";
+        if (intro->height() >= intro->fontMetrics().lineSpacing() * 2)
+        {
+            ++wrappedLabels;
+        }
+        for (SettingsRow *row: rows)
+        {
+            auto *title = row->titleLabel();
+            auto *description = row->descriptionLabel();
+            auto *field = row->field();
+            ASSERT_NE(field, nullptr);
+            const QRect rowRect{QPoint(0, 0), row->size()};
+            const QRect titleRect{title->mapTo(row, QPoint(0, 0)), title->size()};
+            const QRect descriptionRect{description->mapTo(row, QPoint(0, 0)), description->size()};
+            const QRect fieldRect{field->mapTo(row, QPoint(0, 0)), field->size()};
+            const QByteArray context = title->text().toUtf8();
+            EXPECT_GT(title->font().pointSizeF(), static_cast<qreal>(GyanisScribe::Gui::kTextRolePointSizeBody) * 1.9)
+                    << context.toStdString();
+            EXPECT_TRUE(rowRect.contains(titleRect)) << context.toStdString();
+            EXPECT_TRUE(rowRect.contains(fieldRect)) << context.toStdString();
+            EXPECT_GE(title->height(), title->heightForWidth(title->width())) << context.toStdString();
+            if (title->height() >= title->fontMetrics().lineSpacing() * 2)
+            {
+                ++wrappedLabels;
+            }
+            EXPECT_FALSE(titleRect.intersects(fieldRect)) << context.toStdString();
+            if (!description->isHidden() && !description->text().isEmpty())
+            {
+                EXPECT_TRUE(rowRect.contains(descriptionRect)) << context.toStdString();
+                EXPECT_GE(description->height(), description->heightForWidth(description->width())) << context.toStdString();
+                EXPECT_GE(descriptionRect.top(), titleRect.bottom() + 1) << context.toStdString();
+                EXPECT_FALSE(descriptionRect.intersects(fieldRect)) << context.toStdString();
+                if (description->height() >= description->fontMetrics().lineSpacing() * 2)
+                {
+                    ++wrappedLabels;
+                }
+            }
+        }
+        EXPECT_GT(wrappedLabels, 0) << static_cast<int>(pageId) << " 在 200% 字号下没有行名或说明折行，放大前提没成立";
+        EXPECT_EQ(scroll->horizontalScrollBar()->maximum(), 0) << static_cast<int>(pageId);
+        ASSERT_GT(scroll->verticalScrollBar()->maximum(), 0) << static_cast<int>(pageId);
+        scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+        settleEvents();
+        auto *lastField = rows.back()->field();
+        const QRect lastRect{lastField->mapTo(scroll->viewport(), QPoint(0, 0)), lastField->size()};
+        EXPECT_TRUE(scroll->viewport()->rect().contains(lastRect)) << static_cast<int>(pageId) << " 最后一行放大后滚不到完整可见范围";
+        EXPECT_EQ(heading->mapTo(page, QPoint(0, 0)).y(), headerY) << static_cast<int>(pageId);
+        EXPECT_EQ(rows.back()->field(), lastField) << static_cast<int>(pageId);
+    }
+}
+
 /**
  * @brief 恢复默认后再次录入是另一颗有效界面键，不复用旧缓存也不误写固定组合
  */
@@ -4697,6 +4725,43 @@ TEST_F(MainWindowFixture, ThemeChangeKeepsThePageAndPendingFieldEdits)
 }
 
 /**
+ * @brief 钉住从程序入口打开被当前筛选隐藏的记忆页会清掉目录筛选并进入一次
+ */
+TEST_F(MainWindowFixture, OpeningAFilteredOutMemoryPageClearsSearchAndNotifiesOnce)
+{
+    makeWindow();
+    m_window->open(MainWindowPage::General);
+    settleEvents();
+    QSignalSpy memoryShown{m_window.get(), &MainWindow::memoryPageShown};
+    QSignalSpy changed{browser(), &GyanisScribe::Gui::SettingsBrowser::currentPageChanged};
+    ASSERT_TRUE(memoryShown.isValid());
+    ASSERT_TRUE(changed.isValid());
+
+    browser()->searchEdit()->setText(GyanisScribe::Base::uiText("配色方案"));
+    settleEvents();
+    ASSERT_EQ(browser()->currentPageId(), QVariant::fromValue(static_cast<int>(MainWindowPage::Theme)));
+    ASSERT_EQ(memoryShown.count(), 0);
+    ASSERT_EQ(changed.count(), 1);
+    m_window->open(MainWindowPage::Memory);
+    settleEvents();
+    EXPECT_TRUE(browser()->searchEdit()->text().isEmpty());
+    EXPECT_EQ(browser()->currentPageId(), QVariant::fromValue(static_cast<int>(MainWindowPage::Memory)));
+    EXPECT_EQ(memoryShown.count(), 1);
+    EXPECT_EQ(changed.count(), 2);
+
+    browser()->searchEdit()->setText(QStringLiteral("zzzz-no-such-setting"));
+    settleEvents();
+    ASSERT_EQ(browser()->currentPageId(), QVariant::fromValue(static_cast<int>(MainWindowPage::Memory)));
+    EXPECT_TRUE(browser()->navigation()->visiblePageIds().isEmpty());
+    m_window->open(MainWindowPage::Memory);
+    settleEvents();
+    EXPECT_TRUE(browser()->searchEdit()->text().isEmpty());
+    EXPECT_EQ(browser()->currentPageId(), QVariant::fromValue(static_cast<int>(MainWindowPage::Memory)));
+    EXPECT_EQ(memoryShown.count(), 2);
+    EXPECT_EQ(changed.count(), 2);
+}
+
+/**
  * @brief 钉住进入记忆库的通知只来自真实切页，页内操作、主题和尺寸变化都不重报
  */
 TEST_F(MainWindowFixture, MemoryEntryNotificationsFollowOnlyRealPageChanges)
@@ -5086,6 +5151,7 @@ TEST_F(MainWindowFixture, StandardPagesStayCompleteInsideTheCompactWindow)
         ASSERT_TRUE(clickStatus(QUrl{failure.link})) << "失败说明提供的发布页没有真正可点";
         EXPECT_TRUE(capture.urls().contains(QUrl{failure.link}));
         EXPECT_TRUE(offline->replies().back()->isFinished());
+        EXPECT_EQ(offline->unexpectedRequests(), 0) << "离线更新用例发出了没有预排回应的请求";
         EXPECT_EQ(m_store->allKeys(), keysBefore) << "检查更新过程不应写配置";
         EXPECT_EQ(currentPage(), about);
         EXPECT_EQ(about->findChildren<GyanisScribe::Gui::SettingsRow *>().size(), 0);

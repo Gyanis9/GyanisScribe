@@ -111,6 +111,8 @@ namespace GyanisScribe::Gui
         m_contentBody = new QVBoxLayout(m_content);
         m_contentBody->setContentsMargins(0, 0, 0, kBodyBottomPadding);
         m_contentBody->setSpacing(0);
+        // 视口有富余高度时内容仍按行的自然高度排；否则可纵扩的行会被拉开。
+        m_contentBody->setAlignment(Qt::AlignTop);
         m_scroll->setWidget(m_content);
         root->addWidget(wrapColumn(m_scroll, m_scrollOuter, this), 1);
         setCompact(false);

@@ -477,25 +477,25 @@ TEST(MainWindowMapping, ThemeChoicesAndIndicesPointAtEachOther)
 }
 
 /**
- * @brief 钉住主窗口的「序号—页—标签—图标」四者在同一张表上
+ * @brief 钉住主窗口的「序号—页—标签—图标—分组」五者在同一张表上
  * @details 托盘菜单按页跳转、导航行按同一张表出题：分开放就会出现「菜单写着历史、点开是设置」。
  *          图标名也在这里核：导航行的图标来自表里那一列，拼错了界面上就是一个空位。
  *          期望值按下标逐个写死，不取自被测表。
  */
 TEST(MainWindowMapping, PageChoicesBindIndexPageLabelAndIcon)
 {
-    constexpr std::array<std::tuple<MainWindowPage, std::string_view, std::string_view>, 11> expectedPages = {
-            std::tuple{MainWindowPage::General, std::string_view{"通用"}, std::string_view{"Settings"}},
-            std::tuple{MainWindowPage::Capture, std::string_view{"截图"}, std::string_view{"Capture"}},
-            std::tuple{MainWindowPage::Annotation, std::string_view{"标注"}, std::string_view{"Annotation"}},
-            std::tuple{MainWindowPage::Pin, std::string_view{"贴图"}, std::string_view{"Pin"}},
-            std::tuple{MainWindowPage::Record, std::string_view{"录屏"}, std::string_view{"Record"}},
-            std::tuple{MainWindowPage::Ocr, std::string_view{"文字识别"}, std::string_view{"Ocr"}},
-            std::tuple{MainWindowPage::Hotkey, std::string_view{"快捷键"}, std::string_view{"Hotkey"}},
-            std::tuple{MainWindowPage::Theme, std::string_view{"主题"}, std::string_view{"Theme"}},
-            std::tuple{MainWindowPage::About, std::string_view{"关于"}, std::string_view{"About"}},
-            std::tuple{MainWindowPage::History, std::string_view{"历史"}, std::string_view{"History"}},
-            std::tuple{MainWindowPage::Memory, std::string_view{"记忆库"}, std::string_view{"History"}},
+    constexpr std::array<std::tuple<MainWindowPage, std::string_view, std::string_view, std::string_view>, 11> expectedPages = {
+            std::tuple{MainWindowPage::General, std::string_view{"通用"}, std::string_view{"Settings"}, std::string_view{"常规"}},
+            std::tuple{MainWindowPage::Theme, std::string_view{"主题"}, std::string_view{"Theme"}, std::string_view{"常规"}},
+            std::tuple{MainWindowPage::Hotkey, std::string_view{"快捷键"}, std::string_view{"Hotkey"}, std::string_view{"常规"}},
+            std::tuple{MainWindowPage::Capture, std::string_view{"截图"}, std::string_view{"Capture"}, std::string_view{"采集与识别"}},
+            std::tuple{MainWindowPage::Annotation, std::string_view{"标注"}, std::string_view{"Annotation"}, std::string_view{"采集与识别"}},
+            std::tuple{MainWindowPage::Pin, std::string_view{"贴图"}, std::string_view{"Pin"}, std::string_view{"采集与识别"}},
+            std::tuple{MainWindowPage::Record, std::string_view{"录屏"}, std::string_view{"Record"}, std::string_view{"采集与识别"}},
+            std::tuple{MainWindowPage::Ocr, std::string_view{"文字识别"}, std::string_view{"Ocr"}, std::string_view{"采集与识别"}},
+            std::tuple{MainWindowPage::History, std::string_view{"历史"}, std::string_view{"History"}, std::string_view{"数据"}},
+            std::tuple{MainWindowPage::Memory, std::string_view{"记忆库"}, std::string_view{"Memory"}, std::string_view{"数据"}},
+            std::tuple{MainWindowPage::About, std::string_view{"关于"}, std::string_view{"About"}, std::string_view{"关于"}},
     };
 
     const auto pages = pageChoices();
@@ -505,6 +505,8 @@ TEST(MainWindowMapping, PageChoicesBindIndexPageLabelAndIcon)
     {
         EXPECT_EQ(pages[index].page, std::get<0>(expectedPages[index])) << index;
         EXPECT_EQ(pages[index].label, std::get<1>(expectedPages[index])) << index;
+        EXPECT_EQ(pages[index].icon, std::get<2>(expectedPages[index])) << index;
+        EXPECT_EQ(pages[index].section, std::get<3>(expectedPages[index])) << index;
         EXPECT_EQ(indexOfMainWindowPage(std::get<0>(expectedPages[index])), static_cast<int>(index)) << index;
         EXPECT_TRUE(available.contains(QString::fromUtf8(std::string{pages[index].icon}.c_str()))) << "导航行点名了一枚资源里没有的图标：" << std::string{pages[index].icon};
     }

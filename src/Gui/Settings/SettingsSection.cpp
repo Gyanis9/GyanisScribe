@@ -106,7 +106,7 @@ namespace GyanisScribe::Gui
     void SettingsSection::updateDividers()
     {
         bool hasVisibleRow = false;
-        for (SettingsRow *row: rows(true))
+        for (SettingsRow *row: rows(false))
         {
             const bool visible = !row->isHidden();
             row->setShowTopDivider(visible && hasVisibleRow);

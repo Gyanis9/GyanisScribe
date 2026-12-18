@@ -147,8 +147,12 @@ namespace GyanisScribe::Gui
     void SettingsBrowser::open(const QVariant &pageId)
     {
         const qsizetype index = entryIndex(pageId);
-        if (index >= 0 && m_matches.at(index))
+        if (index >= 0)
         {
+            if (!m_matches.at(index))
+            {
+                m_search->clear();
+            }
             applySelection(pageId, true);
         }
     }

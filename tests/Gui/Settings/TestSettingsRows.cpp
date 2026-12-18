@@ -6,6 +6,7 @@
 #include "Gui/Controls/Button.h"
 #include "Gui/Controls/CheckBox.h"
 #include "Gui/Controls/ComboBox.h"
+#include "Gui/Controls/FocusRing.h"
 #include "Gui/Controls/SpinBox.h"
 #include "Gui/Settings/SettingsPage.h"
 #include "Gui/Settings/SettingsRow.h"
@@ -249,6 +250,31 @@ namespace
         EXPECT_EQ(highContrast.pixelColor(a2->mapTo(&view.host, QPoint(lineX, 1))), strongBorder);
     }
 
+    TEST_F(SettingsRowTest, SubsectionsOwnTheirDividersAndDoNotSplitTheParentRows)
+    {
+        Host view(955, 650);
+        auto *section = view.page->addSection(QStringLiteral("快捷键"));
+        auto *first = section->addRow(QStringLiteral("截图"), QString{}, new QLineEdit);
+        auto *middle = section->addRow(QStringLiteral("录屏"), QString{}, new QLineEdit);
+        auto *subsection = section->addSubsection(QStringLiteral("应用内快捷键"));
+        auto *insideFirst = subsection->addRow(QStringLiteral("新建标签"), QString{}, new QLineEdit);
+        auto *insideSecond = subsection->addRow(QStringLiteral("关闭标签"), QString{}, new QLineEdit);
+        auto *last = section->addRow(QStringLiteral("恢复默认"), QString{}, new QLineEdit);
+        settle();
+        ASSERT_EQ(section->rows().size(), 3);
+        ASSERT_EQ(section->rows(true).size(), 5);
+        const QImage image = view.host.grab().toImage();
+        const QColor border = activePalette().border;
+        const auto topPixel = [&](const SettingsRow *row) {
+            return image.pixelColor(row->mapTo(&view.host, QPoint(row->width() - 6, 0)));
+        };
+        EXPECT_NE(topPixel(first), border);
+        EXPECT_EQ(topPixel(middle), border);
+        EXPECT_NE(topPixel(insideFirst), border) << "子节的首行不应接在父级行的分隔线上";
+        EXPECT_EQ(topPixel(insideSecond), border);
+        EXPECT_EQ(topPixel(last), border);
+    }
+
     TEST_F(SettingsRowTest, LongDescriptionsWrapGrowAndFoldToBelowWithoutOverlap)
     {
         Host view(955, 800);
@@ -482,5 +508,106 @@ namespace
         EXPECT_TRUE(comboRow->field() != nullptr);
         EXPECT_GT(checkRow->height(), 0);
         EXPECT_GT(view.page->contentWidget()->height(), 0);
+    }
+
+    /**
+     * @brief 聚焦的字段随正文滚动、换行重排后，焦点环仍与它的当前矩形重合
+     * @details 控件只调整内容，不重建行与字段；较长的页要滚到字段所在处再放大行文字，
+     *          外圈落在当前字段边缘，而不是留在重排前的位置。
+     */
+    TEST_F(SettingsRowTest, FocusRingTracksFieldThroughScrollAndLargeTypeReflow)
+    {
+        Host view(683, 420);
+        view.page->setCompact(true);
+        auto *section = view.page->addSection(QStringLiteral("长页里的字段"));
+        for (int index = 0; index < 6; ++index)
+        {
+            auto *spin = new SpinBox;
+            spin->setRange(0, 100);
+            section->addRow(index == 4 ? QStringLiteral("聚焦字段所在的设置项") : QStringLiteral("前面的设置项"),
+                            QStringLiteral("折行重排后说明、标题与字段各自保留自己的位置。"), spin);
+        }
+        settle();
+        auto *scroll = view.page->scrollArea();
+        ASSERT_NE(scroll, nullptr);
+        auto *target = section->rows().at(4)->field();
+        ASSERT_NE(target, nullptr);
+        scroll->ensureWidgetVisible(target, 0, 40);
+        settle();
+
+        struct RingGuard
+        {
+            RingGuard() : controller([] { return paletteFor(activeThemeKind()); })
+            {
+                controller.setThemeKind(ThemeKind::Light);
+                qApp->installEventFilter(&controller);
+            }
+
+            ~RingGuard()
+            {
+                qApp->removeEventFilter(&controller);
+            }
+
+            GyanisScribe::Gui::FocusRingController controller;
+        } ring;
+
+        target->setFocus(Qt::TabFocusReason);
+        settle();
+        ASSERT_TRUE(target->hasFocus());
+        const auto overlays = view.page->findChildren<GyanisScribe::Gui::FocusRingOverlay *>();
+        ASSERT_EQ(overlays.size(), 1);
+        auto *overlay = overlays.front();
+        const auto expectedGeometry = [target, overlay]
+        {
+            return QRect{target->mapTo(overlay->parentWidget(), QPoint(0, 0)), target->size()}.adjusted(-6, -6, 6, 6);
+        };
+        const auto ringCoversTarget = [&]
+        {
+            EXPECT_TRUE(overlay->isVisible());
+            EXPECT_EQ(overlay->geometry(), expectedGeometry());
+            const QPoint fieldTopLeft = target->mapTo(&view.host, QPoint(0, 0));
+            const QImage shot = view.host.grab().toImage();
+            const QColor rim = shot.pixelColor(fieldTopLeft.x() - 1, fieldTopLeft.y() + target->height() / 2);
+            EXPECT_GT(rim.blue(), rim.red() + 18) << "聚焦字段的边缘没有当前的内环";
+        };
+        ringCoversTarget();
+        const QPoint beforeScroll = overlay->mapTo(&view.host, QPoint(0, 0));
+        scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->value() - 36);
+        settle();
+        ASSERT_GT(scroll->verticalScrollBar()->value(), 0);
+        ASSERT_TRUE(target->isVisible());
+        EXPECT_NE(overlay->mapTo(&view.host, QPoint(0, 0)), beforeScroll);
+        ringCoversTarget();
+
+        for (QLabel *label: {section->rows().at(4)->titleLabel(), section->rows().at(4)->descriptionLabel()})
+        {
+            QFont font = label->font();
+            font.setPointSizeF(font.pointSizeF() * 2.0);
+            label->setFont(font);
+        }
+        for (int turn = 0; turn < 3; ++turn)
+        {
+            settle();
+        }
+        EXPECT_EQ(section->rows().at(4)->field(), target);
+        scroll->ensureWidgetVisible(target, 0, 40);
+        settle();
+        ringCoversTarget();
+        EXPECT_EQ(scroll->horizontalScrollBar()->maximum(), 0);
+    }
+
+    /** @brief 页面先于分组显示且有富余高度时，短行保持内容高度而不被拉伸。 */
+    TEST_F(SettingsRowTest, RowsKeepIntrinsicHeightWhenViewportHasSpareSpace)
+    {
+        Host view(955, 800);
+        auto *section = view.page->addSection(QStringLiteral("界面主题"));
+        auto *comboRow = section->addRow(QStringLiteral("配色方案"), {}, makeCombo());
+        auto *checkRow = section->addRow(QStringLiteral("启用动画"), {}, new CheckBox);
+        settle();
+        ASSERT_GT(view.page->scrollArea()->viewport()->height(), comboRow->height() + checkRow->height() + section->titleLabel()->height());
+        EXPECT_EQ(comboRow->height(), static_cast<const QWidget *>(comboRow)->heightForWidth(comboRow->width()));
+        EXPECT_EQ(checkRow->height(), static_cast<const QWidget *>(checkRow)->heightForWidth(checkRow->width()));
+        EXPECT_LE(originIn(comboRow->field(), comboRow).y() + comboRow->field()->height(), comboRow->height());
+        EXPECT_LE(originIn(checkRow->field(), checkRow).y() + checkRow->field()->height(), checkRow->height());
     }
 } // namespace

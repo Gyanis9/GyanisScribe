@@ -31,6 +31,7 @@
 #include "Gui/Record/RecordingRegionOverlay.h"
 #include "Gui/Record/RecordingToolbar.h"
 #include "Gui/Rewind/RewindPickerWindow.h"
+#include "Gui/Settings/SettingsNavigation.h"
 #include "Gui/Theme/ThemeManager.h"
 #include "Main/AppController.h"
 
@@ -3768,10 +3769,22 @@ namespace GyanisScribe
 
         auto *window = mainWindowOnDesk();
         ASSERT_NE(window, nullptr);
-        auto *navRows = window->findChild<QListWidget *>(QStringLiteral("settingsNav"));
+        auto *navRows = window->findChild<Gui::SettingsNavigation *>();
         ASSERT_NE(navRows, nullptr) << "主窗口没有导航行";
-
-        navRows->setCurrentRow(Main::indexOfMainWindowPage(Main::MainWindowPage::Memory));
+        const QList<QListWidgetItem *> matches = navRows->findItems(QStringLiteral("记忆库"), Qt::MatchExactly);
+        ASSERT_EQ(matches.size(), 1);
+        QListWidgetItem *memoryItem = matches.constFirst();
+        ASSERT_TRUE(memoryItem->flags().testFlag(Qt::ItemIsSelectable));
+        ASSERT_TRUE(navRows->viewport()->isVisible());
+        const QPoint local = navRows->visualItemRect(memoryItem).center();
+        ASSERT_TRUE(navRows->viewport()->rect().contains(local));
+        const QPointF global = navRows->viewport()->mapToGlobal(local);
+        QMouseEvent press{QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(navRows->viewport(), &press);
+        QMouseEvent release{QEvent::MouseButtonRelease, local, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(navRows->viewport(), &release);
+        QCoreApplication::processEvents();
+        EXPECT_EQ(navRows->currentPageId(), QVariant::fromValue(static_cast<int>(Main::MainWindowPage::Memory)));
         EXPECT_TRUE(memoryRows().empty()) << "从导航行进记忆库页没有清掉原图缺失的行";
     }
 

@@ -350,6 +350,41 @@ namespace
         EXPECT_EQ(browser.currentPage(), catalog.general);
     }
 
+    TEST_F(SettingsBrowserTest, ExplicitOpenRestoresAFilteredOutPageAndKeepsUnknownIdsInert)
+    {
+        Host host;
+        SettingsBrowser &browser = *host.browser;
+        Catalog &catalog = host.catalog;
+        SettingsSearchEdit *search = browser.searchEdit();
+        QSignalSpy changed{&browser, &SettingsBrowser::currentPageChanged};
+        ASSERT_EQ(browser.currentPageId().toString(), QStringLiteral("opaque/general"));
+        search->setText(QStringLiteral("ocr e"));
+        settle();
+        ASSERT_EQ(browser.currentPageId().toString(), QStringLiteral("opaque/general"));
+        EXPECT_EQ(browser.navigation()->visiblePageIds(), ids({QStringLiteral("opaque/general")}));
+        EXPECT_EQ(changed.count(), 0);
+
+        browser.open(QStringLiteral("no-such-page"));
+        settle();
+        EXPECT_EQ(search->text(), QStringLiteral("ocr e"));
+        EXPECT_EQ(browser.currentPageId().toString(), QStringLiteral("opaque/general"));
+        EXPECT_EQ(browser.navigation()->visiblePageIds(), ids({QStringLiteral("opaque/general")}));
+        EXPECT_EQ(changed.count(), 0);
+
+        browser.open(QStringLiteral("opaque/memory"));
+        settle();
+        EXPECT_TRUE(search->text().isEmpty());
+        EXPECT_EQ(browser.currentPageId().toString(), QStringLiteral("opaque/memory"));
+        EXPECT_EQ(browser.currentPage(), catalog.memory);
+        EXPECT_TRUE(catalog.memory->isVisible());
+        EXPECT_FALSE(catalog.general->isVisible());
+        EXPECT_EQ(browser.navigation()->visiblePageIds().size(), 4);
+        EXPECT_TRUE(rowShown(catalog.model));
+        EXPECT_TRUE(rowShown(catalog.memoryAlias));
+        EXPECT_EQ(catalog.memoryFilter->text(), QStringLiteral("记忆私有搜索词"));
+        EXPECT_EQ(changed.count(), 1);
+    }
+
     TEST_F(SettingsBrowserTest, NoResultsShowsSharedEmptyStateAndClearRestoresSelectedPage)
     {
         Host host;
