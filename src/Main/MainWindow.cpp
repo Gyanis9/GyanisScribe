@@ -67,6 +67,7 @@
 #include <QLineEdit>
 #include <QList>
 #include <QListWidget>
+#include <QNetworkAccessManager>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QShortcut>
@@ -1628,11 +1629,11 @@ namespace GyanisScribe::Main
 
     MainWindow::MainWindow(GyanisScribe::Core::ISettingsStore &settings, GyanisScribe::Gui::ThemeManager &theme, GyanisScribe::Gui::IconProvider &icons,
                            GyanisScribe::Core::HistoryStore &historyStore, GyanisScribe::Core::MemoryIndex &memoryIndex, GyanisScribe::Platform::PlatformCapabilities capabilities,
-                           GyanisScribe::Platform::IPlatformIntegration &integration, QWidget *parent) :
+                           GyanisScribe::Platform::IPlatformIntegration &integration, QWidget *parent, QNetworkAccessManager *updateNetwork) :
         QWidget(parent), m_settings(settings), m_theme(theme), m_icons(icons), m_capabilities(capabilities),
         m_audioDevices(std::make_unique<GyanisScribe::Plugins::FfmpegAudioDeviceEnumerator>()),
         m_videoEncoders(std::make_unique<GyanisScribe::Plugins::FfmpegVideoEncoderEnumerator>()), m_integration(integration), m_historyStore(historyStore),
-        m_memoryIndex(memoryIndex)
+        m_memoryIndex(memoryIndex), m_updateNetwork(updateNetwork)
     {
         setWindowTitle(GyanisScribe::Base::uiText("智录 设置"));
         setWindowIcon(icons.brandIcon());
@@ -2969,7 +2970,8 @@ namespace GyanisScribe::Main
         status->setTextInteractionFlags(Qt::TextBrowserInteraction);
         status->setOpenExternalLinks(false);
         QObject::connect(status, &QLabel::linkActivated, status, [](const QString &link) { QDesktopServices::openUrl(QUrl{link}); });
-        m_updateChecker = std::make_unique<GyanisScribe::App::UpdateChecker>(this);
+        auto *updateRequests = m_updateNetwork != nullptr ? m_updateNetwork : new QNetworkAccessManager{this};
+        m_updateChecker = std::make_unique<GyanisScribe::App::UpdateChecker>(updateRequests, this);
         QObject::connect(m_updateChecker.get(), &GyanisScribe::App::UpdateChecker::finished, status,
                          [checkButton, status](const GyanisScribe::App::UpdateVerdict &verdict)
                          {

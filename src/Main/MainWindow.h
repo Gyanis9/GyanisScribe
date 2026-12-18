@@ -25,6 +25,7 @@
 #include <string_view>
 
 class QCheckBox;
+class QNetworkAccessManager;
 class QResizeEvent;
 
 namespace GyanisScribe::Core
@@ -230,12 +231,13 @@ namespace GyanisScribe::Main
          * @param integration 平台动作出口：开机启动、单实例唤醒这类真要落地的事经它去做；
          *        能力位只说「有没有」，动作得有一个真对象，两者不许互相顶替
          * @param parent Qt 父对象
+         * @param updateNetwork 可选的更新请求入口；不传时窗口自建一个归自己所有，传入时只借用，调用方须保证它比窗口活得久
          * @note 刻意不认识 AppController：热键与语言的改动由各自的订阅者接走，
          *       设置页不需要为了「生效」去拖一个控制器进来。历史页的三个出口同样只发信号。
          */
         explicit MainWindow(GyanisScribe::Core::ISettingsStore &settings, GyanisScribe::Gui::ThemeManager &theme, GyanisScribe::Gui::IconProvider &icons,
                             GyanisScribe::Core::HistoryStore &historyStore, GyanisScribe::Core::MemoryIndex &memoryIndex, GyanisScribe::Platform::PlatformCapabilities capabilities,
-                            GyanisScribe::Platform::IPlatformIntegration &integration, QWidget *parent = nullptr);
+                            GyanisScribe::Platform::IPlatformIntegration &integration, QWidget *parent = nullptr, QNetworkAccessManager *updateNetwork = nullptr);
 
         /**
          * @brief 析构：设备枚举器要在这里才看得到完整类型，窗口几何也在这里落盘
@@ -529,6 +531,7 @@ namespace GyanisScribe::Main
         GyanisScribe::Core::HistoryStore                                    &m_historyStore;        ///< 历史清单，历史页从它读
         GyanisScribe::Core::MemoryIndex                                     &m_memoryIndex;         ///< 记忆索引，记忆页从它查
         // 排在历史后面只为照声明次序初始化（它默认是空的，构造列表里没写它；夹在中间会让后两项的初始化次序与声明不符）
+        QNetworkAccessManager *m_updateNetwork = nullptr;                             ///< 关于页的更新请求入口：为空时自建，注入时只借用
         std::unique_ptr<GyanisScribe::App::UpdateChecker> m_updateChecker;           ///< 检查更新那一条：关于页按一下才发请求，不是启动就联网
         GyanisScribe::Gui::HistoryView                   *m_history       = nullptr; ///< 历史页控件，重读清单时刷新它
         GyanisScribe::Gui::MemoryView                    *m_memory        = nullptr; ///< 记忆库页控件，重读索引与各条横幅都在它身上

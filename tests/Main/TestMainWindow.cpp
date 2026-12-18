@@ -29,6 +29,7 @@
 #include "Core/Hotkey/HotkeyCombination.h"
 #include "Core/Settings/SettingsStore.h"
 #include "Gui/Controls/AppShortcuts.h"
+#include "Gui/Controls/Button.h"
 #include "Gui/Controls/CheckBox.h"
 #include "Gui/Controls/ScrollBar.h"
 #include "Gui/History/HistoryView.h"
@@ -62,8 +63,12 @@ using GyanisScribe::Main::updateStatusHtml;
 #include <QCheckBox>
 #include <QColor>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QFile>
 #include <QFileInfo>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QFormLayout>
 #include <QVBoxLayout>
 #include <QFontMetrics>
@@ -100,6 +105,7 @@ using GyanisScribe::Main::updateStatusHtml;
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <format>
 #include <limits>
@@ -108,6 +114,8 @@ using GyanisScribe::Main::updateStatusHtml;
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace
@@ -134,6 +142,139 @@ namespace
     {
         return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
     }
+
+    /// 离线回应替身：待用例放行后才把预先摆好的状态、正文与错误按真实次序交回。
+    class OfflineUpdateReply final : public QNetworkReply
+    {
+    public:
+        explicit OfflineUpdateReply(const QByteArray &payload = {}, const QNetworkReply::NetworkError error = QNetworkReply::NoError,
+                                    const int httpStatus = 200, QObject *parent = nullptr) :
+            QNetworkReply(parent), m_payload(payload)
+        {
+            setAttribute(QNetworkRequest::HttpStatusCodeAttribute, httpStatus);
+            open(ReadOnly | Unbuffered);
+            if (error != QNetworkReply::NoError)
+            {
+                setError(error, QStringLiteral("离线回应指定的错误"));
+            }
+        }
+
+        void abort() override
+        {}
+
+        [[nodiscard]] qint64 bytesAvailable() const override
+        {
+            return (m_payload.size() - m_offset) + QNetworkReply::bytesAvailable();
+        }
+
+        [[nodiscard]] bool isSequential() const override
+        {
+            return true;
+        }
+
+        void finish()
+        {
+            setFinished(true);
+            emit finished();
+        }
+
+    protected:
+        [[nodiscard]] qint64 readData(char *data, const qint64 maxSize) override
+        {
+            const qint64 take = std::min(m_payload.size() - m_offset, maxSize);
+            if (take <= 0)
+            {
+                return -1;
+            }
+            std::copy_n(m_payload.constData() + m_offset, take, data);
+            m_offset += take;
+            return take;
+        }
+
+    private:
+        QByteArray m_payload;
+        qint64 m_offset = 0;
+    };
+
+    /// 离线更新入口：没有排好回应就记失败，避免关于页在未察觉时访问真实网络。
+    class OfflineUpdateNetwork final : public QNetworkAccessManager
+    {
+    public:
+        void queueReply(const QByteArray &payload = {}, const QNetworkReply::NetworkError error = QNetworkReply::NoError,
+                        const int httpStatus = 200)
+        {
+            m_queued.push_back(std::tuple{payload, error, httpStatus});
+        }
+
+        [[nodiscard]] const std::vector<OfflineUpdateReply *> &replies() const noexcept
+        {
+            return m_replies;
+        }
+
+    protected:
+        QNetworkReply *createRequest(Operation, const QNetworkRequest &request, QIODevice *) override
+        {
+            m_lastRequest = request;
+            if (m_queued.empty())
+            {
+                ADD_FAILURE() << "关于页发了一次未准备回应的更新请求";
+                return new OfflineUpdateReply({}, QNetworkReply::UnknownNetworkError, 0, this);
+            }
+            const auto [payload, error, status] = m_queued.front();
+            m_queued.pop_front();
+            auto *reply = new OfflineUpdateReply(payload, error, status, this);
+            m_replies.push_back(reply);
+            return reply;
+        }
+
+    private:
+        std::deque<std::tuple<QByteArray, QNetworkReply::NetworkError, int>> m_queued;
+        std::vector<OfflineUpdateReply *> m_replies;
+        QNetworkRequest m_lastRequest;
+    };
+
+    /// 记录关于页交给系统的链接，不启动浏览器。
+    class AboutUrlCapture final : public QObject
+    {
+        Q_OBJECT
+
+    public:
+        [[nodiscard]] const QList<QUrl> &urls() const noexcept
+        {
+            return m_urls;
+        }
+
+    public slots:
+        void recordUrl(const QUrl &url)
+        {
+            m_urls.append(url);
+        }
+
+    private:
+        QList<QUrl> m_urls;
+    };
+
+    /// 只临时接住本用例内的 http/https 入口，退出时恢复系统原有处理。
+    struct AboutUrlGuard final
+    {
+        explicit AboutUrlGuard(AboutUrlCapture *capture) : m_capture(capture)
+        {
+            for (const auto *scheme: {"http", "https"})
+            {
+                QDesktopServices::setUrlHandler(QString::fromLatin1(scheme), m_capture, "recordUrl");
+            }
+        }
+
+        ~AboutUrlGuard()
+        {
+            for (const auto *scheme: {"http", "https"})
+            {
+                QDesktopServices::unsetUrlHandler(QString::fromLatin1(scheme));
+            }
+        }
+
+        AboutUrlCapture *m_capture;
+    };
 
     /// 造一张小 PNG：历史清单会丢掉成品不在的记录，路径上得先有真文件
     bool writeShot(const std::filesystem::path &path)
@@ -179,8 +320,9 @@ namespace
 
         void TearDown() override
         {
-            // 窗口先于存储析构：它只借引用，反过来会让 QSettings 在窗口还活着时被销毁
+            // 窗口先于存储与网络替身析构：它只借引用，反过来会让连接落在已析构的对象上
             m_window.reset();
+            m_updateNetwork.reset();
             m_theme.reset();
             m_store.reset();
             m_historyStore.reset();
@@ -209,7 +351,7 @@ namespace
             m_capabilities.uiElements       = uiElements;
             m_capabilities.sceneCleanup     = sceneCleanup;
             m_capabilities.captureExclusion = captureExclusion;
-            m_window                        = std::make_unique<MainWindow>(*m_store, *m_theme, *m_icons, *m_historyStore, *m_memoryIndex, m_capabilities, *m_integration);
+            m_window                        = std::make_unique<MainWindow>(*m_store, *m_theme, *m_icons, *m_historyStore, *m_memoryIndex, m_capabilities, *m_integration, nullptr, m_updateNetwork.get());
             m_window->setAttribute(Qt::WA_DontShowOnScreen);
         }
 
@@ -304,6 +446,7 @@ namespace
         std::unique_ptr<SettingsStore>                   m_store;
         std::unique_ptr<ThemeManager>                    m_theme;
         std::unique_ptr<MainWindow>                      m_window;
+        std::unique_ptr<QNetworkAccessManager>           m_updateNetwork; ///< 用例指定的离线更新入口；默认不设置，窗口按生产路径自建
         /// 建窗口时那份能力表，动作条的用例按它算出预期条目
         GyanisScribe::Platform::PlatformCapabilities                  m_capabilities;
         std::unique_ptr<GyanisScribe::Platform::IPlatformIntegration> m_integration; ///< 平台动作（开机启动那一格要真对象）
@@ -4670,3 +4813,335 @@ TEST_F(MainWindowFixture, StandardPagesStayCompleteInsideTheCompactWindow)
         EXPECT_GT(rowsChecked, 0) << page->titleLabel()->text().toStdString();
     }
 }
+
+    /// 本用例临时替换应用版本；退出时恢复，避免影响同可执行体内的其他检查。
+    struct ApplicationVersionGuard final
+    {
+        explicit ApplicationVersionGuard(const QString &version) : m_previous(QCoreApplication::applicationVersion())
+        {
+            QCoreApplication::setApplicationVersion(version);
+        }
+
+        ~ApplicationVersionGuard()
+        {
+            QCoreApplication::setApplicationVersion(m_previous);
+        }
+
+        ApplicationVersionGuard(const ApplicationVersionGuard &) = delete;
+        ApplicationVersionGuard &operator=(const ApplicationVersionGuard &) = delete;
+
+    private:
+        QString m_previous;
+    };
+
+    /**
+     * @brief 钉住历史、记忆库与关于共用外壳而不重建各自内容，并且目录只搜设置名称
+     * @details 三个页面都没有可按文字筛选的标准行：页名命中要完整显示原视图，内部动作名与别名
+     *          不得变成目录命中。目录筛选、主题切换、尺寸变化之后，原视图实例与内部筛选都不应被改写。
+     */
+    TEST_F(MainWindowFixture, SpecialPagesKeepTheirContentWhileTheSharedShellFilters)
+    {
+        makeWindow();
+        m_window->resize(m_window->minimumWidth(), m_window->minimumHeight());
+        settleEvents();
+        auto *settingsSearch = browser()->searchEdit();
+        ASSERT_NE(settingsSearch, nullptr);
+        const auto resetSearch = [this]
+        {
+            auto *empty = stack()->findChild<QWidget *>(QStringLiteral("settingsEmptyState"));
+            EXPECT_NE(empty, nullptr);
+            if (empty == nullptr)
+            {
+                return;
+            }
+            auto *reset = empty->findChild<QPushButton *>();
+            EXPECT_NE(reset, nullptr);
+            if (reset != nullptr)
+            {
+                QTest::mouseClick(reset, Qt::LeftButton);
+                settleEvents();
+            }
+        };
+
+        m_window->open(MainWindowPage::History);
+        settleEvents();
+        auto *historyPage = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+        ASSERT_NE(historyPage, nullptr);
+        auto *historyView = historyPage->findChild<GyanisScribe::Gui::HistoryView *>();
+        ASSERT_NE(historyView, nullptr);
+        ASSERT_EQ(m_window->findChildren<GyanisScribe::Gui::HistoryView *>().size(), 1);
+        auto *historySearch = historyView->findChild<QLineEdit *>();
+        ASSERT_NE(historySearch, nullptr);
+        historySearch->setText(QStringLiteral("历史页内部筛选"));
+        EXPECT_EQ(historyPage->findChildren<GyanisScribe::Gui::SettingsRow *>().size(), 0);
+        EXPECT_FALSE(historyPage->titleLabel()->text().isEmpty());
+        EXPECT_FALSE(historyPage->introLabel()->text().isEmpty());
+        settingsSearch->setText(QStringLiteral("清空列表"));
+        settleEvents();
+        EXPECT_EQ(stack()->currentWidget()->objectName(), QStringLiteral("settingsEmptyState"));
+        EXPECT_EQ(browser()->currentPage(), historyPage);
+        EXPECT_FALSE(historyPage->isVisible());
+        EXPECT_EQ(historySearch->text(), QStringLiteral("历史页内部筛选"));
+        resetSearch();
+        EXPECT_EQ(currentPage(), historyPage);
+        EXPECT_TRUE(historyPage->isVisible());
+        EXPECT_EQ(historyView->findChild<QLineEdit *>(), historySearch);
+        EXPECT_EQ(historySearch->text(), QStringLiteral("历史页内部筛选"));
+        settingsSearch->setText(QStringLiteral("历史"));
+        settleEvents();
+        EXPECT_EQ(currentPage(), historyPage);
+        EXPECT_TRUE(historyPage->isVisible());
+        settingsSearch->clear();
+        settleEvents();
+
+        m_window->open(MainWindowPage::Memory);
+        settleEvents();
+        auto *memoryPage = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+        ASSERT_NE(memoryPage, nullptr);
+        auto *memoryView = memoryPage->findChild<GyanisScribe::Gui::MemoryView *>();
+        ASSERT_NE(memoryView, nullptr);
+        ASSERT_EQ(m_window->findChildren<GyanisScribe::Gui::MemoryView *>().size(), 1);
+        auto *memorySearch = m_window->findChild<QLineEdit *>(QStringLiteral("memorySearch"));
+        ASSERT_NE(memorySearch, nullptr);
+        EXPECT_NE(memorySearch, settingsSearch);
+        memorySearch->setText(QStringLiteral("记忆页内部筛选"));
+        EXPECT_EQ(memoryPage->findChildren<GyanisScribe::Gui::SettingsRow *>().size(), 0);
+        EXPECT_FALSE(memoryPage->introLabel()->text().isEmpty());
+        settingsSearch->setText(QStringLiteral("合并重复图"));
+        settleEvents();
+        EXPECT_EQ(stack()->currentWidget()->objectName(), QStringLiteral("settingsEmptyState"));
+        EXPECT_EQ(browser()->currentPage(), memoryPage);
+        EXPECT_EQ(memorySearch->text(), QStringLiteral("记忆页内部筛选"));
+        resetSearch();
+        EXPECT_EQ(currentPage(), memoryPage);
+        EXPECT_EQ(memoryPage->findChild<GyanisScribe::Gui::MemoryView *>(), memoryView);
+        EXPECT_EQ(memorySearch->text(), QStringLiteral("记忆页内部筛选"));
+        EXPECT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Dark).has_value());
+        settleEvents();
+        EXPECT_EQ(currentPage(), memoryPage);
+        EXPECT_EQ(memoryPage->findChild<GyanisScribe::Gui::MemoryView *>(), memoryView);
+        m_window->resize(GyanisScribe::Gui::kSettingsWindowDefaultWidth, GyanisScribe::Gui::kSettingsWindowDefaultHeight);
+        settleEvents();
+        EXPECT_EQ(memoryPage->findChild<GyanisScribe::Gui::MemoryView *>(), memoryView);
+        EXPECT_EQ(memorySearch->text(), QStringLiteral("记忆页内部筛选"));
+
+        m_window->open(MainWindowPage::About);
+        settleEvents();
+        auto *aboutPage = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+        ASSERT_NE(aboutPage, nullptr);
+        ASSERT_EQ(aboutPage->findChildren<GyanisScribe::Gui::SettingsPage *>().size(), 0);
+        ASSERT_EQ(aboutPage->findChildren<QScrollArea *>(QStringLiteral("settingsScroll")).size(), 1);
+        EXPECT_EQ(aboutPage->findChildren<GyanisScribe::Gui::SettingsRow *>().size(), 0);
+        m_window->open(MainWindowPage::History);
+        ASSERT_EQ(historyPage->findChildren<QScrollArea *>(QStringLiteral("settingsScroll")).size(), 1);
+        m_window->open(MainWindowPage::Memory);
+        ASSERT_EQ(memoryPage->findChildren<QScrollArea *>(QStringLiteral("settingsScroll")).size(), 1);
+        QPushButton *check = nullptr;
+        for (auto *button: aboutPage->findChildren<QPushButton *>())
+        {
+            if (button->accessibleName() == GyanisScribe::Base::uiText("检查更新"))
+            {
+                check = button;
+            }
+        }
+        ASSERT_NE(check, nullptr) << "关于页没有留下检查更新入口";
+        m_window->open(MainWindowPage::About);
+        settleEvents();
+        EXPECT_EQ(currentPage(), aboutPage);
+        EXPECT_TRUE(aboutPage->isVisible());
+        settingsSearch->setText(QStringLiteral("检查更新"));
+        settleEvents();
+        EXPECT_EQ(stack()->currentWidget()->objectName(), QStringLiteral("settingsEmptyState"));
+        resetSearch();
+        EXPECT_EQ(currentPage(), aboutPage);
+        EXPECT_TRUE(aboutPage->isVisible());
+        EXPECT_NE(aboutPage->findChild<QPushButton *>(), nullptr);
+        EXPECT_EQ(check->accessibleName(), GyanisScribe::Base::uiText("检查更新"));
+        EXPECT_EQ(aboutPage->findChildren<GyanisScribe::Gui::SettingsPage *>().size(), 0);
+    }
+
+    /**
+     * @brief 钉住关于页的检查中状态与无更新、有新版本、网络失败三个离线结果
+     * @details 只在真实点击后发一次请求，处理中按钮禁用且切页、缩放、重复触发都不再请求；
+     *          每个结果都恢复按钮并保留共享页壳。状态链接经系统入口发出，但本用例只捕获地址。
+     */
+    TEST_F(MainWindowFixture, AboutChecksUpdatesThroughPendingAndEveryOutcome)
+    {
+        ApplicationVersionGuard restoreVersion{QStringLiteral("1.2.3")};
+        auto ownedNetwork = std::make_unique<OfflineUpdateNetwork>();
+        auto *offline = ownedNetwork.get();
+        m_updateNetwork = std::move(ownedNetwork);
+        const QString runningVersion = QApplication::applicationVersion();
+        ASSERT_EQ(runningVersion, QStringLiteral("1.2.3"));
+        const QStringList keysBefore = m_store->allKeys();
+        AboutUrlCapture capture;
+        AboutUrlGuard urlGuard{&capture};
+
+        makeWindow();
+        m_window->open(MainWindowPage::About);
+        settleEvents();
+        auto *about = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+        ASSERT_NE(about, nullptr);
+        GyanisScribe::Gui::Button *check = nullptr;
+        QLabel *status = nullptr;
+        for (auto *button: about->findChildren<QPushButton *>())
+        {
+            if (button->accessibleName() == GyanisScribe::Base::uiText("检查更新"))
+            {
+                check = static_cast<GyanisScribe::Gui::Button *>(button); // 控制类没有 Q_OBJECT，但其按钮都从工厂里带轮廓创建
+            }
+        }
+        for (auto *label: about->findChildren<QLabel *>())
+        {
+            if (label->objectName() == QStringLiteral("pageHint") && label->accessibleName() == GyanisScribe::Base::uiText("检查更新"))
+            {
+                status = label;
+            }
+        }
+        ASSERT_NE(check, nullptr) << "关于页没有检查更新按钮";
+        ASSERT_NE(status, nullptr) << "关于页没有检查更新状态行";
+        EXPECT_TRUE(check->isEnabled());
+        EXPECT_TRUE(check->outlineVisible());
+        EXPECT_TRUE(status->wordWrap());
+        EXPECT_FALSE(status->openExternalLinks());
+        EXPECT_TRUE(status->textInteractionFlags().testFlag(Qt::LinksAccessibleByMouse));
+        EXPECT_TRUE(offline->replies().empty()) << "只构造或打开关于页不应联网";
+        EXPECT_EQ(m_store->allKeys(), keysBefore) << "只构造或打开关于页不应写配置";
+
+        const QString currentRelease = QStringLiteral("v1.2.3");
+        const QString currentLink = QStringLiteral("https://example.invalid/releases/v1.2.3");
+        offline->queueReply(QByteArray{R"({"tag_name":"v1.2.3","html_url":"https://example.invalid/releases/v1.2.3"})"});
+        QTest::mouseClick(check, Qt::LeftButton);
+        settleEvents();
+        ASSERT_EQ(offline->replies().size(), std::size_t{1});
+        OfflineUpdateReply *pending = offline->replies().back();
+        ASSERT_NE(pending, nullptr);
+        EXPECT_FALSE(check->isEnabled());
+        EXPECT_EQ(status->text(), GyanisScribe::Base::uiText("正在检查…"));
+
+        m_window->open(MainWindowPage::General);
+        settleEvents();
+        m_window->resize(m_window->minimumWidth(), m_window->minimumHeight());
+        settleEvents();
+        m_window->open(MainWindowPage::About);
+        settleEvents();
+        check->click();
+        settleEvents();
+        EXPECT_EQ(offline->replies().size(), std::size_t{1}) << "检查中不得并发请求或重新启用按钮";
+        EXPECT_FALSE(check->isEnabled());
+        EXPECT_EQ(currentPage(), about);
+        pending->finish();
+        settleEvents();
+        EXPECT_TRUE(check->isEnabled());
+        const GyanisScribe::App::UpdateVerdict latest = GyanisScribe::App::verdictFor(
+                runningVersion, GyanisScribe::App::UpdateRelease{currentRelease, currentLink});
+        EXPECT_EQ(status->text(), updateStatusHtml(latest));
+        EXPECT_FALSE(status->text().contains(QStringLiteral("<a ")));
+
+        const QString newerRelease = QStringLiteral("v9.8.7");
+        const QString newerLink = QStringLiteral("https://example.invalid/releases/v9.8.7/download");
+        offline->queueReply(QByteArray{R"({"tag_name":"v9.8.7","html_url":"https://example.invalid/releases/v9.8.7/download"})"});
+        QTest::mouseClick(check, Qt::LeftButton);
+        settleEvents();
+        ASSERT_EQ(offline->replies().size(), std::size_t{2});
+        EXPECT_FALSE(check->isEnabled());
+        offline->replies().back()->finish();
+        settleEvents();
+        EXPECT_TRUE(check->isEnabled());
+        const GyanisScribe::App::UpdateVerdict newer = GyanisScribe::App::verdictFor(
+                runningVersion, GyanisScribe::App::UpdateRelease{newerRelease, newerLink});
+        ASSERT_TRUE(newer.hasNewer);
+        EXPECT_EQ(status->text(), updateStatusHtml(newer));
+        EXPECT_NE(status->text().indexOf(QStringLiteral("<a href=")), -1);
+        const auto clickStatus = [this, about, status, &capture](const QUrl &expectedLink)
+        {
+            about->scrollArea()->ensureWidgetVisible(status, 0, 0);
+            settleEvents();
+            const qsizetype before = capture.urls().size();
+            const int rowHeight = status->fontMetrics().height();
+            for (int y = rowHeight / 2; y < status->height() && capture.urls().size() == before; y += rowHeight)
+            {
+                for (int x = 2; x < status->width() && capture.urls().size() == before; x += 8)
+                {
+                    QTest::mouseClick(status, Qt::LeftButton, Qt::NoModifier, QPoint{x, y});
+                    settleEvents();
+                }
+            }
+            return capture.urls().size() == before + 1 && capture.urls().back() == expectedLink;
+        };
+        ASSERT_TRUE(clickStatus(QUrl{newerLink})) << "有新版本的链接没有交给系统入口";
+        EXPECT_TRUE(capture.urls().contains(QUrl{newerLink}));
+
+        offline->queueReply({}, QNetworkReply::HostNotFoundError, 0);
+        QTest::mouseClick(check, Qt::LeftButton);
+        settleEvents();
+        ASSERT_EQ(offline->replies().size(), std::size_t{3});
+        EXPECT_FALSE(check->isEnabled());
+        offline->replies().back()->finish();
+        settleEvents();
+        EXPECT_TRUE(check->isEnabled());
+        const GyanisScribe::App::UpdateVerdict failure = GyanisScribe::App::failureVerdictFor(QNetworkReply::HostNotFoundError, 0);
+        EXPECT_EQ(status->text(), updateStatusHtml(failure));
+        EXPECT_FALSE(failure.link.isEmpty());
+        ASSERT_TRUE(clickStatus(QUrl{failure.link})) << "失败说明提供的发布页没有真正可点";
+        EXPECT_TRUE(capture.urls().contains(QUrl{failure.link}));
+        EXPECT_TRUE(offline->replies().back()->isFinished());
+        EXPECT_EQ(m_store->allKeys(), keysBefore) << "检查更新过程不应写配置";
+        EXPECT_EQ(currentPage(), about);
+        EXPECT_EQ(about->findChildren<GyanisScribe::Gui::SettingsRow *>().size(), 0);
+    }
+
+    /**
+     * @brief 钉住紧凑窗宽下关于页的正文和动作都在壳内，状态可读且可滚到
+     * @details 正文是富文本且会折行；检查按钮保持独立行，不把窗口最小宽撑大，也不横向裁掉状态链接。
+     */
+    TEST_F(MainWindowFixture, AboutContentAndActionsFitTheCompactShell)
+    {
+        makeWindow();
+        m_window->setTrayMenuAvailable(true);
+        m_window->open(MainWindowPage::About);
+        settleEvents();
+        m_window->resize(m_window->minimumWidth(), m_window->minimumHeight());
+        settleEvents();
+        auto *about = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+        ASSERT_NE(about, nullptr);
+        auto *scroll = about->scrollArea();
+        ASSERT_NE(scroll, nullptr);
+        EXPECT_EQ(scroll->horizontalScrollBar()->maximum(), 0);
+        auto *content = about->contentWidget();
+        ASSERT_NE(content, nullptr);
+        int buttons = 0;
+        for (auto *button: content->findChildren<QAbstractButton *>())
+        {
+            if (button->isVisible())
+            {
+                ++buttons;
+                const int right = button->mapTo(content, QPoint{button->width(), 0}).x();
+                EXPECT_LE(right, content->width()) << button->accessibleName().toStdString();
+            }
+        }
+        EXPECT_EQ(buttons, 1);
+        QLabel *status = nullptr;
+        int labels = 0;
+        for (auto *label: content->findChildren<QLabel *>())
+        {
+            if (!label->isVisible())
+            {
+                continue;
+            }
+            ++labels;
+            EXPECT_LE(label->mapTo(content, QPoint{label->width(), 0}).x(), content->width());
+            if (label->objectName() == QStringLiteral("pageHint"))
+            {
+                status = label;
+            }
+        }
+        ASSERT_NE(status, nullptr);
+        ASSERT_GE(labels, 2);
+        scroll->ensureWidgetVisible(status, 0, 0);
+        settleEvents();
+        const QRect visible{status->mapTo(scroll->viewport(), QPoint{0, 0}), status->size()};
+        EXPECT_TRUE(QRect(QPoint{0, 0}, scroll->viewport()->size()).contains(visible)) << "状态行在最小宽下滚不到";
+    }
+
+#include "TestMainWindow.moc"
