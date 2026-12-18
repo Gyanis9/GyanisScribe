@@ -28,7 +28,7 @@ namespace GyanisScribe::Gui
     inline constexpr QColor kCaptureMaskColor{0, 0, 0, 120};
 
     /// 选区边框与焦点圈的主色：遮罩压在任意画面上，这一支不随主题走，只看「深浅两种背景上都够重」；
-    /// 与浅色档 accent 同值
+    /// 浅色档 accent 取此值，深色档另取适合深底的亮主色
     inline constexpr QColor kAccentColor{35, 109, 233};
 
     /// 遮罩上的读数文本色：近白，压在深色铭牌底上仍是最亮的那一层
@@ -94,47 +94,47 @@ namespace GyanisScribe::Gui
     /// 浅色主题的语义色：windowBackground、surface、controlFill 三档微明度差配一支主色；
     /// 对比度阈值由 ThemeManagerFixture.SemanticColorPairsMeetWcagContrast 对三档逐角色现算
     inline constexpr ThemePalette kLightPalette{
-            QColor{245, 245, 243}, // windowBackground
-            QColor{252, 252, 251}, // surface
-            QColor{20, 20, 18},    // text
-            QColor{71, 71, 65},    // secondaryText
-            QColor{231, 231, 226}, // border
+            QColor{246, 248, 247}, // windowBackground
+            QColor{251, 252, 252}, // surface
+            QColor{16, 20, 24},    // text
+            QColor{70, 81, 86},    // secondaryText
+            QColor{234, 236, 236}, // border
             kAccentColor,          // accent
             QColor{255, 255, 255}, // onAccent
-            QColor{216, 229, 249}, // selection
-            QColor{26, 26, 25},    // icon：#1A1A19，暖近黑
-            QColor{59, 125, 33},   // success
-            QColor{202, 57, 50},   // danger
-            QColor{237, 237, 233}, // mutedFill
-            QColor{242, 242, 238}, // controlFill
-            QColor{233, 233, 228}, // hover
-            QColor{227, 227, 222}, // pressed
+            QColor{229, 238, 250}, // selection
+            QColor{126, 136, 140}, // icon
+            QColor{54, 117, 20},   // success
+            QColor{200, 50, 42},   // danger
+            QColor{238, 242, 241}, // mutedFill
+            QColor{254, 254, 254}, // controlFill
+            QColor{242, 243, 243}, // hover
+            QColor{236, 237, 238}, // pressed
             QColor{29, 97, 213},   // accentHover
             QColor{229, 238, 250}, // accentSoft
-            QColor{218, 218, 212}, // borderStrong
+            QColor{228, 231, 231}, // borderStrong
     };
 
-    /// 深色主题的语义色：窗口底与卡片同值，避免连续曲率圆角外露出近黑缺口；
-    /// 卡片边界改由 1px borderStrong 描边给出，控件仍比卡片亮一档
+    /// 深色主题的语义色：窗口底比卡片略深，靠 1px borderStrong 与底色差守住连续曲率圆角边界；
+    /// 控件填充比卡片亮一档
     inline constexpr ThemePalette kDarkPalette{
-            QColor{21, 21, 21},    // windowBackground：与 surface 同值，圆角外不再露出近黑缺口
-            QColor{21, 21, 21},    // surface
-            QColor{232, 232, 227}, // text
-            QColor{176, 176, 170}, // secondaryText
-            QColor{36, 36, 34},    // border
+            QColor{18, 21, 23},    // windowBackground
+            QColor{27, 31, 33},    // surface
+            QColor{238, 242, 241}, // text
+            QColor{176, 186, 189}, // secondaryText
+            QColor{43, 47, 49},    // border
             QColor{76, 141, 255},  // accent
-            QColor{11, 11, 10},    // onAccent
-            QColor{42, 59, 87},    // selection
-            QColor{245, 245, 243}, // icon：#F5F5F3，暖白
+            QColor{16, 20, 24},    // onAccent
+            QColor{35, 49, 69},    // selection
+            QColor{141, 151, 154}, // icon
             QColor{155, 227, 90},  // success
-            QColor{255, 122, 113}, // danger
-            QColor{17, 17, 16},    // mutedFill
-            QColor{29, 29, 28},    // controlFill
-            QColor{35, 35, 33},    // hover
-            QColor{41, 41, 39},    // pressed
+            QColor{255, 90, 80},   // danger
+            QColor{21, 24, 26},    // mutedFill
+            QColor{36, 40, 42},    // controlFill
+            QColor{38, 42, 44},    // hover
+            QColor{45, 49, 51},    // pressed
             QColor{61, 127, 242},  // accentHover
-            QColor{34, 52, 77},    // accentSoft
-            QColor{52, 52, 49},    // borderStrong
+            QColor{35, 49, 69},    // accentSoft
+            QColor{50, 53, 55},    // borderStrong
     };
 
     /**

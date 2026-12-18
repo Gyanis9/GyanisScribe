@@ -76,8 +76,8 @@
 
 浅色与深色两档共用同一套骨架，仅替换色值。
 
-- **分层**：窗口底 `windowBackground`、卡片 `surface`、控件 `controlFill` 三档之间仅差少量明度。深色档的窗口底与卡片同值（均为 `#151515`），连续曲率圆角外不会露出近黑缺口；悬停 `hover` 与按下 `pressed` 再各加深一档；禁用与只读使用 `mutedFill`，滑块槽与微调框上下按钮的悬停底也取该角色。卡片圆角按 `Card` 档（20px、平滑度 0.80，见第 3 节），内边距为 `kSpacingMedium`，边界由一圈 1px `borderStrong` 给出。
-- **容器**：仅设置页阅读面（`#pageCard`）有一圈静息描边。深色档窗口底与卡片同值后，这圈线是圆角处唯一的边界；浅色档同样收一圈更轻的分界。按钮、工具按钮与列表仍不描边。输入类（行编辑、下拉框、微调框、快捷键框、标注行内编辑器与文本区）静息带一条 1px `borderStrong` 边：`controlFill` 与卡片 `surface` 仅差一档微明度，没有边时输入框会融入卡片；禁用与只读退一档到 `border`，高对比度档仍按契约使用 2px。浅色与深色为按钮和输入类保留一条 1px 透明边框占位（数字框不带占位，改为抬高内容最小高度），使控件总高一律 28——按钮、输入框与下拉框在样式表里各写 26，加上 1px 透明边框刚好 28；数字框不带占位，内容高按 22 写，sizeHint 量到 26、落进表单行才是 28。换色只换底，不换尺寸。高对比度档的 2px 描边是契约，不按此归一化：按钮、输入框与下拉框一律 30，数字框 sizeHint 28，由 `ThemeManagerFixture.ControlHeightsStayPinnedPerTheme` 按档钉住。
+- **分层**：窗口底 `windowBackground`、卡片 `surface`、控件 `controlFill` 三档之间仅差少量明度。浅色档由 `#F6F8F7` 到 `#FBFCFC`，深色档由 `#121517` 到 `#1B1F21`；两档的窗口底都比卡片略深，连续曲率圆角外不露出与卡片同色的缺口。悬停 `hover` 与按下 `pressed` 在各自档位上再加重一档；禁用与只读使用 `mutedFill`，滑块槽与微调框上下按钮的悬停底也取该角色。卡片圆角按 `Card` 档（20px、平滑度 0.80，见第 3 节），内边距为 `kSpacingMedium`，边界由一圈 1px `borderStrong` 给出。
+- **容器**：仅设置页阅读面（`#pageCard`）有一圈静息描边。浅色和深色档均由窗口底与卡片底的明度差和这圈线共同划出圆角边界；`borderStrong` 与 `surface` 至少在颜色通道上相差 16 级。按钮、工具按钮与列表仍不描边。输入类（行编辑、下拉框、微调框、快捷键框、标注行内编辑器与文本区）静息带一条 1px `borderStrong` 边：`controlFill` 与卡片 `surface` 仅差一档微明度，没有边时输入框会融入卡片；禁用与只读退一档到 `border`，高对比度档仍按契约使用 2px。浅色与深色为按钮和输入类保留一条 1px 透明边框占位（数字框不带占位，改为抬高内容最小高度），使控件总高一律 28——按钮、输入框与下拉框在样式表里各写 26，加上 1px 透明边框刚好 28；数字框不带占位，内容高按 22 写，sizeHint 量到 26、落进表单行才是 28。换色只换底，不换尺寸。高对比度档的 2px 描边是契约，不按此归一化：按钮、输入框与下拉框一律 30，数字框 sizeHint 28，由 `ThemeManagerFixture.ControlHeightsStayPinnedPerTheme` 按档钉住。
 - **浮层微边缘**：覆盖在其他内容之上的面板在自绘时保留一圈 `borderStrong` 边缘（浅色与深色 1px、高对比度 2px）。Qt 样式表没有 box-shadow，浮层只能依靠这道边缘与底层内容分开。使用该边缘的包括 `Gui::Menu`、`QToolTip`、`QComboBox QAbstractItemView`、`#hudRoot`、`#AnnotationToolbar` 与 Toast 气泡。
 - **选中与勾选**：导航当前项、列表选中项、勾选的工具按钮使用 `accentSoft` 填充；复选框指示器勾选时使用 `accent` 填充，对勾按 `onAccent` 自绘（勾选且禁用时改用次要文本色，见第 4 节）。
 - **形状**：圆角半径与平滑度按 `Core::CornerRole` 分档（见第 3 节），QSS 不再写 `border-radius`；可见形状由 `Core::continuousCornerPath` 与 `Gui` 的自绘控件绘制。标注工具栏为 26px 紧凑档（图标 20），节距使用 `kSpacingHairline`(2)；所有工具档的宽度不超过 1536，由 `ToolbarFixture.EveryToolStaysWithinTheCommonScreenWidth` 钉死。
@@ -253,28 +253,28 @@ QSS 只保留颜色、排版与透明边框占位：
 
 ## 5. 深浅主题对照
 
-共三档：浅色、深色与高对比度。`Gui/Theme/ThemeKind` 另有 System，解算为前两者之一，解算失败时兜底到浅色。浅色与深色是同一套微明度阶梯的两侧，高对比度档是本仓库自定义的无障碍契约档。
+共三档：浅色、深色与高对比度。浅色与深色的语义角色取自本地参考前端的令牌色板，透明叠色按各档表面底合成为不透明 RGB，表面统一使用实色。`Gui/Theme/ThemeKind` 另有 System，解算为前两者之一，解算失败时兜底到浅色。浅色与深色是同一套微明度阶梯的两侧，高对比度档是本仓库自定义的无障碍契约档，色值保持原样。
 
 逐角色对照如下，十六进制以 `DesignTokens.h` 为准：
 
 | 角色 | 浅色 | 深色 | 高对比度 | 用途 |
 | --- | --- | --- | --- | --- |
-| windowBackground | `#F5F5F3` | `#151515` | 纯白 | 窗口底（深色档与 `surface` 同值，避免圆角外露出近黑缺口） |
-| surface | `#FCFCFB` | `#151515` | 纯白 | 卡片、弹层 |
-| controlFill | `#F2F2EE` | `#1D1D1C` | 纯白 | 按钮、输入框、勾选框方框的静息填充；也用作关于页品牌底板，比深色卡片亮一档 |
-| hover | `#E9E9E4` | `#232321` | `#E0E0E0` | 中性悬停底 |
-| pressed | `#E3E3DE` | `#292927` | `#C8C8C8` | 中性按下底 |
-| mutedFill | `#EDEDE9` | `#111110` | 纯白（该档不靠底色分层次） | 禁用底、只读底、滑块槽底、微调框上下按钮的悬停底 |
-| text | `#141412` | `#E8E8E3` | 纯黑 | 正文 |
-| secondaryText | `#474741`（对窗口底 8.57:1、对卡片底 9.11:1、对静默底 7.97:1） | `#B0B0AA` | 纯黑（刻意不比正文弱） | 说明行、占位与禁用文字；三档均达到 7:1（AAA），因为承载的是「改了要不要重启」这类关键信息 |
-| border | `#E7E7E2` | `#242422` | 纯黑 + 2px（该档反过来要求使用纯黑） | 分隔线：菜单分隔符、工具栏竖线、滑块槽描边；不做容器描边 |
-| borderStrong | `#DADAD4` | `#343431` | 纯黑 + 2px | 浮层微边缘（菜单、提示、下拉弹层、控制条、标注工具栏、Toast）、输入类静息描边与高对比度档的控件描边 |
+| windowBackground | `#F6F8F7` | `#121517` | 纯白 | 窗口底（比卡片略深，由边框与明度差划出圆角） |
+| surface | `#FBFCFC` | `#1B1F21` | 纯白 | 卡片、弹层 |
+| controlFill | `#FEFEFE` | `#24282A` | 纯白 | 按钮、输入框、勾选框方框的静息填充；也用作关于页品牌底板，比深色卡片亮一档 |
+| hover | `#F2F3F3` | `#262A2C` | `#E0E0E0` | 中性悬停底 |
+| pressed | `#ECEDEE` | `#2D3133` | `#C8C8C8` | 中性按下底 |
+| mutedFill | `#EEF2F1` | `#15181A` | 纯白（该档不靠底色分层次） | 禁用底、只读底、滑块槽底、微调框上下按钮的悬停底 |
+| text | `#101418` | `#EEF2F1` | 纯黑 | 正文 |
+| secondaryText | `#465156`（对窗口底 7.66:1、对卡片底 7.94:1、对静默底 7.23:1） | `#B0BABD` | 纯黑（刻意不比正文弱） | 说明行、占位与禁用文字；三档均达到 7:1（AAA），因为承载的是「改了要不要重启」这类关键信息 |
+| border | `#EAECEC` | `#2B2F31` | 纯黑 + 2px（该档反过来要求使用纯黑） | 分隔线：菜单分隔符、工具栏竖线、滑块槽描边；不做容器描边 |
+| borderStrong | `#E4E7E7` | `#323537` | 纯黑 + 2px | 浮层微边缘（菜单、提示、下拉弹层、控制条、标注工具栏、Toast）、输入类静息描边与高对比度档的控件描边 |
 | accent | `#236DE9` | `#4C8DFF` | `#0B57D0` | 焦点环、主按钮、勾选与滑块的强调色（深色档更亮，以压住深底） |
-| onAccent | 纯白 | `#0B0B0A` | 纯白 | 压在主色上的文字与自绘对勾；深色档主色偏亮（白字仅 3.2:1），配深色文字才达到 AA |
-| selection | `#D8E5F9` | `#2A3B57` | 纯黄（纯黑正文压上去仍保持最强对比） | 文本选区 |
-| icon | `#1A1A19` | `#F5F5F3` | `#0B0B0A` | SVG `currentColor` 的替换色 |
-| success / danger | `#3B7D21` / `#CA3932` | `#9BE35A` / `#FF7A71` | `#006400` / `#B00000` | Toast 与状态色（不进入样式表） |
-| accentHover / accentSoft | `#1D61D5` / `#E5EEFA` | `#3D7FF2` / `#22344D` | `#08449E` / `#D6E4FB` | 主按钮悬停；导航当前项与勾选的工具按钮 |
+| onAccent | `#FFFFFF` | `#101418` | 纯白 | 压在主色上的文字与自绘对勾；深色档主色偏亮，配深色文字才达到 AA |
+| selection | `#E5EEFA` | `#233145` | 纯黄（纯黑正文压上去仍保持最强对比） | 文本选区 |
+| icon | `#7E888C` | `#8D979A` | `#0B0B0A` | SVG `currentColor` 的替换色 |
+| success / danger | `#367514` / `#C8322A` | `#9BE35A` / `#FF5A50` | `#006400` / `#B00000` | Toast 与状态色（不进入样式表） |
+| accentHover / accentSoft | `#1D61D5` / `#E5EEFA` | `#3D7FF2` / `#233145` | `#08449E` / `#D6E4FB` | 主按钮悬停；导航当前项与勾选的工具按钮 |
 
 浅色与深色中不出现不透明纯黑；半透明色只出现在截图遮罩（`kCaptureMaskColor`、`kCaptureHintBackgroundColor` 与 `kCrosshairColor`，这三支为固定值，不随主题更换）与滚动条滑块。滑块的 rgba 已移入 `Gui::ScrollBar`（浅色档半透明黑、深色档半透明白），样式表中不再包含 rgba；`LightAndDarkSheetsUseNoOpaqueBlack` 只扫描样式表中的不透明纯黑。
 
@@ -327,7 +327,7 @@ QSS 只保留颜色、排版与透明边框占位：
   - **族内共用几何**：截图族与录屏族的选区、窗口、全屏三组源码逐字一致，修改家族时只改一处。判据为 `CaptureAndRecordFamiliesShareFrameGeometry`。
   - **高 DPI 渲染边界**：必须显式提供逻辑边界 `render(painter, QRectF{0,0,size,size})`。不带边界的 `render()` 会将 viewBox 按物理像素铺满画家视口，再叠加一次位图缩放比；dpr=2 实测绘制成两倍大且右下半被裁（修复同批完成，判据钉住 2×/3× 两档）。
   - **尺寸阶梯**：共八档，16/16/24/32/48/64/96/128（16 一档由小图标与紧凑控件共用）。96 用于历史列表类别图标，48/64/128 为同族大尺寸输出；导航、动作条与标注工具栏取 16 一档，对话框大图取 24。`QIcon` 备齐八档，并按已连接屏幕的实际倍率（含 1.25/1.5/1.75）生成副本。判据为 `EveryBundledIconPaintsAtEveryLadderSize`、`FractionalScreenRatiosGetExactPixmaps` 与 `HistoryLadderIncludesNinetySix`。
-  - **品牌图**：位于 `src/Gui/Resources/Brand/`，包含 `#151515` 砖、`#F5F5F3` C 框与 `#5BE37A` 录点；应用图标提供八档原生 PNG，`.ico` 包含七档（512 单独保留）。品牌图走固定色入口，不参与 `currentColor` 替换。关于页的 64px 品牌图垫在 `controlFill` 的圆角底板上：Dark 档卡片与砖底同为 `#151515`，底板比卡片亮一档，砖形才可分辨。判据为 `BrandIconAssetTest`、`BrandPixmapKeepsNativeSizesAndIgnoresTheTint`、`BrandIconExposesTheEightNativeSizes`、`BrandIconAndNavMetricsAreWired`、`AboutBrandTileKeepsItsLayerOnTheDarkCard` 与 `CategoryFallbackIconCarriesNinetySix`。
+   - **品牌图**：位于 `src/Gui/Resources/Brand/`，包含 `#151515` 砖、`#F5F5F3` C 框与 `#5BE37A` 录点；应用图标提供八档原生 PNG，`.ico` 包含七档（512 单独保留）。品牌图走固定色入口，不参与 `currentColor` 替换，不随主题色板换色。关于页的 64px 品牌图垫在 `controlFill` 的圆角底板上：深色档的卡片 `#1B1F21` 比砖底亮一档，底板再亮一档到 `#24282A`，底板与砖形都能分辨。判据为 `BrandIconAssetTest`、`BrandPixmapKeepsNativeSizesAndIgnoresTheTint`、`BrandIconExposesTheEightNativeSizes`、`BrandIconAndNavMetricsAreWired`、`AboutBrandTileKeepsItsLayerOnTheDarkCard` 与 `CategoryFallbackIconCarriesNinetySix`。
   - **命名**：`App` / `AppIcon` 不再属于界面图标集；`Tray` 保留给录制 HUD 的「最小化到托盘」。
 
 ## 图标来源署名

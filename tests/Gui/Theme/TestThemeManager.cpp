@@ -512,6 +512,29 @@ TEST_F(ThemeManagerFixture, StyleSheetsAndPalettesAgreeInBothDirections)
 }
 
 /**
+ * @brief 钉住危险按钮的派生色在浅深档主墨色上仍可读，勾字与下拉箭头也跟随各自 onAccent
+ */
+TEST_F(ThemeManagerFixture, DerivedDangerAndThemeIconsFollowTheApprovedPalette)
+{
+    for (const auto kind: {ThemeKind::Light, ThemeKind::Dark})
+    {
+        const auto &palette = paletteFor(kind);
+        const auto hover = GyanisScribe::Gui::dangerButtonColors(palette, kind, true, true, false, false, false);
+        const auto down = GyanisScribe::Gui::dangerButtonColors(palette, kind, true, false, true, false, false);
+        EXPECT_EQ(hover.fill, palette.danger.lighter(108));
+        EXPECT_EQ(down.fill, palette.danger.darker(112));
+        EXPECT_GE(contrastRatio(palette.onAccent, hover.fill), 4.5);
+        EXPECT_GE(contrastRatio(palette.onAccent, down.fill), 4.5);
+        const auto checkAsset = readStyleSheet(kind == ThemeKind::Light ? ":/styles/CheckmarkOnAccent.svg" : ":/styles/CheckmarkOnAccentDark.svg").toUpper();
+        const auto arrowAsset = readStyleSheet(kind == ThemeKind::Light ? ":/styles/ComboChevronLight.svg" : ":/styles/ComboChevronDark.svg").toUpper();
+        const auto checkInk = hexOf(palette.onAccent);
+        const auto arrowInk = hexOf(palette.text);
+        EXPECT_NE(checkAsset.indexOf(checkInk), -1);
+        EXPECT_NE(arrowAsset.indexOf(arrowInk), -1);
+    }
+}
+
+/**
  * @brief 钉住浅色与深色样式表里没有不透明纯黑
  * @details 微明度分层要求最重的一档也是带色相的中性色；纯黑只属于高对比度档，
  *          在浅深两档里出现就会把微明度阶梯压断。
