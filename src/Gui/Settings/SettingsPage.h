@@ -10,6 +10,7 @@
 #pragma once
 
 #include <QList>
+#include <QStringView>
 #include <QWidget>
 
 class QSpacerItem;
@@ -70,6 +71,13 @@ namespace GyanisScribe::Gui
         SettingsSection *addSection(const QString &title, const QString &description = {});
         /** @return 按界面顺序排列的设置分组，不包含快捷键族等子节。 */
         [[nodiscard]] QList<SettingsSection *> sections() const;
+
+        /**
+         * @brief 按可见设置名筛选标准行；不触碰页面内的业务控件或值
+         * @param query 搜索框原文，去除首尾空白后匹配页名或行名
+         * @return 空查询、页名命中或任一行名命中时为 true；不包含特殊页内部的筛选
+         */
+        [[nodiscard]] bool applySearchFilter(QStringView query);
 
         /**
          * @brief 把业务控件接到可滚动正文的末尾

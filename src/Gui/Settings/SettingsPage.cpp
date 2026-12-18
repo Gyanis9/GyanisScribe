@@ -93,6 +93,7 @@ namespace GyanisScribe::Gui
         m_scroll = new QScrollArea;
         m_scroll->setObjectName(QStringLiteral("settingsScroll"));
         m_scroll->setFrameShape(QFrame::NoFrame);
+        m_scroll->setFocusPolicy(Qt::NoFocus);
         m_scroll->setWidgetResizable(true);
         m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         m_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -165,6 +166,19 @@ namespace GyanisScribe::Gui
     QList<SettingsSection *> SettingsPage::sections() const
     {
         return m_sections;
+    }
+
+    bool SettingsPage::applySearchFilter(const QStringView query)
+    {
+        const QString needle = query.trimmed().toString();
+        const bool wholePage = !needle.isEmpty() && m_title->text().contains(needle, Qt::CaseInsensitive);
+        bool anyMatch = wholePage;
+        for (SettingsSection *section: std::as_const(m_sections))
+        {
+            section->setSearchFilter(needle, wholePage);
+            anyMatch = anyMatch || !section->isHidden();
+        }
+        return needle.isEmpty() || anyMatch;
     }
 
     void SettingsPage::addBodyWidget(QWidget *widget)
