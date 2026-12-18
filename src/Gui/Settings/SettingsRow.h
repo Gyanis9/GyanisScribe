@@ -58,7 +58,7 @@ namespace GyanisScribe::Gui
          * @return 匹配项名或任一别名时返回 true；不匹配说明与 tooltip
          */
         [[nodiscard]] bool matchesName(QStringView query) const;
-        /** @return 该行希望占用的右列宽；Below 不参与右列，返回 0。 */
+        /** @return 该行希望占用的右列宽；Below 不参与右列，返回 0；快捷键行留足整列。 */
         [[nodiscard]] int preferredColumnWidth() const;
         /** @param width 本页 Public 右列的最大宽度；只重排本行，不拉伸短字段。 */
         void setInlineColumnWidth(int width);
@@ -66,6 +66,14 @@ namespace GyanisScribe::Gui
         void setShowTopDivider(bool visible);
 
     protected:
+        /**
+         * @brief 响应子文字控件的布局请求
+         * @param event 事件
+         * @return 与基类同解
+         * @details 行没有子布局，标题或说明字体变化时由自己按当前行宽重算高度与字段位置。
+         */
+        bool event(QEvent *event) override;
+        /** @brief 绘制行顶部分隔线。 */
         void paintEvent(QPaintEvent *event) override;
         void resizeEvent(QResizeEvent *event) override;
         void changeEvent(QEvent *event) override;

@@ -2740,6 +2740,7 @@ namespace GyanisScribe::Main
         {
             const auto label = GyanisScribe::App::bindableActionLabel(entry.action);
             auto *row = new QWidget{page};
+            row->setMinimumWidth(GyanisScribe::Gui::kSettingsRowWidth);
             auto *layout = new QHBoxLayout{row};
             layout->setContentsMargins(0, 0, 0, 0);
             layout->setSpacing(GyanisScribe::Gui::kSpacingSmall);
@@ -2777,6 +2778,7 @@ namespace GyanisScribe::Main
             const auto label = uiText(entry.label);
             const auto defaultKey = QString::fromUtf8(entry.defaultKey.data(), static_cast<int>(entry.defaultKey.size()));
             auto *row = new QWidget{page};
+            row->setMinimumWidth(GyanisScribe::Gui::kSettingsRowWidth);
             auto *layout = new QHBoxLayout{row};
             layout->setContentsMargins(0, 0, 0, 0);
             layout->setSpacing(GyanisScribe::Gui::kSpacingSmall);

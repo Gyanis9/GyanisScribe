@@ -151,6 +151,10 @@ namespace GyanisScribe::Gui
         {
             return 0;
         }
+        if (m_placement == SettingsRowPlacement::Shortcut)
+        {
+            return kSettingsRowWidth;
+        }
         if (m_checkBox != nullptr)
         {
             return std::clamp(m_field->sizeHint().width(), kCheckIndicatorMinimumWidth, kCheckIndicatorMaximumWidth);
@@ -164,8 +168,7 @@ namespace GyanisScribe::Gui
         {
             return std::clamp(width, kComboFieldMinimumWidth, kComboFieldMaximumWidth);
         }
-        const int maximum = m_placement == SettingsRowPlacement::Shortcut ? kSettingsRowWidth : kFieldMaximumWidth;
-        return std::clamp(width, 0, maximum);
+        return std::clamp(width, 0, kFieldMaximumWidth);
     }
 
     void SettingsRow::setInlineColumnWidth(const int width)
@@ -351,11 +354,16 @@ namespace GyanisScribe::Gui
             }
             return false;
         }
-        if ((watched == m_titleLabel || watched == m_descriptionLabel) && event->type() == QEvent::FontChange)
+        return QWidget::eventFilter(watched, event);
+    }
+
+    bool SettingsRow::event(QEvent *event)
+    {
+        if (event->type() == QEvent::LayoutRequest)
         {
             applyWidth(width());
         }
-        return QWidget::eventFilter(watched, event);
+        return QWidget::event(event);
     }
 
     void SettingsRow::resizeEvent(QResizeEvent *event)

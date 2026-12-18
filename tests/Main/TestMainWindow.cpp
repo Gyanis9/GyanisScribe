@@ -3,6 +3,8 @@
 // 只测其中一头时，另一头改成别的键也照样全绿。
 #include "App/CaptureIntent.h"
 #include "App/CustomHotkeys.h"
+#include "App/HotkeyLabels.h"
+#include "Core/Hotkey/HotkeyManager.h"
 #include "Main/MainWindow.h"
 
 #include "App/TrayController.h"
@@ -2555,6 +2557,603 @@ namespace
         EXPECT_EQ(reopened->stringValue(rows[0].key, QStringLiteral("?")), QStringLiteral("none")) << "存的必须是标记，不是界面上那四个字";
         EXPECT_EQ(reopened->stringValue(rows[1].key, QStringLiteral("?")), QStringLiteral("none")) << "两行共用了一个键：拨一处改两处";
     }
+
+    /** 固定动作直接是热键框，复合动作由容器包住；查找只看这一行的字段子树。 */
+    GyanisScribe::Gui::HotkeyEdit *shortcutEditor(QWidget *field)
+    {
+        return qobject_cast<GyanisScribe::Gui::HotkeyEdit *>(field) != nullptr ? qobject_cast<GyanisScribe::Gui::HotkeyEdit *>(field) : (field != nullptr ? field->findChild<GyanisScribe::Gui::HotkeyEdit *>() : nullptr);
+    }
+    QPushButton *shortcutButton(QWidget *field)
+    {
+        return field != nullptr ? field->findChild<QPushButton *>() : nullptr;
+    }
+/**
+ * @brief 快捷键页只显示一套动作行、分组与既有绑定；可另行绑定项仍享有原名称和说明
+ * @details 不能靠禁用行或删按钮取绿：每行仍指向自己的配置键，默认组合仍由原表决定。
+ */
+TEST_F(MainWindowFixture, HotkeyRowsKeepTheirBindingsTitlesAndSections)
+{
+    using GyanisScribe::Gui::HotkeyEdit;
+    using GyanisScribe::Gui::HotkeyEditScope;
+    using GyanisScribe::Gui::SettingsRow;
+    using GyanisScribe::Gui::SettingsRowPlacement;
+    using GyanisScribe::Gui::SettingsSection;
+    makeWindow();
+    m_window->open(MainWindowPage::Hotkey);
+    settleEvents();
+    auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(page, nullptr);
+    const auto sections = page->sections();
+    ASSERT_EQ(sections.size(), 2);
+    EXPECT_EQ(sections[0]->title(), GyanisScribe::Base::uiText("全局快捷键"));
+    EXPECT_EQ(sections[1]->title(), GyanisScribe::Base::uiText("应用内快捷键"));
+    EXPECT_TRUE(sections[0]->titleLabel()->isVisible());
+    EXPECT_TRUE(sections[1]->titleLabel()->isVisible());
+    constexpr std::array<GyanisScribe::Core::HotkeyAction, 12> managed{
+            GyanisScribe::Core::HotkeyAction::Capture, GyanisScribe::Core::HotkeyAction::Record,
+            GyanisScribe::Core::HotkeyAction::Ocr, GyanisScribe::Core::HotkeyAction::Pick,
+            GyanisScribe::Core::HotkeyAction::CaptureLong, GyanisScribe::Core::HotkeyAction::SceneClear,
+            GyanisScribe::Core::HotkeyAction::QuickSave, GyanisScribe::Core::HotkeyAction::TogglePins,
+            GyanisScribe::Core::HotkeyAction::NextPinGroup, GyanisScribe::Core::HotkeyAction::Rewind,
+            GyanisScribe::Core::HotkeyAction::Steps, GyanisScribe::Core::HotkeyAction::PickElement};
+    const auto &fixed = GyanisScribe::App::bindableActions();
+    const auto &inApp = GyanisScribe::Gui::appShortcutEntries();
+    ASSERT_EQ(sections[0]->rows().size(), static_cast<qsizetype>(managed.size() + fixed.size() + 1));
+    ASSERT_EQ(sections[1]->rows(true).size(), static_cast<qsizetype>(inApp.size()));
+    std::set<std::string> boundKeys;
+    std::set<QString> boundTitles;
+    constexpr std::array<std::string_view, 12> managedKeys{
+            GyanisScribe::Core::kHotkeyCapture, GyanisScribe::Core::kHotkeyRecord, GyanisScribe::Core::kHotkeyOcr,
+            GyanisScribe::Core::kHotkeyPick, GyanisScribe::Core::kHotkeyCaptureLong, GyanisScribe::Core::kHotkeySceneClear,
+            GyanisScribe::Core::kHotkeyQuickSave, GyanisScribe::Core::kHotkeyTogglePins, GyanisScribe::Core::kHotkeyNextPinGroup,
+            GyanisScribe::Core::kHotkeyRewind, GyanisScribe::Core::kHotkeySteps, GyanisScribe::Core::kHotkeyPickElement};
+    constexpr std::array<std::string_view, 12> managedDefaults{
+            "Ctrl+Alt+A", "Ctrl+Alt+R", "Ctrl+Alt+O", "Ctrl+Alt+P", "Ctrl+Alt+L", "Ctrl+Alt+X",
+            "Ctrl+Alt+S", "Ctrl+Alt+H", "Ctrl+Alt+G", "Ctrl+Alt+Z", "Ctrl+Alt+T", "Ctrl+Alt+E"};
+    for (const auto &action: managed)
+    {
+        const auto index = &action - managed.data();
+        const auto key = std::string{managedKeys[static_cast<std::size_t>(index)]};
+        const auto title = GyanisScribe::App::hotkeyActionLabel(action);
+        const auto defaultValue = QString::fromLatin1(managedDefaults[static_cast<std::size_t>(index)].data(), static_cast<qsizetype>(managedDefaults[static_cast<std::size_t>(index)].size()));
+        EXPECT_EQ(defaultValue, GyanisScribe::Core::HotkeyManager::defaultCombinationTextForSettingsKey(key));
+        auto *row = sections[0]->rows()[index];
+        ASSERT_NE(row, nullptr);
+        EXPECT_EQ(row->titleLabel()->text(), title);
+        EXPECT_TRUE(row->descriptionLabel()->isHidden()) << title.toStdString();
+        auto *edit = shortcutEditor(row->field());
+        ASSERT_NE(edit, nullptr) << title.toStdString();
+        EXPECT_EQ(edit->boundKey(), std::string_view{key});
+        ASSERT_NE(edit->findChild<QLabel *>(QStringLiteral("hotkeyDisplay")), nullptr);
+        EXPECT_EQ(edit->findChild<QLabel *>(QStringLiteral("hotkeyDisplay"))->text(), defaultValue) << title.toStdString();
+        EXPECT_EQ(edit->accessibleName(), title);
+        EXPECT_FALSE(edit->accessibleName().contains(QStringLiteral("的全局快捷键")));
+        EXPECT_EQ(shortcutButton(row->field()), nullptr) << "固定动作只保留热键输入框，原界面没有清除按钮";
+        EXPECT_TRUE(boundKeys.insert(std::string{key}).second);
+        EXPECT_TRUE(boundTitles.insert(title).second);
+    }
+    for (qsizetype index = 0; index < static_cast<qsizetype>(fixed.size()); ++index)
+    {
+        const auto &entry = fixed[static_cast<std::size_t>(index)];
+        const auto label = GyanisScribe::App::bindableActionLabel(entry.action);
+        auto *row = sections[0]->rows()[static_cast<qsizetype>(managed.size()) + index];
+        ASSERT_NE(row, nullptr);
+        EXPECT_EQ(row->titleLabel()->text(), label);
+        EXPECT_TRUE(row->descriptionLabel()->isHidden()) << label.toStdString();
+        auto *edit = shortcutEditor(row->field());
+        ASSERT_NE(edit, nullptr);
+        EXPECT_EQ(edit->boundKey(), GyanisScribe::App::customHotkeyKey(entry.token).toStdString());
+        EXPECT_EQ(edit->findChild<QLabel *>(QStringLiteral("hotkeyDisplay"))->text(), QString{});
+        EXPECT_EQ(edit->accessibleName(), label);
+        const QString displayName = label;
+        EXPECT_TRUE(boundTitles.insert(displayName).second);
+        EXPECT_TRUE(boundKeys.insert(std::string{edit->boundKey()}).second);
+    }
+    auto *row = sections[0]->rows().back();
+    EXPECT_EQ(row->titleLabel()->text(), GyanisScribe::Base::uiText("允许单键作为全局热键"));
+    EXPECT_FALSE(row->descriptionLabel()->isHidden());
+    EXPECT_EQ(row->titleLabel()->buddy(), row->field());
+    auto *simple = qobject_cast<QCheckBox *>(row->field());
+    ASSERT_NE(simple, nullptr);
+    EXPECT_TRUE(simple->text().isEmpty());
+    EXPECT_EQ(simple->accessibleName(), row->titleLabel()->text());
+    std::set<std::string> families;
+    for (const auto &entry: inApp)
+    {
+        const auto family = GyanisScribe::Gui::appShortcutFamilyName(entry.token);
+        ASSERT_FALSE(family.empty());
+        families.insert(std::string{family});
+    }
+    ASSERT_EQ(families.size(), 3U);
+    for (const auto &entry: inApp)
+    {
+        const auto label = GyanisScribe::Base::uiText(entry.label);
+        const auto key = GyanisScribe::Gui::appShortcutKey(entry.token).toStdString();
+        const auto family = GyanisScribe::Gui::appShortcutFamilyName(entry.token);
+        const auto defaultKey = QString::fromUtf8(entry.defaultKey.data(), static_cast<int>(entry.defaultKey.size()));
+        QWidget *target = nullptr;
+        for (SettingsRow *candidate: sections[1]->rows(true))
+        {
+            auto *candidateEdit = shortcutEditor(candidate->field());
+            if (candidateEdit != nullptr && candidateEdit->boundKey() == key)
+            {
+                EXPECT_EQ(target, nullptr) << "同一动作不能出现两行";
+                target = candidate;
+                break;
+            }
+        }
+        ASSERT_NE(target, nullptr) << std::string{entry.token};
+        auto *editRow = qobject_cast<SettingsRow *>(target);
+        ASSERT_NE(editRow, nullptr);
+        EXPECT_EQ(editRow->titleLabel()->text(), label);
+        EXPECT_TRUE(editRow->descriptionLabel()->isHidden());
+        auto *edit = shortcutEditor(editRow->field());
+        ASSERT_NE(edit, nullptr);
+        EXPECT_EQ(edit->accessibleName(), label);
+        const auto display = edit->findChild<QLabel *>(QStringLiteral("hotkeyDisplay"));
+        ASSERT_NE(display, nullptr);
+        EXPECT_EQ(display->text(), defaultKey);
+        auto *subsection = qobject_cast<SettingsSection *>(editRow->parentWidget());
+        ASSERT_NE(subsection, nullptr);
+        EXPECT_EQ(subsection->title(), GyanisScribe::Base::uiText(family));
+        EXPECT_EQ(subsection->titleLabel()->accessibleName(), GyanisScribe::Base::uiText("应用内快捷键的分组标题"));
+        EXPECT_NE(subsection, sections[1]) << "动作族必须另有子节标题，不能平铺在总组里";
+        EXPECT_TRUE(boundKeys.insert(key).second);
+    }
+    EXPECT_EQ(sections[1]->rows(false).size(), 0);
+    EXPECT_TRUE(boundTitles.size() > managed.size());
+}
+/**
+ * @brief 默认宽与最小宽下动作行的输入框、按钮右缘对齐且依靠折行让出文本空间
+ * @details 只比较同行位置并允许标题折到下面，禁止把按钮压窄或让它越出行内宽度。
+ */
+TEST_F(MainWindowFixture, ShortcutRowsAlignFieldsAndReflowInsideTheCompactWidth)
+{
+    using GyanisScribe::Gui::HotkeyEdit;
+    using GyanisScribe::Gui::SettingsRow;
+    makeWindow();
+    m_window->open(MainWindowPage::Hotkey);
+    settleEvents();
+    auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(page, nullptr);
+    const auto rows = page->sections()[0]->rows();
+    const auto inApp = page->sections()[1]->rows(true);
+    ASSERT_GT(rows.size(), 0);
+    ASSERT_GT(inApp.size(), 0);
+    auto inspectRows = [this, page](const QList<SettingsRow *> &which) {
+        auto *scroll = page->scrollArea();
+        EXPECT_EQ(scroll->horizontalScrollBar()->maximum(), 0);
+        EXPECT_LE(page->contentWidget()->width(), scroll->viewport()->width());
+        int right = -1;
+        int rowsInspected = 0;
+        for (SettingsRow *row: which)
+        {
+            if (!row->isVisible() || qobject_cast<QCheckBox *>(row->field()) != nullptr)
+            {
+                continue;
+            }
+            ++rowsInspected;
+            auto *field = row->field();
+            auto *edit = shortcutEditor(field);
+            auto *button = shortcutButton(field);
+            auto *title = row->titleLabel();
+            ASSERT_NE(edit, nullptr);
+            ASSERT_NE(title, nullptr);
+            EXPECT_EQ(button != nullptr, edit->boundKey().starts_with("Hotkey/Custom/") || edit->boundKey().starts_with("Ui/Shortcut/")) << edit->boundKey();
+            const QRect editRect{edit->mapTo(row, QPoint{0, 0}), edit->size()};
+            const QRect buttonRect = button != nullptr ? QRect{button->mapTo(row, QPoint{0, 0}), button->size()} : QRect{};
+            const QRect titleRect{title->mapTo(row, QPoint{0, 0}), title->size()};
+            const QRect fieldRect{field->mapTo(row, QPoint{0, 0}), field->size()};
+            const QRect rowRect{QPoint{0, 0}, row->size()};
+            const QByteArray context = title->text().toUtf8();
+            EXPECT_TRUE(rowRect.contains(titleRect)) << context.toStdString();
+            EXPECT_TRUE(rowRect.contains(editRect)) << context.toStdString();
+            EXPECT_FALSE(titleRect.intersects(editRect)) << context.toStdString();
+            EXPECT_GE(editRect.left(), fieldRect.left()) << context.toStdString();
+            EXPECT_LE(editRect.right(), fieldRect.right()) << context.toStdString();
+            EXPECT_GE(editRect.width(), GyanisScribe::Gui::kFieldMaximumWidth) << context.toStdString();
+            if (button != nullptr)
+            {
+                EXPECT_TRUE(rowRect.contains(buttonRect)) << context.toStdString();
+                EXPECT_FALSE(titleRect.intersects(buttonRect)) << context.toStdString();
+                EXPECT_FALSE(editRect.intersects(buttonRect)) << context.toStdString();
+                EXPECT_LE(buttonRect.right(), fieldRect.right()) << context.toStdString();
+                EXPECT_GE(buttonRect.width(), GyanisScribe::Gui::kFieldButtonWidth) << context.toStdString();
+                EXPECT_GE(buttonRect.height(), editRect.height() - 12) << context.toStdString();
+            }
+            EXPECT_GT(title->fontMetrics().horizontalAdvance(title->text()), 0);
+            EXPECT_TRUE(row->descriptionLabel()->isHidden());
+            if (right < 0)
+            {
+                right = fieldRect.right();
+            }
+            EXPECT_EQ(fieldRect.right(), right) << context.toStdString();
+            rowsInspected += 0;
+        }
+        EXPECT_GT(rowsInspected, 0);
+    };
+    inspectRows(rows);
+    inspectRows(inApp);
+    m_window->resize(860, 560);
+    settleEvents();
+    ASSERT_EQ(m_window->width(), 860);
+    inspectRows(rows);
+    inspectRows(inApp);
+    auto *longRow = rows[0];
+    const auto originalText = longRow->titleLabel()->text();
+    longRow->titleLabel()->setText(GyanisScribe::Base::uiText("允许单键作为全局热键时的截图操作与说明保留完整并且不会挤压右侧控件"));
+    settleEvents();
+    auto *foldedEdit = shortcutEditor(longRow->field());
+    ASSERT_NE(foldedEdit, nullptr);
+    EXPECT_GT(foldedEdit->mapTo(longRow, QPoint{0, 0}).y(), longRow->titleLabel()->mapTo(longRow, QPoint{0, 0}).y());
+    EXPECT_GE(longRow->titleLabel()->geometry().bottom(), longRow->descriptionLabel()->mapTo(longRow, QPoint{0, 0}).y() - 1);
+    EXPECT_FALSE(longRow->titleLabel()->geometry().intersects(foldedEdit->geometry()));
+    longRow->titleLabel()->setText(originalText);
+    settleEvents();
+}
+/**
+ * @brief 能力关闭时保留全局行和灰态，允许应用内动作仍能改并实际从空白绑定恢复默认
+ */
+TEST_F(MainWindowFixture, DisabledGlobalShortcutsKeepReadableRowsAndLocalActionsStillReset)
+{
+    using GyanisScribe::Gui::HotkeyEdit;
+    using GyanisScribe::Gui::SettingsRow;
+    using GyanisScribe::Core::HotkeyCombination;
+    using GyanisScribe::Gui::HotkeyEditScope;
+    makeWindow(false);
+    m_window->open(MainWindowPage::Hotkey);
+    settleEvents();
+    auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(page, nullptr);
+    EXPECT_TRUE(page->introLabel()->text().contains(GyanisScribe::Base::uiText("当前平台不提供全局快捷键注册接口")));
+    EXPECT_GT(page->introLabel()->height(), 0);
+    EXPECT_EQ(page->scrollArea()->horizontalScrollBar()->maximum(), 0);
+    auto *global = page->sections()[0];
+    auto *local = page->sections()[1];
+    auto *simple = qobject_cast<QCheckBox *>(global->rows().back()->field());
+    ASSERT_NE(simple, nullptr);
+    EXPECT_FALSE(simple->isEnabled());
+    for (SettingsRow *row: global->rows())
+    {
+        if (row->field() == simple)
+        {
+            continue;
+        }
+        auto *edit = shortcutEditor(row->field());
+        ASSERT_NE(edit, nullptr);
+        EXPECT_FALSE(edit->isEnabled()) << edit->accessibleName().toStdString();
+        if (auto *button = shortcutButton(row->field()); button != nullptr)
+        {
+            EXPECT_FALSE(button->isEnabled()) << edit->accessibleName().toStdString();
+        }
+    }
+    GyanisScribe::Gui::HotkeyEdit *pen = nullptr;
+    for (SettingsRow *row: local->rows(true))
+    {
+        auto *edit = shortcutEditor(row->field());
+        ASSERT_NE(edit, nullptr);
+        EXPECT_TRUE(edit->isEnabled()) << edit->accessibleName().toStdString();
+        auto *button = shortcutButton(row->field());
+        ASSERT_NE(button, nullptr);
+        EXPECT_TRUE(button->isEnabled()) << edit->accessibleName().toStdString();
+        if (edit->boundKey() == "Ui/Shortcut/Annotation/Pen")
+        {
+            pen = edit;
+        }
+    }
+    ASSERT_NE(pen, nullptr);
+    const auto key = QString::fromStdString(std::string{pen->boundKey()});
+    const auto *penEntry = GyanisScribe::Gui::appShortcutEntry("Annotation/Pen");
+    ASSERT_NE(penEntry, nullptr);
+    const auto defaultText = QString::fromUtf8(penEntry->defaultKey.data(), static_cast<int>(penEntry->defaultKey.size()));
+    ASSERT_EQ(GyanisScribe::Gui::appShortcutText(*m_store, *penEntry), defaultText);
+    QSignalSpy changed{m_store.get(), &GyanisScribe::Core::ISettingsStore::valueChanged};
+    ASSERT_TRUE(changed.isValid());
+    ASSERT_TRUE(pen->applyCombination(HotkeyCombination{Qt::NoModifier, Qt::Key_K}).has_value());
+    auto *display = pen->findChild<QLabel *>(QStringLiteral("hotkeyDisplay"));
+    ASSERT_NE(display, nullptr);
+    EXPECT_EQ(display->text(), QStringLiteral("K"));
+    EXPECT_EQ(GyanisScribe::Gui::appShortcutText(*m_store, *GyanisScribe::Gui::appShortcutEntry("Annotation/Pen")), QStringLiteral("K"));
+    EXPECT_EQ(m_store->stringValue(key.toStdString(), QString{}), QStringLiteral("K"));
+    auto *reset = shortcutButton(pen->parentWidget());
+    ASSERT_NE(reset, nullptr);
+    QTest::mouseClick(reset, Qt::LeftButton);
+    settleEvents();
+    EXPECT_EQ(display->text(), defaultText);
+    EXPECT_EQ(GyanisScribe::Gui::appShortcutText(*m_store, *penEntry), defaultText);
+    EXPECT_FALSE(m_store->allKeys().contains(key))<< "恢复默认要删掉自定义项而不是留下空串";
+    EXPECT_GE(changed.count(), 2) << "改键与恢复默认都要通知现有消费者";
+    EXPECT_EQ(changed.last().at(0).toString(), key);
+    ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Dark).has_value());
+    settleEvents();
+    EXPECT_TRUE(pen->isEnabled());
+    EXPECT_FALSE(simple->isEnabled());
+    EXPECT_EQ(display->text(), defaultText);
+    ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Light).has_value());
+    settleEvents();
+    EXPECT_EQ(pen->findChild<QLabel *>(QStringLiteral("hotkeyDisplay"))->text(), defaultText);
+}
+/**
+ * @brief 真实按钮清空可选全局绑定会发配置信号、更新展示并可重新绑定；其余行与配置保持不动
+ */
+TEST_F(MainWindowFixture, ClearingOptionalGlobalBindingUpdatesSignalsAndRegistryInput)
+{
+    using GyanisScribe::Gui::HotkeyEdit;
+    using GyanisScribe::Core::HotkeyCombination;
+    makeWindow();
+    m_window->open(MainWindowPage::Hotkey);
+    settleEvents();
+    auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(page, nullptr);
+    auto *scoped = page->sections()[0];
+    QSignalSpy changed{m_store.get(), &GyanisScribe::Core::ISettingsStore::valueChanged};
+    ASSERT_TRUE(changed.isValid());
+    int checked = 0;
+    for (auto *row: scoped->rows())
+    {
+        auto *edit = shortcutEditor(row->field());
+        if (edit == nullptr || !edit->boundKey().starts_with("Hotkey/Custom/"))
+        {
+            continue;
+        }
+        ++checked;
+        const auto key = QString::fromStdString(std::string{edit->boundKey()});
+        ASSERT_TRUE(edit->applyCombination(HotkeyCombination{Qt::ControlModifier | Qt::AltModifier, Qt::Key_F2}).has_value());
+        auto *display = edit->findChild<QLabel *>(QStringLiteral("hotkeyDisplay"));
+        ASSERT_NE(display, nullptr);
+        auto *button = shortcutButton(row->field());
+        ASSERT_NE(button, nullptr);
+        EXPECT_EQ(button->text(), GyanisScribe::Base::uiText("取消绑定"));
+        EXPECT_EQ(button->accessibleName(), GyanisScribe::Base::uiText("取消 %1 的绑定").arg(edit->accessibleName()));
+        ASSERT_TRUE(changed.isValid());
+        changed.clear();
+        QTest::mouseClick(button, Qt::LeftButton);
+        settleEvents();
+        EXPECT_EQ(changed.count(), 1) << key.toStdString();
+        EXPECT_EQ(changed.last().at(0).toString(), key);
+        EXPECT_TRUE(display->text().isEmpty()) << key.toStdString();
+        EXPECT_FALSE(m_store->allKeys().contains(key)) << key.toStdString();
+        const auto token = QString{key}.mid(QStringLiteral("Hotkey/Custom/").size());
+        const auto collected = GyanisScribe::App::collectCustomBindings(*m_store);
+        EXPECT_EQ(std::ranges::find(collected, token, &GyanisScribe::Core::CustomHotkeyBinding::token), collected.end()) << key.toStdString();
+        EXPECT_TRUE(edit->isEnabled());
+    }
+    EXPECT_GE(checked, 1);
+    if (checked > 0)
+    {
+        EXPECT_TRUE(GyanisScribe::App::collectCustomBindings(*m_store).empty());
+    }
+}
+/**
+ * @brief 召回可选全局键也会更新配置解析，其他页的空展示不被误认为缺少已选动作
+ */
+TEST_F(MainWindowFixture, ShortcutRowsKeepAdvancedLongTitleReadable)
+{
+    using GyanisScribe::Gui::HotkeyEdit;
+    makeWindow();
+    m_window->open(MainWindowPage::Hotkey);
+    settleEvents();
+    auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(page, nullptr);
+    auto *scroll = page->scrollArea();
+    auto *last = page->sections()[1]->rows(true).back();
+    auto *edit = shortcutEditor(last->field());
+    ASSERT_NE(edit, nullptr);
+    ASSERT_TRUE(m_window->width() >= 1180);
+    const QPoint top = edit->mapTo(scroll->viewport(), QPoint{0, 0});
+    scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+    settleEvents();
+    const QRect visibleRect{edit->mapTo(scroll->viewport(), QPoint{0, 0}), edit->size()};
+    EXPECT_LT(edit->mapTo(scroll->viewport(), QPoint{0, 0}).y(), top.y());
+    EXPECT_TRUE(scroll->viewport()->rect().intersects(visibleRect)) << "最后一行无法滚到视口内";
+    EXPECT_GT(page->titleLabel()->mapTo(page, QPoint{0, 0}).y(), 0);
+    const int headerY = page->titleLabel()->mapTo(page, QPoint{0, 0}).y();
+    const auto *title = page->titleLabel();
+    ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Dark).has_value());
+    settleEvents();
+    EXPECT_EQ(currentPage(), page);
+    EXPECT_EQ(page->titleLabel(), title);
+    EXPECT_EQ(title->mapTo(page, QPoint{0, 0}).y(), headerY);
+    EXPECT_GT(scroll->verticalScrollBar()->value(), 0);
+    EXPECT_TRUE(scroll->viewport()->rect().intersects(QRect{edit->mapTo(scroll->viewport(), QPoint{0, 0}), edit->size()}));
+    ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Light).has_value());
+    settleEvents();
+}
+
+/**
+ * @brief 200% 行文字仍给热键与按钮独立位置；滚动后固定页头不动，换主题不重建动作行
+ */
+TEST_F(MainWindowFixture, ShortcutRowsKeepFullTextAtLargeTypeAndStillScrollToTheEnd)
+{
+    using GyanisScribe::Gui::HotkeyEdit;
+    using GyanisScribe::Gui::SettingsRow;
+    makeWindow();
+    m_window->open(MainWindowPage::Hotkey);
+    settleEvents();
+    auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(page, nullptr);
+    auto *scroll = page->scrollArea();
+    auto *heading = page->titleLabel();
+    const int headerY = heading->mapTo(page, QPoint{0, 0}).y();
+    auto *firstRow = page->sections()[0]->rows().first();
+    auto *firstEdit = shortcutEditor(firstRow->field());
+    ASSERT_NE(firstEdit, nullptr);
+    auto *lastRow = page->sections()[1]->rows(true).back();
+    auto *lastField = lastRow->field();
+    auto *lastEdit = shortcutEditor(lastField);
+    ASSERT_NE(lastEdit, nullptr);
+    for (SettingsRow *row: page->sections()[0]->rows() + page->sections()[1]->rows(true))
+    {
+        auto *title = row->titleLabel();
+        const auto pointSize = title->font().pointSize();
+        ASSERT_GT(pointSize, 0);
+        QFont big = title->font();
+        big.setPointSize(pointSize * 2);
+        title->setFont(big);
+        auto *desc = row->descriptionLabel();
+        if (!desc->isHidden())
+        {
+            QFont hintFont = desc->font();
+            hintFont.setPointSize(hintFont.pointSize() * 2);
+            desc->setFont(hintFont);
+        }
+    }
+    for (int turn = 0; turn < 3; ++turn)
+    {
+        settleEvents();
+    }
+    for (SettingsRow *row: page->sections()[0]->rows() + page->sections()[1]->rows(true))
+    {
+        auto *title = row->titleLabel();
+        auto *field = row->field();
+        if (qobject_cast<QCheckBox *>(field) != nullptr)
+        {
+            continue;
+        }
+        auto *edit = shortcutEditor(field);
+        ASSERT_NE(edit, nullptr);
+        const QRect textRect{title->mapTo(row, QPoint{0, 0}), title->size()};
+        const QRect fieldRect{field->mapTo(row, QPoint{0, 0}), field->size()};
+        const QRect rowRect{QPoint{0, 0}, row->size()};
+        const QByteArray context = title->text().toUtf8();
+        EXPECT_TRUE(rowRect.contains(textRect)) << context.toStdString();
+        EXPECT_TRUE(rowRect.contains(fieldRect)) << context.toStdString() << " row=" << rowRect.x() << "," << rowRect.y() << " " << rowRect.width() << "x" << rowRect.height() << " field=" << fieldRect.x() << "," << fieldRect.y() << " " << fieldRect.width() << "x" << fieldRect.height() << " font=" << title->font().pointSizeF();
+        EXPECT_FALSE(textRect.intersects(fieldRect)) << context.toStdString();
+        EXPECT_GE(title->height(), title->fontMetrics().lineSpacing()) << context.toStdString();
+        auto *button = shortcutButton(field);
+        if (button != nullptr)
+        {
+            const QRect buttonRect{button->mapTo(row, QPoint{0, 0}), button->size()};
+            EXPECT_TRUE(rowRect.contains(buttonRect)) << context.toStdString();
+        }
+    }
+    EXPECT_EQ(scroll->horizontalScrollBar()->maximum(), 0);
+    ASSERT_GT(scroll->verticalScrollBar()->maximum(), 0);
+    scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+    settleEvents();
+    const QRect lastRect{lastEdit->mapTo(scroll->viewport(), QPoint{0, 0}), lastEdit->size()};
+    EXPECT_TRUE(scroll->viewport()->rect().intersects(lastRect)) << "最后一行没滚到可见范围";
+    EXPECT_EQ(heading->mapTo(page, QPoint{0, 0}).y(), headerY);
+    ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Dark).has_value());
+    settleEvents();
+    EXPECT_EQ(currentPage(), page);
+    EXPECT_EQ(page->titleLabel(), heading);
+    EXPECT_EQ(heading->mapTo(page, QPoint{0, 0}).y(), headerY);
+    EXPECT_EQ(firstRow->field(), firstEdit);
+    EXPECT_EQ(page->sections()[1]->rows(true).back()->field(), lastField);
+    EXPECT_EQ(shortcutEditor(lastField), lastEdit);
+    EXPECT_GT(firstRow->titleLabel()->font().pointSize(), 0);
+    ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Light).has_value());
+    settleEvents();
+}
+/**
+ * @brief 恢复默认后再次录入是另一颗有效界面键，不复用旧缓存也不误写固定组合
+ */
+TEST_F(MainWindowFixture, ShortcutRowsResetThenAcceptANewCombination)
+{
+    using GyanisScribe::Gui::HotkeyEdit;
+    using GyanisScribe::Core::HotkeyCombination;
+    using GyanisScribe::Gui::SettingsRow;
+    using GyanisScribe::Gui::SettingsRowPlacement;
+    makeWindow();
+    m_window->open(MainWindowPage::Hotkey);
+    settleEvents();
+    auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(page, nullptr);
+    SettingsRow *penRow = nullptr;
+    for (SettingsRow *row: page->sections()[1]->rows(true))
+    {
+        auto *edit = shortcutEditor(row->field());
+        if (edit != nullptr && edit->boundKey() == "Ui/Shortcut/Annotation/Pen")
+        {
+            penRow = row;
+        }
+    }
+    ASSERT_NE(penRow, nullptr);
+    auto *pen = shortcutEditor(penRow->field());
+    ASSERT_NE(pen, nullptr);
+    const auto *entry = GyanisScribe::Gui::appShortcutEntry("Annotation/Pen");
+    ASSERT_NE(entry, nullptr);
+    auto *display = pen->findChild<QLabel *>(QStringLiteral("hotkeyDisplay"));
+    ASSERT_NE(display, nullptr);
+    auto *reset = shortcutButton(penRow->field());
+    ASSERT_NE(reset, nullptr);
+    const QString key = GyanisScribe::Gui::appShortcutKey(entry->token);
+    EXPECT_EQ(reset->accessibleName(), GyanisScribe::Base::uiText("将「%1」的快捷键恢复为默认值").arg(GyanisScribe::Base::uiText(entry->label)));
+    QSignalSpy changed{m_store.get(), &GyanisScribe::Core::ISettingsStore::valueChanged};
+    ASSERT_TRUE(changed.isValid());
+    for (const auto &[combination, text]: std::array<std::pair<HotkeyCombination, QString>, 3>{{
+            {HotkeyCombination{Qt::ControlModifier, Qt::Key_K}, QStringLiteral("Ctrl+K")},
+            {HotkeyCombination{Qt::NoModifier, Qt::Key_Z}, QStringLiteral("Z")},
+            {HotkeyCombination{Qt::ShiftModifier, Qt::Key_Q}, QStringLiteral("Shift+Q")}}})
+    {
+        ASSERT_TRUE(pen->applyCombination(combination).has_value());
+        ASSERT_EQ(display->text(), text);
+        EXPECT_EQ(m_store->stringValue(key.toStdString(), QString{}), text);
+        EXPECT_EQ(GyanisScribe::Gui::appShortcutText(*m_store, *entry), text);
+        EXPECT_EQ(changed.last().at(0).toString(), key);
+        QTest::mouseClick(reset, Qt::LeftButton);
+        settleEvents();
+        const auto defaultText = QString::fromUtf8(entry->defaultKey.data(), static_cast<int>(entry->defaultKey.size()));
+        EXPECT_EQ(display->text(), defaultText);
+        EXPECT_EQ(GyanisScribe::Gui::appShortcutText(*m_store, *entry), defaultText);
+        EXPECT_FALSE(m_store->allKeys().contains(key)) << "恢复默认要删掉自定义键而不是留下空串";
+        EXPECT_TRUE(GyanisScribe::Gui::appShortcutValue(*m_store, *entry) == HotkeyCombination::parse(entry->defaultKey).value());
+    }
+}
+/**
+ * @brief 可另行绑定的全局动作取消后重新录入会进入收集结果，不以删掉行或空串冒充成功
+ */
+TEST_F(MainWindowFixture, OptionalGlobalHotkeyCanBeClearedAndBoundAgain)
+{
+    using GyanisScribe::Gui::HotkeyEdit;
+    using GyanisScribe::Core::HotkeyCombination;
+    using GyanisScribe::Gui::SettingsRow;
+    makeWindow();
+    m_window->open(MainWindowPage::Hotkey);
+    settleEvents();
+    auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(page, nullptr);
+    SettingsRow *target = nullptr;
+    for (SettingsRow *row: page->sections()[0]->rows())
+    {
+        auto *edit = shortcutEditor(row->field());
+        if (edit != nullptr && edit->boundKey() == "Hotkey/Custom/CaptureFullScreen")
+        {
+            target = row;
+        }
+    }
+    ASSERT_NE(target, nullptr);
+    auto *edit = shortcutEditor(target->field());
+    auto *button = shortcutButton(target->field());
+    auto *display = edit->findChild<QLabel *>(QStringLiteral("hotkeyDisplay"));
+    ASSERT_NE(edit, nullptr);
+    ASSERT_NE(button, nullptr);
+    ASSERT_NE(display, nullptr);
+    const QString key = QString::fromStdString(std::string{edit->boundKey()});
+    QSignalSpy changed{m_store.get(), &GyanisScribe::Core::ISettingsStore::valueChanged};
+    ASSERT_TRUE(changed.isValid());
+    for (const auto &[combination, text]: std::array<std::pair<HotkeyCombination, QString>, 2>{{
+            {HotkeyCombination{Qt::ControlModifier | Qt::AltModifier, Qt::Key_F2}, QStringLiteral("Ctrl+Alt+F2")},
+            {HotkeyCombination{Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_F3}, QStringLiteral("Ctrl+Shift+F3")}}})
+    {
+        ASSERT_TRUE(edit->applyCombination(combination).has_value());
+        ASSERT_EQ(display->text(), text);
+        const auto token = QString{key}.mid(QStringLiteral("Hotkey/Custom/").size());
+        const auto collected = GyanisScribe::App::collectCustomBindings(*m_store);
+        const auto found = std::ranges::find(collected, token, &GyanisScribe::Core::CustomHotkeyBinding::token);
+        ASSERT_NE(found, collected.end());
+        EXPECT_EQ(found->combination, text);
+        changed.clear();
+        QTest::mouseClick(button, Qt::LeftButton);
+        settleEvents();
+        EXPECT_EQ(changed.count(), 1);
+        EXPECT_EQ(changed.last().at(0).toString(), key);
+        EXPECT_TRUE(display->text().isEmpty());
+        EXPECT_FALSE(m_store->allKeys().contains(key)) << "取消绑定要移除该键而不是留下空串";
+        EXPECT_TRUE(GyanisScribe::App::collectCustomBindings(*m_store).empty());
+    }
+}
 
 } // namespace
 
