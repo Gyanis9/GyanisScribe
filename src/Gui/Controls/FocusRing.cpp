@@ -4,6 +4,7 @@
 #include "Gui/Controls/HotkeyEdit.h"
 
 #include <QAbstractButton>
+#include <QAbstractItemView>
 #include <QAbstractSpinBox>
 #include <QApplication>
 #include <QCheckBox>
@@ -316,6 +317,11 @@ namespace GyanisScribe::Gui
         if (qobject_cast<QCheckBox *>(target) != nullptr)
         {
             return TargetSpec{target, FocusRingStyle::Single, true};
+        }
+        // 仅显式声明的项视图借用单环；普通列表保持原有行为，避免把滚动区的整圈边线扩到既有页面
+        if (qobject_cast<QAbstractItemView *>(target) != nullptr && target->property("uiItemViewFocusRing").toBool())
+        {
+            return TargetSpec{target, FocusRingStyle::Single, false};
         }
         if (qobject_cast<QAbstractButton *>(target) != nullptr)
         {

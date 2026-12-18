@@ -301,6 +301,22 @@ QListWidget#settingsNav::item {
     min-height: 30px;
 }
 
+/* 设置目录自己铺平底和行底：去掉通用的内边距、外边距与最小行高，行尺寸交给自绘件。 */
+QListWidget#settingsNavigation {
+    background: transparent;
+    border: none;
+    padding: 0;
+    outline: none;
+}
+
+QListWidget#settingsNavigation::item {
+    min-height: 0;
+    padding: 0;
+    margin: 0;
+    border: none;
+    background: transparent;
+}
+
 /* 设置页分组标题：次要色 + 600 字重，靠层级不靠字号 */
 QLabel#settingsSectionTitle {
     color: #465156;

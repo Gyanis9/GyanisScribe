@@ -1,4 +1,5 @@
 add_executable(TestGuiSettings
+        TestSettingsNavigation.cpp
         TestSettingsPage.cpp
         TestSettingsRows.cpp)
 
