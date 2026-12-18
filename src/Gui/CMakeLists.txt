@@ -2,6 +2,7 @@
 # 这里只做聚合与对外接口
 add_subdirectory(Theme)
 add_subdirectory(Controls)
+add_subdirectory(Settings)
 add_subdirectory(Resources)
 add_subdirectory(Pick)
 add_subdirectory(Color)
