@@ -74,5 +74,6 @@ namespace GyanisScribe::Gui
         QVariant m_currentId; ///< 当前可见页的身份；无结果时仍是上次选中的身份。
         QVariant m_notifiedId; ///< 上次已通知宿主的身份，无结果时与当前身份分离。
         bool m_syncing = false; ///< 目录的程序性选择不回写成新的用户激活。
+        bool m_compact = false; ///< 登记新页时沿用已选目录与页壳宽度档。
     };
 } // namespace GyanisScribe::Gui

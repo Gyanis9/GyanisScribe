@@ -1,5 +1,6 @@
 #include "Gui/Settings/SettingsSection.h"
 
+#include "Base/Text.h"
 #include "Gui/Theme/DesignTokens.h"
 
 #include <QLabel>
@@ -31,6 +32,7 @@ namespace GyanisScribe::Gui
         m_titleLabel->setObjectName(subsection ? QStringLiteral("settingsSubsectionTitle") : QStringLiteral("settingsSectionTitle"));
         m_titleLabel->setWordWrap(true);
         m_titleLabel->setTextFormat(Qt::PlainText);
+        m_titleLabel->setAccessibleName(subsection ? Base::uiText("应用内快捷键的分组标题") : m_titleLabel->text());
         applyTextRole(*m_titleLabel, TextRole::Body);
         m_layout->addWidget(m_titleLabel);
 

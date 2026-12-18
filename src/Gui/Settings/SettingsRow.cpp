@@ -96,7 +96,7 @@ namespace GyanisScribe::Gui
         if (m_field != nullptr)
         {
             m_field->setParent(this);
-            if (m_field->accessibleName().isEmpty())
+            if (m_field->accessibleName().isEmpty() && m_field->focusPolicy() != Qt::NoFocus)
             {
                 m_field->setAccessibleName(title);
             }

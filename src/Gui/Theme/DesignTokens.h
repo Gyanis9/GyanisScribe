@@ -559,12 +559,11 @@ namespace GyanisScribe::Gui
     inline constexpr int kNumericFieldMinimumWidth = 96;
     inline constexpr int kNumericFieldMaximumWidth = 120;
 
-    /// 设置窗的默认尺寸与最小尺寸：最小宽度按内容实测后可能再抬高；
-    /// 最小宽与默认同档，是因为记忆库页的两排动作在 760 时已经挤到右缘
-    inline constexpr int kSettingsWindowDefaultWidth  = 840;
-    inline constexpr int kSettingsWindowDefaultHeight = 620;
-    inline constexpr int kSettingsWindowMinimumWidth  = 840;
-    inline constexpr int kSettingsWindowMinimumHeight = 480;
+    /// 设置窗的默认尺寸与最小尺寸：正文在页内折行，动作条只抬高整窗的最小宽度。
+    inline constexpr int kSettingsWindowDefaultWidth  = 1180;
+    inline constexpr int kSettingsWindowDefaultHeight = 760;
+    inline constexpr int kSettingsWindowMinimumWidth  = 860;
+    inline constexpr int kSettingsWindowMinimumHeight = 560;
 
     /// 页顶说明行的最大宽度：整窗宽的一行长句读起来要回头数，收到这一档就按行折
     inline constexpr int kIntroMaximumWidth = 528;

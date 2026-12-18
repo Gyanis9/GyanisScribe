@@ -43,6 +43,10 @@
 #include "Gui/Theme/DesignTokens.h"
 #include "Gui/Controls/HotkeyEdit.h"
 #include "Gui/Resources/IconProvider.h"
+#include "Gui/Settings/SettingsBrowser.h"
+#include "Gui/Settings/SettingsPage.h"
+#include "Gui/Settings/SettingsRow.h"
+#include "Gui/Settings/SettingsSection.h"
 #include "Gui/Theme/Language.h"
 #include "Gui/Theme/ThemeManager.h"
 
@@ -64,6 +68,8 @@
 #include <QList>
 #include <QListWidget>
 #include <QPushButton>
+#include <QResizeEvent>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QScrollArea>
@@ -86,6 +92,9 @@ namespace
 {
     using GyanisScribe::Base::Expected;
     using GyanisScribe::Base::Logger;
+    using GyanisScribe::Base::uiText;
+    using GyanisScribe::Base::uiTextUtf8;
+    using GyanisScribe::Gui::SettingsRowPlacement;
     using GyanisScribe::Core::ISettingsStore;
     using GyanisScribe::Gui::AppLanguage;
     using GyanisScribe::Gui::IconProvider;
@@ -104,22 +113,20 @@ namespace
 
     namespace Core = GyanisScribe::Core;
 
-    /// 主窗口的全部页：序号、目标页、导航行标签与图标绑在同一张表上，表的顺序就是导航的顺序
+    /// 主窗口的唯一登记表：目录分组顺序、页面身份、标签与图标都在这里。
     constexpr std::array<PageChoice, 11> kPages = {
-            PageChoice{MainWindowPage::General, "通用", "Settings"},
-            PageChoice{MainWindowPage::Capture, "截图", "Capture"},
-            PageChoice{MainWindowPage::Annotation, "标注", "Annotation"},
-            PageChoice{MainWindowPage::Pin, "贴图", "Pin"},
-            PageChoice{MainWindowPage::Record, "录屏", "Record"},
-            PageChoice{MainWindowPage::Ocr, "文字识别", "Ocr"},
-            PageChoice{MainWindowPage::Hotkey, "快捷键", "Hotkey"},
-            PageChoice{MainWindowPage::Theme, "主题", "Theme"},
-            PageChoice{MainWindowPage::About, "关于", "About"},
-            PageChoice{MainWindowPage::History, "历史", "History"},
-            // 记忆库是「带识别的截图库」：用自己那张卡片+放大镜图标，与历史一眼分得开
-            PageChoice{MainWindowPage::Memory, "记忆库", "Memory"},
+            PageChoice{MainWindowPage::General, "通用", "Settings", "常规"},
+            PageChoice{MainWindowPage::Theme, "主题", "Theme", "常规"},
+            PageChoice{MainWindowPage::Hotkey, "快捷键", "Hotkey", "常规"},
+            PageChoice{MainWindowPage::Capture, "截图", "Capture", "采集与识别"},
+            PageChoice{MainWindowPage::Annotation, "标注", "Annotation", "采集与识别"},
+            PageChoice{MainWindowPage::Pin, "贴图", "Pin", "采集与识别"},
+            PageChoice{MainWindowPage::Record, "录屏", "Record", "采集与识别"},
+            PageChoice{MainWindowPage::Ocr, "文字识别", "Ocr", "采集与识别"},
+            PageChoice{MainWindowPage::History, "历史", "History", "数据"},
+            PageChoice{MainWindowPage::Memory, "记忆库", "Memory", "数据"},
+            PageChoice{MainWindowPage::About, "关于", "About", "关于"},
     };
-
     /// 下拉框的全部行：序号、档位、可见标签三者绑在这一张表上
     constexpr std::array<ThemeChoice, 4> kThemeChoices = {
             ThemeChoice{ThemeKind::Light, "浅色"},
@@ -134,423 +141,11 @@ namespace
             LanguageChoice{AppLanguage::English, "English"},
     };
 
-    /// 导航列的固定宽度：最长的标签是「文字识别」四个汉字加一枚图标与左右内边距，再宽就要挤右侧的字段了
-    constexpr int kNavColumnWidth = 148;
-
-    /**
-     * @brief 一行设置字段该收到多宽
-     * @param widget 表单右侧的字段控件
-     * @return 数字框 120、下拉框 260、单行文本 340；其余行容器与勾选框按自身 sizeHint，最大不超过 340
-     * @details 所有字段一律 340 会让「截图延时」这类三四个数字的格子占掉半条表单，右侧看上去就是一片空白。
-     */
-    int settingsFieldMaximumWidth(const QWidget &widget)
-    {
-        if (qobject_cast<const QAbstractSpinBox *>(&widget) != nullptr)
-        {
-            return GyanisScribe::Gui::kNumericFieldMaximumWidth;
-        }
-        if (qobject_cast<const QComboBox *>(&widget) != nullptr)
-        {
-            return GyanisScribe::Gui::kComboFieldMaximumWidth;
-        }
-        if (qobject_cast<const QLineEdit *>(&widget) != nullptr)
-        {
-            return GyanisScribe::Gui::kFieldMaximumWidth;
-        }
-        return std::min(widget.sizeHint().width(), GyanisScribe::Gui::kFieldMaximumWidth);
-    }
-
-    /// 导航行上记图标名的角色：换主题时按它重取图标，不用把 kPages 与行号再对一遍
-    constexpr int kNavIconNameRole = Qt::UserRole + 1;
-
     /// 历史条数这一格能填到的最大值：再多就得靠搜索找，而截图量本身也撑不到这里
     constexpr int kMaximumEntriesLimit = 10000;
 
     /// 历史天数这一格能填到的最大值，按十年给：比这更久的留法就是「不限」那一档
     constexpr int kRetentionDaysLimit = 3650;
-
-    /**
-     * @brief 把一页设置裹进滚动区
-     * @param page 已经搭好的那一页，所有权交给滚动区
-     * @return 交给页容器的那一层滚动区
-     * @details 页比窗口高时底下那一截要够得着：快捷键这两栏加起来四十来行，默认窗口高度摆不下，
-     *          没有滚动区就是「看不见也改不到」，而且一声不吭。
-     *          对象名是给样式表用的：#settingsScroll 把这一层与它的视口都设成透明，
-     *          不然卡片四周会多出一圈与主题不合的底色。
-     */
-    QScrollArea *wrapSettingsPage(QWidget &page)
-    {
-        auto *scroll = new QScrollArea;
-        scroll->setObjectName(QStringLiteral("settingsScroll"));
-        scroll->setWidgetResizable(true);
-        scroll->setFrameShape(QFrame::NoFrame);
-        // 横向不出杠：表单的宽度跟着窗口走，出杠说明是排版坏了而不是内容太长
-        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        // 样式表不再给 QScrollBar 尺寸与颜色：两条滚动条在滚动区建好时就换成自绘件
-        scroll->setVerticalScrollBar(new GyanisScribe::Gui::ScrollBar{Qt::Vertical, scroll});
-        scroll->setHorizontalScrollBar(new GyanisScribe::Gui::ScrollBar{Qt::Horizontal, scroll});
-        scroll->setWidget(&page);
-        return scroll;
-    }
-
-    /**
-     * @brief 一页设置的骨架：顶部一行说明文字加一张空表单
-     * @param page 这一页的容器，版面由本函数接管
-     * @param intro 已经过 uiText 的说明文字
-     * @return 归 page 所有的表单，调用方往它 addRow
-     * @details 每一类都得先有一句「这一类管什么、改了会怎样」：需求第五节要的是能自己上手的设置界面，
-     *          只列控件名会把「改了不重启就不生效」这类关键信息藏起来。
-     */
-    /// 分组卡片挂回哪条内容列：后续分组靠这个属性找回同一列，不再往 makePageForm 传参
-    constexpr auto kSettingsContentProperty = "settingsContentColumn";
-
-    /// 一张分组卡片：卡体与其中的表单一起返回，调用方两样都要用
-    struct SettingsSection
-    {
-        QWidget     *card = nullptr; ///< 带底色的圆角分组卡
-        QFormLayout *form = nullptr; ///< 卡片内的表单
-    };
-
-    /**
-     * @brief 在内容列里造一张分组卡片
-     * @param parent 内容列
-     * @param title 分组标题；空表示这一张不摆标题
-     * @return 卡体与其中的表单
-     * @details 分组用比页面卡浅一档的 mutedFill 区分层级，再收一圈随主题的描边：浅色与深色档下
-     *          mutedFill 与页卡的明度差只有 1.05:1 上下，仅靠底色分不出卡片边界，高对比度档下两者
-     *          更是同一个纯白，不描边分组整块消失。
-     */
-    SettingsSection makeSettingsSection(QWidget *parent, const QString &title)
-    {
-        auto *card   = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Panel, GyanisScribe::Gui::SurfaceFillRole::MutedFill, parent};
-        card->setOutlineVisible(true);
-        auto *layout = new QVBoxLayout{card};
-        layout->setContentsMargins(GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium,
-                                   GyanisScribe::Gui::kSpacingMedium);
-        layout->setSpacing(GyanisScribe::Gui::kSpacingSmall);
-        if (!title.isEmpty())
-        {
-            auto *heading = new QLabel{title, card};
-            heading->setObjectName(QStringLiteral("settingsSectionTitle"));
-            GyanisScribe::Gui::applyTextRole(*heading, GyanisScribe::Gui::TextRole::Body);
-            layout->addWidget(heading);
-        }
-        auto *form = new QFormLayout;
-        // 双环要在输入框外占 6px：行距从 2px 提到 8px，环不会压在相邻行上
-        form->setVerticalSpacing(GyanisScribe::Gui::kSpacingSmall);
-        form->setHorizontalSpacing(GyanisScribe::Gui::kSpacingSmall);
-        // 标签左对齐并与字段同一水平线：整列宽由最长标签实测，字段从这一列右缘起排；
-        // 顶对齐会让单行字段看着下沉，竖直方向取居中
-        form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
-        layout->addLayout(form);
-        return SettingsSection{card, form};
-    }
-
-    QFormLayout *makePageForm(QWidget *page, const QString &intro, const QString &firstSectionTitle)
-    {
-        auto *layout = new QVBoxLayout{page};
-        layout->setContentsMargins(GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge);
-        layout->setSpacing(0);
-
-        // 标题、说明与表单共用一条内容列，从卡片左边起排：宽窗下居中会在内容列两侧各留出八十来像素，
-        // 页卡看着瘦、正文看着飘，翻页时整块正文还会跟着各页内容列宽左右挪
-        auto *content = new QWidget{page};
-        content->setObjectName(QStringLiteral("settingsPageContent"));
-        auto *contentLayout = new QVBoxLayout{content};
-        contentLayout->setContentsMargins(0, 0, 0, 0);
-        contentLayout->setSpacing(GyanisScribe::Gui::kSpacingMedium);
-
-        auto *text = new QLabel{intro, content};
-        text->setObjectName(QStringLiteral("pageHint"));
-        text->setWordWrap(true);
-        text->setMaximumWidth(GyanisScribe::Gui::kIntroMaximumWidth);
-        // 说明行是次要文本，同时要让读屏软件把它当成这一段正文念出来
-        text->setAccessibleName(GyanisScribe::Base::uiText("这一类的说明"));
-        contentLayout->addWidget(text);
-
-        const auto first = makeSettingsSection(content, firstSectionTitle);
-        contentLayout->addWidget(first.card);
-        first.form->setProperty(kSettingsContentProperty, QVariant::fromValue(static_cast<QObject *>(content)));
-
-        layout->addWidget(content, 0, Qt::AlignLeft);
-        layout->addStretch();
-        // 页面卡按内容收高：滚动区会把卡片拉到视口高，主题、文字识别这类只有一两行的页就剩几百像素的空白底，
-        // 空白落在卡片外由窗口底承担，卡片边界才跟着内容走
-        page->setSizePolicy(QSizePolicy::Policy::Preferred, QSizePolicy::Policy::Maximum);
-        return first.form;
-    }
-
-    /**
-     * @brief 在同一页追加一张分组卡片
-     * @param current 当前分组里的表单（由 makePageForm 或本函数返回）
-     * @param title 新分组的标题
-     * @return 新分组里的表单；找回内容列失败时交回原表单，后续行仍落在上一组里
-     */
-    QFormLayout *addSettingsSection(QFormLayout *current, const QString &title)
-    {
-        if (current == nullptr)
-        {
-            return nullptr;
-        }
-        auto *content = qobject_cast<QWidget *>(current->property(kSettingsContentProperty).value<QObject *>());
-        auto *contentLayout = content != nullptr ? qobject_cast<QVBoxLayout *>(content->layout()) : nullptr;
-        if (contentLayout == nullptr)
-        {
-            return current;
-        }
-        const auto section = makeSettingsSection(content, title);
-        contentLayout->addWidget(section.card);
-        section.form->setProperty(kSettingsContentProperty, QVariant::fromValue(static_cast<QObject *>(content)));
-        return section.form;
-    }
-
-    /**
-     * @brief 给一页设置套上卡片外观、页标题，并把字段宽度收到同一档
-     * @param page 这一页的容器（makePageForm 已经接管它的版面）
-     * @param title 已经过 uiText 的页名，与导航行同源
-     * @details 标题与导航行是同一个词：没有标题时，切进这一页只看得见左侧导航那一行高亮，
-     *          右侧整片是控件，「我在哪一节」要回头看导航。
-     *          说明行的次要色走样式表按对象名给，不在这里 setPalette：钉在控件上会在切主题时
-     *          停在旧的那一档色，而样式表是整片换掉的。
-     */
-    void decoratePage(QWidget &page, const QString &title)
-    {
-        page.setObjectName(QStringLiteral("pageCard"));
-        // 深色窗口底与卡片同值后，圆角边界全靠这圈随主题的描边；浅色档同样收一圈更轻的分界
-        if (auto *surface = dynamic_cast<GyanisScribe::Gui::SurfaceWidget *>(&page); surface != nullptr)
-        {
-            surface->setOutlineVisible(true);
-        }
-
-        // 表单页的标题并进居中内容列；历史与记忆库这类视图页没有内容列，仍摆在页顶
-        QWidget     *headerParent = &page;
-        QVBoxLayout *headerLayout = qobject_cast<QVBoxLayout *>(page.layout());
-        if (auto *content = page.findChild<QWidget *>(QStringLiteral("settingsPageContent")); content != nullptr)
-        {
-            headerParent = content;
-            headerLayout = qobject_cast<QVBoxLayout *>(content->layout());
-        }
-        if (headerLayout != nullptr)
-        {
-            auto *heading = new QLabel{title, headerParent};
-            heading->setObjectName(QStringLiteral("pageTitle"));
-            GyanisScribe::Gui::applyTextRole(*heading, GyanisScribe::Gui::TextRole::PageTitle);
-            headerLayout->insertWidget(0, heading);
-        }
-
-        // 标签文字左对齐：字段列由最长的一条标签定起点，短标签自然留白，不再靠右对齐把每个词都推到同一右缘。
-        // 字段宽度与内容列宽在 applySettingsFormMetrics 里按控件类型统一收
-        // 一页可能切出好几张分组卡，每张卡里的标签都要左对齐
-        for (auto *form: page.findChildren<QFormLayout *>())
-        {
-            for (int row = 0; row < form->rowCount(); ++row)
-            {
-                if (auto *label = form->itemAt(row, QFormLayout::LabelRole); label != nullptr && label->widget() != nullptr)
-                {
-                    if (auto *text = qobject_cast<QLabel *>(label->widget()); text != nullptr)
-                    {
-                        text->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * @brief 全窗收一列标签宽，并给字段列落上限
-     * @param stack 页容器，每一页是包着卡片的滚动区
-     * @return 收好之后最宽一页的内容宽度
-     * @details 标签列取所有页里最长的一档：逐页各收本页最长时，各页标签列宽能从 324 差到 410，
-     *          翻页时字段列跟着横向跳一截。代价是短页的字段离标签更远，换来翻页不横移。
-     *          字段先设上限再量页宽，最宽的那一页决定窗口最小宽。
-     */
-    int applySettingsFormMetrics(QStackedWidget &stack)
-    {
-        struct PageMetrics
-        {
-            QWidget             *page         = nullptr; ///< 这一页的卡片
-            QWidget             *content      = nullptr; ///< 居中内容列；视图页没有
-            int                  labelWidth   = 0;       ///< 标签列宽，合完之后全窗同宽
-            bool                 hasWideField = false;   ///< 本页有占满字段列的宽字段
-            bool                 hasRowField  = false;   ///< 本页有落整行宽度的那一档字段（热键框、带行内按钮的行）
-            QList<QFormLayout *> forms;                  ///< 本页表单，通常一张
-        };
-
-        // 第一趟先量：所有表单页共用一个内容列宽，翻页时标题与说明不会左右跳
-        std::vector<PageMetrics> pages;
-        int                      maxContentWidth = GyanisScribe::Gui::kComboFieldMaximumWidth;
-        // 字段宽度按整窗取一档：同一类控件在不同页里一页一个宽，翻页时就对不上
-        int                      numericHint     = 0;
-        int                      comboHint       = 0;
-        for (int index = 0; index < stack.count(); ++index)
-        {
-            auto *scroll = qobject_cast<QScrollArea *>(stack.widget(index));
-            auto *page   = scroll != nullptr ? scroll->widget() : stack.widget(index);
-            if (page == nullptr)
-            {
-                continue;
-            }
-            auto      *content = page->findChild<QWidget *>(QStringLiteral("settingsPageContent"));
-            const auto forms = page->findChildren<QFormLayout *>();
-            if (forms.isEmpty())
-            {
-                // 关于页有内容列但没有表单；历史与记忆库是视图页，两者都没有，不参与尺寸计算
-                if (content != nullptr)
-                {
-                    pages.push_back(PageMetrics{.page = page, .content = content});
-                }
-                continue;
-            }
-
-            // 先按本页最长的一条标签量，全窗取一档的合并在这一趟之后
-            int labelWidth = 0;
-            for (auto *form: forms)
-            {
-                for (int row = 0; row < form->rowCount(); ++row)
-                {
-                    const auto *label = form->itemAt(row, QFormLayout::LabelRole);
-                    if (label != nullptr && label->widget() != nullptr)
-                    {
-                        labelWidth = std::max(labelWidth, label->widget()->sizeHint().width());
-                    }
-                }
-            }
-
-            // 字段按类型实测：数字框与下拉各自在本页取统一宽，长文本类才占满 340。
-            // 短选项的下拉与三四位数的数字框不再被字段列拉长，右侧的空白随之消失
-            bool hasWideField = false;
-            bool hasRowField  = false;
-            for (auto *form: forms)
-            {
-                for (int row = 0; row < form->rowCount(); ++row)
-                {
-                    const auto *field = form->itemAt(row, QFormLayout::FieldRole);
-                    if (field == nullptr || field->widget() == nullptr)
-                    {
-                        continue;
-                    }
-                    const auto *widget = field->widget();
-                    if (qobject_cast<const QAbstractSpinBox *>(widget) != nullptr)
-                    {
-                        numericHint = std::max(numericHint, widget->sizeHint().width());
-                    }
-                    else if (qobject_cast<const QComboBox *>(widget) != nullptr)
-                    {
-                        comboHint = std::max(comboHint, widget->sizeHint().width());
-                    }
-                    else if (qobject_cast<const QCheckBox *>(widget) == nullptr)
-                    {
-                        hasWideField = true;
-                    }
-                    // 自己带布局的字段落整行那一档：热键框按文字宽收成 99 到 103，带按钮的行窄到 33，
-                    // 一页里二十来行三种宽度。整行同宽之后按键框右缘齐平，行内按钮贴在同一条竖线上
-                    if (widget->layout() != nullptr)
-                    {
-                        hasRowField = true;
-                    }
-                }
-            }
-            pages.push_back(PageMetrics{.page = page, .content = content, .labelWidth = labelWidth, .hasWideField = hasWideField, .hasRowField = hasRowField, .forms = forms});
-        }
-
-        // 标签列也按整窗取一档：各页跟着最宽的那一页对齐，字段列因此跨页同一条左缘
-        int labelWidth = 0;
-        for (const auto &metrics: pages)
-        {
-            labelWidth = std::max(labelWidth, metrics.labelWidth);
-        }
-        // 上限只在文案再长回去时生效：作用域写回行标签那天，标签列会把整页内容列一起顶宽
-        labelWidth = std::min(labelWidth, GyanisScribe::Gui::kLabelColumnMaximumWidth);
-        for (auto &metrics: pages)
-        {
-            metrics.labelWidth = labelWidth;
-        }
-
-        // 四档宽度全部按整窗取：数字框一档、下拉框一档、长文本一档、带行内按钮的整行一档。
-        // 一页一个宽的时候，通用页的下拉与主题页的下拉是两种宽度，翻页就成了两种界面
-        const int numericWidth   = numericHint > 0 ? std::clamp(numericHint, GyanisScribe::Gui::kNumericFieldMinimumWidth, GyanisScribe::Gui::kNumericFieldMaximumWidth) : 0;
-        const int comboWidth     = comboHint > 0 ? std::clamp(comboHint, GyanisScribe::Gui::kComboFieldMinimumWidth, GyanisScribe::Gui::kComboFieldMaximumWidth) : 0;
-        const int wideFieldWidth = std::max({numericWidth, comboWidth, GyanisScribe::Gui::kFieldMaximumWidth});
-        const int rowFieldWidth  = std::max({numericWidth, comboWidth, GyanisScribe::Gui::kSettingsRowWidth});
-        for (const auto &metrics: pages)
-        {
-            const int fieldWidth = metrics.hasRowField ? rowFieldWidth : (metrics.hasWideField ? wideFieldWidth : std::max(numericWidth, comboWidth));
-            // 两环的留白也算进来：分组卡左右各让 kSpacingMedium，漏掉这 24px 时表单宁可把
-            // 字段折到标签下一行，也不再共线——快捷键页标签列最宽，先撞上这条
-            maxContentWidth = std::max(maxContentWidth, metrics.labelWidth + GyanisScribe::Gui::kSpacingSmall + fieldWidth + 2 * GyanisScribe::Gui::kSpacingMedium);
-        }
-
-        // 第二趟统一落：内容列同宽并居中；表单字段各自收窄；说明行跟着内容列宽换行
-        int windowContentWidth = 0;
-        for (auto &metrics: pages)
-        {
-            for (auto *form: metrics.forms)
-            {
-                for (int row = 0; row < form->rowCount(); ++row)
-                {
-                    if (auto *label = form->itemAt(row, QFormLayout::LabelRole); label != nullptr && label->widget() != nullptr)
-                    {
-                        label->widget()->setFixedWidth(metrics.labelWidth);
-                    }
-                    auto *field  = form->itemAt(row, QFormLayout::FieldRole);
-                    auto *widget = field != nullptr ? field->widget() : nullptr;
-                    if (widget == nullptr)
-                    {
-                        continue;
-                    }
-                    // 同类控件在本页统一宽度：固定宽之后表单不会再把它们拉满字段列
-                    if (qobject_cast<QAbstractSpinBox *>(widget) != nullptr && numericWidth > 0)
-                    {
-                        widget->setFixedWidth(numericWidth);
-                    }
-                    else if (qobject_cast<QComboBox *>(widget) != nullptr && comboWidth > 0)
-                    {
-                        widget->setFixedWidth(comboWidth);
-                    }
-                    else if (widget->layout() != nullptr)
-                    {
-                        // 整行的那一档：行宽固定，行内按钮补到同一宽度，于是热键框、路径框、按钮
-                        // 右缘都落在同一条竖线上；按钮窄于 116 的补到 116，宽于它的按文字宽，不裁字
-                        widget->setFixedWidth(rowFieldWidth);
-                        // 行容器按内容定高：QFormLayout 会把整行压到比建议高度更矮，
-                        // 同一行里输入框与按钮就比邻行矮一截（录屏与识别页的目录行曾矮到 20px）
-                        widget->setMinimumHeight(widget->sizeHint().height());
-                        for (auto *button: widget->findChildren<QPushButton *>())
-                        {
-                            button->setFixedWidth(std::max(GyanisScribe::Gui::kFieldButtonWidth, button->sizeHint().width()));
-                        }
-                    }
-                    else if (auto *label = qobject_cast<QLabel *>(widget); label != nullptr && label->wordWrap())
-                    {
-                        // 会折行的说明按内容列宽给上限：按 sizeHint 收窄等于按最长那一句收窄，
-                        // 折出来的第二行没地方放，直接压在下一行上
-                        label->setMaximumWidth(std::min(maxContentWidth, GyanisScribe::Gui::kIntroMaximumWidth));
-                    }
-                    else
-                    {
-                        widget->setMaximumWidth(settingsFieldMaximumWidth(*widget));
-                    }
-                }
-            }
-            if (metrics.content != nullptr)
-            {
-                metrics.content->setFixedWidth(maxContentWidth);
-            }
-            for (auto *hint: metrics.page->findChildren<QLabel *>())
-            {
-                if (hint->objectName() == QStringLiteral("pageHint"))
-                {
-                    hint->setMaximumWidth(std::min(maxContentWidth, GyanisScribe::Gui::kIntroMaximumWidth));
-                }
-            }
-            if (!metrics.forms.isEmpty())
-            {
-                windowContentWidth = std::max({windowContentWidth, maxContentWidth + 2 * GyanisScribe::Gui::kSpacingMedium, metrics.page->sizeHint().width()});
-            }
-        }
-        return windowContentWidth;
-    }
 
     /**
      * @brief 一行「可写目录」的设置控件
@@ -2045,52 +1640,23 @@ namespace GyanisScribe::Main
         setObjectName(QStringLiteral("appRoot"));
         setAttribute(Qt::WA_StyledBackground, true);
 
-        // 根是竖的两段：上面一条常设动作条，下面才是「导航 | 页」这两列。
-        // 动作条是给「没有托盘、热键也没登记上」的那一类机器留的常设入口，
-        // 也是有托盘时不用先去右下角翻菜单的那条 shortcut。
+        // 根是竖的两段：上面一条常设动作条，下面才是「目录 | 页」。
         auto *root = new QVBoxLayout{this};
         root->setContentsMargins(GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium);
         root->setSpacing(GyanisScribe::Gui::kSpacingSmall);
-
-        auto *layout = new QHBoxLayout;
-        layout->setSpacing(GyanisScribe::Gui::kSpacingMedium);
-        auto *nav = new Gui::ListWidget{this};
-        // 导航压在设置页的面板上，容器底不铺：铺了就是多一层与卡片同色的方块
-        nav->setSurfaceVisible(false);
-        m_nav   = nav;
-        m_stack = new QStackedWidget{this};
-        m_nav->setObjectName(QStringLiteral("settingsNav"));
-        m_nav->setIconSize(QSize(16, 16));
-        m_nav->setFixedWidth(kNavColumnWidth);
-        m_nav->setAccessibleName(GyanisScribe::Base::uiText("设置导航"));
-        m_nav->setFrameShape(QFrame::NoFrame);
-        // 导航的选中项跟悬停项在浅深档只差一档明度，加一条左标识才能一眼看出现在哪一页；
-        // 下拉弹层与历史、记忆库的列表不跟着变，那些地方靠底色就够
-        nav->setSelectionBarVisible(true);
-
-        // 导航行与页容器都在这一趟循环里生成：一处顺序，标签、图标与页内容不可能各自漂移
+        m_actionBar = buildActionBar();
+        root->addWidget(m_actionBar);
+        m_settingsBrowser = new GyanisScribe::Gui::SettingsBrowser{this};
+        root->addWidget(m_settingsBrowser, 1);
         for (const auto &choice: kPages)
         {
             auto *content = buildPage(choice.page);
             if (content == nullptr)
             {
-                // 这一页还没有搭法：跳开这一行，导航与页容器都少一行，因此仍然同序
                 continue;
             }
-            decoratePage(*content, GyanisScribe::Base::uiText(choice.label));
-            auto *entry = new QListWidgetItem{m_icons.icon(choice.icon), GyanisScribe::Base::uiText(choice.label)};
-            // 图标名留在行上：QIcon 是取色那一刻的快照，换主题时要按这个名字再取一次
-            entry->setData(kNavIconNameRole, QString::fromUtf8(choice.icon));
-            m_nav->addItem(entry);
-            // 每一页都裹一层滚动区：快捷键那一页现在有四十来行，默认窗口高度摆不下——
-            // 不裹就是底下那一截永远够不着，而且一声不吭
-            auto *scroll = wrapSettingsPage(*content);
-            // Tab 会停在滚动区上（键一停就能用方向键/PageDown 滚页），读屏也该报出这是哪一页
-            scroll->setAccessibleName(GyanisScribe::Base::uiText(choice.label));
-            m_stack->addWidget(scroll);
+            m_settingsBrowser->addPage(QVariant::fromValue(static_cast<int>(choice.page)), uiText(choice.section), uiText(choice.label), uiText(choice.icon), content);
         }
-
-        // 换主题时重取图标：样式表与调色板都会自己跟上，只有已经发出去的 QIcon 需要按名字再取一次
         QObject::connect(&m_theme, &GyanisScribe::Gui::ThemeManager::themeChanged, this,
                          [this]
                          {
@@ -2103,68 +1669,61 @@ namespace GyanisScribe::Main
                              {
                                  m_memory->refreshThemeIcons();
                              }
-                             for (int row = 0; row < m_nav->count(); ++row)
+                             for (const auto &choice: kPages)
                              {
-                                 auto      *entry = m_nav->item(row);
-                                 const auto name  = entry->data(kNavIconNameRole).toString();
-                                 if (!name.isEmpty())
-                                 {
-                                     entry->setIcon(m_icons.icon(name.toStdString()));
-                                 }
+                                 m_settingsBrowser->setPageIcon(QVariant::fromValue(static_cast<int>(choice.page)), m_icons.icon(choice.icon));
                              }
                          });
-
-        QObject::connect(m_nav, &QListWidget::currentRowChanged, m_stack, &QStackedWidget::setCurrentIndex);
-        // 导航行停到记忆库也算「进了这一页」：托盘、导航与 open() 三条路都要走到清理与重读，
-        // 不能只有托盘那条经过控制器；行号与页的对应关系仍只认 pageChoices()
-        QObject::connect(m_nav, &QListWidget::currentRowChanged, this,
-                         [this](const int row)
+        QObject::connect(m_settingsBrowser, &GyanisScribe::Gui::SettingsBrowser::currentPageChanged, this,
+                         [this](const QVariant &pageId)
                          {
-                             if (row == indexOfMainWindowPage(MainWindowPage::Memory))
+                             if (pageId == QVariant::fromValue(static_cast<int>(MainWindowPage::Memory)))
                              {
                                  emit memoryPageShown();
                              }
                          });
-        m_nav->setCurrentRow(0);
-
-        // 标签列宽与字段上限先落到位，再量最宽一页：窗口最小宽必须装得下那一页，
-        // 否则横向滚动条关着，右侧控件会被直接裁掉而且没有任何提示
-        const int contentWidth = applySettingsFormMetrics(*m_stack);
-        const int chromeWidth  = kNavColumnWidth + GyanisScribe::Gui::kSpacingMedium + 2 * GyanisScribe::Gui::kSpacingMedium + GyanisScribe::Gui::kSpacingLarge;
-        m_settingsMinimumWidth = std::max(GyanisScribe::Gui::kSettingsWindowMinimumWidth, contentWidth + chromeWidth);
-
-        layout->addWidget(m_nav);
-        layout->addWidget(m_stack, 1);
-        m_actionBar = buildActionBar();
-        root->addWidget(m_actionBar);
-        root->addLayout(layout);
-        setMinimumSize(m_settingsMinimumWidth, GyanisScribe::Gui::kSettingsWindowMinimumHeight);
-        resize(std::max(GyanisScribe::Gui::kSettingsWindowDefaultWidth, minimumWidth()), GyanisScribe::Gui::kSettingsWindowDefaultHeight);
-
-        // 上次退出时的几何：没存过或存坏了就停在上面这档默认尺寸。
-        // restoreGeometry 自己会把越界窗口挪回某块屏的可见区，换了屏也不会开在看不见的地方
+        setMinimumSize(GyanisScribe::Gui::kSettingsWindowMinimumWidth, GyanisScribe::Gui::kSettingsWindowMinimumHeight);
+        resize(GyanisScribe::Gui::kSettingsWindowDefaultWidth, GyanisScribe::Gui::kSettingsWindowDefaultHeight);
         if (const auto stored = QByteArray::fromBase64(m_settings.stringValue(Core::kMainWindowGeometry, QString{}).toLatin1()); !stored.isEmpty())
         {
             restoreGeometry(stored);
+        }
+        setCompact(width() < 1040);
+        auto *shortcut = new QShortcut{QKeySequence{Qt::CTRL | Qt::Key_Comma}, this};
+        shortcut->setContext(Qt::WindowShortcut);
+        QObject::connect(shortcut, &QShortcut::activated, this, [this] { m_settingsBrowser->focusSearch(); });
+    }
+
+    void MainWindow::resizeEvent(QResizeEvent *event)
+    {
+        QWidget::resizeEvent(event);
+        setCompact(event->size().width() < 1040);
+    }
+
+    void MainWindow::setCompact(const bool compact)
+    {
+        if (m_compact == compact)
+        {
+            return;
+        }
+        m_compact = compact;
+        if (m_settingsBrowser != nullptr)
+        {
+            m_settingsBrowser->setCompact(compact);
         }
     }
 
     void MainWindow::open(const MainWindowPage page)
     {
-        const auto index = indexOfMainWindowPage(page);
-        if (index < 0)
+        if (indexOfMainWindowPage(page) < 0)
         {
-            // 页不在表里（比如新页忘了登记）就别切：切到第 0 页会把用户的操作读成「没反应」
             Logger::warning(std::format("主窗口没有这一页（枚举值 {}），已忽略这次跳转", static_cast<int>(page)));
             return;
         }
-        // 两边都摆到位：导航已经停在这一行时 currentRowChanged 不再发信号，只设导航会让页容器留在原处
-        const bool rowChanged = m_nav->currentRow() != index;
-        m_nav->setCurrentRow(index);
-        m_stack->setCurrentIndex(index);
-        // 切行那一次已经由导航行报过进入这一页；停在原地再打开同一页时那一路不发信号，这里补上，
-        // 于是一次打开只报一次
-        if (!rowChanged && page == MainWindowPage::Memory)
+        const auto identity = QVariant::fromValue(static_cast<int>(page));
+        const bool stays = m_settingsBrowser->currentPageId() == identity;
+        m_settingsBrowser->open(identity);
+        if (stays && page == MainWindowPage::Memory)
         {
             emit memoryPageShown();
         }
@@ -2184,12 +1743,11 @@ namespace GyanisScribe::Main
 
     void MainWindow::updateMinimumWindowWidth()
     {
-        int requiredWidth = m_settingsMinimumWidth;
+        int requiredWidth = GyanisScribe::Gui::kSettingsWindowMinimumWidth;
         if (m_actionBar != nullptr && !m_actionBar->isHidden())
         {
             requiredWidth = std::max(requiredWidth, m_actionBar->sizeHint().width() + 2 * GyanisScribe::Gui::kSpacingMedium);
         }
-        requiredWidth = std::max(requiredWidth, GyanisScribe::Gui::kSettingsWindowMinimumWidth);
         setMinimumWidth(requiredWidth);
         if (width() < requiredWidth)
         {
@@ -2355,7 +1913,7 @@ namespace GyanisScribe::Main
         return row;
     }
 
-    QWidget *MainWindow::buildPage(const MainWindowPage page)
+    GyanisScribe::Gui::SettingsPage *MainWindow::buildPage(const MainWindowPage page)
     {
         switch (page)
         {
@@ -2598,62 +2156,50 @@ namespace GyanisScribe::Main
         return edit;
     }
 
-    QWidget *MainWindow::buildGeneralPage()
+    GyanisScribe::Gui::SettingsPage *MainWindow::buildGeneralPage()
     {
-        auto *page = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Card, GyanisScribe::Gui::SurfaceFillRole::Surface, this};
-        page->setHighContrastBorder(true);
-        auto *form =
-                makePageForm(page, GyanisScribe::Base::uiText("界面语言决定菜单、托盘提示与设置页文案，切换后需重启智录生效。历史记录条数上限与保留天数设为 0 时表示不限制。"),
-                             GyanisScribe::Base::uiText("界面与语言"));
-        form->addRow(GyanisScribe::Base::uiText("界面语言"), makeUiLanguageCombo(m_settings));
-        form = addSettingsSection(form, GyanisScribe::Base::uiText("历史记录"));
-        // 保留策略的读端在 GyanisScribe::Core::policyFromSettings，而那条负数提示写着「请在设置的通用页改回来」——
-        // 这一页没有这两格时，那句提示就是把用户指到一个不存在的地方
-        form->addRow(GyanisScribe::Base::uiText("历史记录条数上限"),
-                     makeOptionalLimitSpin(m_settings, GyanisScribe::Core::kHistoryMaximumEntries, GyanisScribe::Base::uiText("历史记录条数上限"),
-                                           GyanisScribe::Base::uiText(" 条"), kMaximumEntriesLimit, GyanisScribe::Core::kDefaultMaximumEntries));
-        form->addRow(GyanisScribe::Base::uiText("历史记录保留天数"),
-                     makeOptionalLimitSpin(m_settings, GyanisScribe::Core::kHistoryRetentionDays, GyanisScribe::Base::uiText("历史记录保留天数"), GyanisScribe::Base::uiText(" 天"),
-                                           kRetentionDaysLimit, GyanisScribe::Core::kDefaultRetentionDays));
-        form->addRow(GyanisScribe::Base::uiText("保留未保存的截图"),
-                     makeSettingCheck(m_settings, GyanisScribe::Core::kHistoryKeepUnsaved, false, GyanisScribe::Base::uiText("存入历史记录"),
-                                      GyanisScribe::Base::uiText("保留未保存的截图"),
-                                      QString::fromUtf8(
-                                              GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8(
-                                                                                   "启用后，每张截图都会在程序数据目录保留一份像素副本；因按 Esc 取消而丢弃的截图也会进入历史记录（最多保留 {} 张）"),
-                                                                           static_cast<int>(GyanisScribe::Core::kUnsavedArchiveCapacity))
-                                                      .c_str())));
-        // 记忆库的功能开关摆在历史那几格旁边：两者都是「截过的图去哪了」。
-        // 它只是功能开关，不是整页禁用——用 QWidget::setEnabled 会把开回来的入口一起灰掉
+        auto *page = new GyanisScribe::Gui::SettingsPage{
+                uiText("通用"),
+                uiText("界面语言决定菜单、托盘提示与设置页文案，切换后需重启智录生效。历史记录条数上限与保留天数设为 0 时表示不限制。"), this};
+        auto *section = page->addSection(uiText("界面与语言"));
+        section->addRow(uiText("界面语言"), {}, makeUiLanguageCombo(m_settings));
+
+        section = page->addSection(uiText("历史记录"));
+        section->addRow(uiText("历史记录条数上限"), {},
+                         makeOptionalLimitSpin(m_settings, GyanisScribe::Core::kHistoryMaximumEntries, uiText("历史记录条数上限"), uiText(" 条"),
+                                               kMaximumEntriesLimit, GyanisScribe::Core::kDefaultMaximumEntries));
+        section->addRow(uiText("历史记录保留天数"), {},
+                         makeOptionalLimitSpin(m_settings, GyanisScribe::Core::kHistoryRetentionDays, uiText("历史记录保留天数"), uiText(" 天"),
+                                               kRetentionDaysLimit, GyanisScribe::Core::kDefaultRetentionDays));
+        section->addRow(uiText("保留未保存的截图"), uiText("存入历史记录"),
+                         makeSettingCheck(m_settings, GyanisScribe::Core::kHistoryKeepUnsaved, false, uiText("存入历史记录"), uiText("保留未保存的截图"),
+                                          QString::fromUtf8(GyanisScribe::Base::uiFormat(
+                                                  uiTextUtf8("启用后，每张截图都会在程序数据目录保留一份像素副本；因按 Esc 取消而丢弃的截图也会进入历史记录（最多保留 {} 张）"),
+                                                  static_cast<int>(GyanisScribe::Core::kUnsavedArchiveCapacity)).c_str())));
         m_memoryToggle = new GyanisScribe::Gui::CheckBox;
-        m_memoryToggle->setText(GyanisScribe::Base::uiText("仅为手动截图建立索引"));
-        m_memoryToggle->setAccessibleName(GyanisScribe::Base::uiText("截图记忆"));
-        m_memoryToggle->setToolTip(GyanisScribe::Base::uiText("启用后，仅将手动截图的文字与来源写入本机索引，不会上传。可随时关闭；已有索引仍可搜索，也可清空。"));
+        m_memoryToggle->setText(uiText("仅为手动截图建立索引"));
+        m_memoryToggle->setAccessibleName(uiText("截图记忆"));
+        m_memoryToggle->setToolTip(uiText("启用后，仅将手动截图的文字与来源写入本机索引，不会上传。可随时关闭；已有索引仍可搜索，也可清空。"));
         m_memoryToggle->setChecked(m_memoryEnabled);
         QObject::connect(m_memoryToggle, &QCheckBox::toggled, this, &MainWindow::memoryEnabledToggled);
-        form->addRow(GyanisScribe::Base::uiText("截图记忆"), m_memoryToggle);
-        form = addSettingsSection(form, GyanisScribe::Base::uiText("鼠标与行为"));
-        form->addRow(GyanisScribe::Base::uiText("分组轮换顺序"), makeGroupRotationEdit(m_settings));
-        // 托盘那两下：这一族动作在菜单、热键与鼠标点击三处都走同一个出口，这里只多两个入口而不多一份实现
+        section->addRow(uiText("截图记忆"), uiText("仅为手动截图建立索引"), m_memoryToggle);
+
+        section = page->addSection(uiText("鼠标与行为"));
+        section->addRow(uiText("分组轮换顺序"), {}, makeGroupRotationEdit(m_settings));
         for (const auto &role: GyanisScribe::App::trayClickRoles())
         {
-            form->addRow(GyanisScribe::Base::uiText(role.label), makeTrayClickCombo(m_settings, role.role, m_capabilities));
+            section->addRow(uiText(role.label), {}, makeTrayClickCombo(m_settings, role.role, m_capabilities));
         }
-        form->addRow(GyanisScribe::Base::uiText("开机自启动"), makeAutostartCheck(m_integration));
-        form->addRow(GyanisScribe::Base::uiText("步骤截图"),
-                     makeSettingCheck(m_settings, GyanisScribe::Core::kStepsAutoRedact, false, GyanisScribe::Base::uiText("录制结束后自动打码"),
-                                      GyanisScribe::Base::uiText("自动打码步骤截图"),
-                                      GyanisScribe::Base::uiText("录制结束后自动检查并打码本次的步骤截图；默认关闭，关闭时可在审核窗里自行删改。")));
-        form = addSettingsSection(form, GyanisScribe::Base::uiText("数据与备份"));
-        form->addRow(GyanisScribe::Base::uiText("备份与恢复"), buildTransferRow());
+        section->addRow(uiText("开机自启动"), uiText("登录系统后自动启动本程序"), makeAutostartCheck(m_integration));
+        section->addRow(uiText("步骤截图"), uiText("录制结束后自动打码"),
+                         makeSettingCheck(m_settings, GyanisScribe::Core::kStepsAutoRedact, false, uiText("录制结束后自动打码"), uiText("自动打码步骤截图"),
+                                          uiText("录制结束后自动检查并打码本次的步骤截图；默认关闭，关闭时可在审核窗里自行删改。")));
+
+        section = page->addSection(uiText("数据与备份"));
+        section->addRow(uiText("备份与恢复"), {}, buildTransferRow(), SettingsRowPlacement::Below);
         return page;
     }
 
-    /**
-     * @brief 成品文件名模板那一格：留空即默认档，填歪的不写进配置
-     * @details 填歪了还写进去，只会在下一次保存时静默回落到默认档，用户反倒以为模板生效了；
-     *          这里把原因写进 tooltip 并保留输入框内容，让他能就地改。
-     */
     QLineEdit *makeNameTemplateEdit(GyanisScribe::Core::ISettingsStore &settings)
     {
         auto *edit = new GyanisScribe::Gui::LineEdit;
@@ -2873,81 +2419,74 @@ namespace GyanisScribe::Main
         return edit;
     }
 
-    QWidget *MainWindow::buildCapturePage()
+    GyanisScribe::Gui::SettingsPage *MainWindow::buildCapturePage()
     {
-        auto *page = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Card, GyanisScribe::Gui::SurfaceFillRole::Surface, this};
-        page->setHighContrastBorder(true);
-        auto *form = makePageForm(page, GyanisScribe::Base::uiText("截图与标注输出文件保存在指定目录。取色复制的文本按下方格式生成。"),
-                             GyanisScribe::Base::uiText("截图行为"));
-        form->addRow(GyanisScribe::Base::uiText("截图完成后"), makeCaptureIntentCombo(m_settings, m_icons, m_theme));
-        form->addRow(GyanisScribe::Base::uiText("显示截图信息面板"),
-                     makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureShowInfoPanel, false,
-                                      GyanisScribe::Base::uiText("在标注窗口旁显示"),
-                                      GyanisScribe::Base::uiText("显示截图信息面板"),
-                                      GyanisScribe::Base::uiText("启用后，每次打开标注窗口都会在工具栏旁显示信息面板，包含应用、窗口标题、屏幕与捕获时间。"
-                                                                 "默认关闭；面板仅在本机显示，不写入历史或日志。")));
-        form->addRow(GyanisScribe::Base::uiText("截图延时"), makeCaptureDelaySpin(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("实时取景"), makeLivePreviewCheck(m_settings, m_capabilities));
-        form->addRow(GyanisScribe::Base::uiText("鼠标指针"), makeIncludeCursorCheck(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("自动保存"),
-                     makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureAutoSave, false, GyanisScribe::Base::uiText("每张截图均保存到输出目录"),
-                                      GyanisScribe::Base::uiText("自动保存所有截图"),
-                                      GyanisScribe::Base::uiText("截图完成后立即按上方格式与目录保存一份，不显示提示；若“截图完成后”已选择“保存到文件”或“保存并复制”，则不会重复保存。")));
-        form->addRow(GyanisScribe::Base::uiText("截图音效"),
-                     makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureSound, false, GyanisScribe::Base::uiText("截图完成时播放系统提示音"),
-                                      GyanisScribe::Base::uiText("截图音效"), GyanisScribe::Base::uiText("使用系统提示音，无需提供音频文件。")));
-        form->addRow(GyanisScribe::Base::uiText("截图后执行的命令"), makeExecCommandEdit(m_settings));
-        form = addSettingsSection(form, GyanisScribe::Base::uiText("圆角与输出边框"));
-        form->addRow(GyanisScribe::Base::uiText("圆角处理"),
-                     makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureRoundCorners, GyanisScribe::Core::kDefaultCaptureRoundCorners,
-                                      GyanisScribe::Base::uiText("将输出图片四角裁剪为圆角"), GyanisScribe::Base::uiText("圆角处理"),
-                                      GyanisScribe::Base::uiText("仅对区域截图生效：输出图片四角为透明像素，半径由下方设置决定；整屏、窗口与滚动长截图不应用圆角。")));
-        form->addRow(GyanisScribe::Base::uiText("圆角半径"), makeCornerRadiusSpin(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("输出边框"),
-                     makeSettingCheck(m_settings, GyanisScribe::Core::kOutputBorder, false, GyanisScribe::Base::uiText("为输出图片添加中灰色边框"),
-                                      GyanisScribe::Base::uiText("输出边框"),
-                                      GyanisScribe::Base::uiText("保存文件、复制到剪贴板与打印时均添加边框；贴到屏幕的贴图不添加，因为那是显示而非输出。")));
-        form->addRow(GyanisScribe::Base::uiText("边框宽度"), makeBorderWidthSpin(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("边框颜色"), makeBorderColorEdit(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("输出投影"),
-                     makeSettingCheck(m_settings, GyanisScribe::Core::kOutputShadow, false, GyanisScribe::Base::uiText("为输出图片添加轻投影"),
-                                      GyanisScribe::Base::uiText("输出投影"), GyanisScribe::Base::uiText("与边框同组生效：保存文件、复制到剪贴板与打印时均添加；保存为 JPG 时会在投影下方垫白色背景。")));
-        form->addRow(GyanisScribe::Base::uiText("投影宽度"), makeShadowWidthSpin(m_settings));
-        form = addSettingsSection(form, GyanisScribe::Base::uiText("保存与命名"));
-        form->addRow(GyanisScribe::Base::uiText("截图与标注输出目录"), makePathRow(m_settings, GyanisScribe::Core::kPathScreenshot, GyanisScribe::Base::uiText("截图输出目录"),
-                                                                                   GyanisScribe::Base::Paths::defaultScreenshotDirectory(), m_icons));
-        form->addRow(GyanisScribe::Base::uiText("保存格式"), makeImageFormatCombo(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("保存质量"), makeImageQualitySpin(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("文件名模板"), makeNameTemplateRow(m_settings));
-        form = addSettingsSection(form, GyanisScribe::Base::uiText("读数与辅助显示"));
-        form->addRow(GyanisScribe::Base::uiText("颜色复制格式"), makeColorFormatCombo(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("放大镜视野"), makeMagnifierViewCombo(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("尺寸单位"), makeSizeUnitCombo(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("窗口检测排除程序"), makeDetectionExcludesEdit(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("十六进制字母大小写"),
-                     makeSettingCheck(m_settings, GyanisScribe::Core::kPickHexUppercase, true, GyanisScribe::Base::uiText("使用大写字母"),
-                                      GyanisScribe::Base::uiText("十六进制字母大小写"),
-                                      GyanisScribe::Base::uiText("关闭后输出为 #3c78c8 形式；仅影响十六进制写法，其它格式不受影响。")));
-        form = addSettingsSection(form, GyanisScribe::Base::uiText("回溯缓冲"));
-        form->addRow(GyanisScribe::Base::uiText("回溯缓冲"), makeRewindEnabledCheck(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("缓冲保留时长"), makeRewindBufferSecondsSpin(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("缓冲帧率"), makeRewindFrameRateCombo(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("排除的程序"), makeRewindExclusionEdit(m_settings));
+        auto *page = new GyanisScribe::Gui::SettingsPage{
+                uiText("截图"), uiText("截图与标注输出文件保存在指定目录。取色复制的文本按下方格式生成。"), this};
+        auto *section = page->addSection(uiText("截图行为"));
+        section->addRow(uiText("截图完成后"), {}, makeCaptureIntentCombo(m_settings, m_icons, m_theme));
+        section->addRow(uiText("显示截图信息面板"), uiText("在标注窗口旁显示"),
+                         makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureShowInfoPanel, false, uiText("在标注窗口旁显示"), uiText("显示截图信息面板"),
+                                          uiText("启用后，每次打开标注窗口都会在工具栏旁显示信息面板，包含应用、窗口标题、屏幕与捕获时间。"
+                                                 "默认关闭；面板仅在本机显示，不写入历史或日志。")));
+        section->addRow(uiText("截图延时"), {}, makeCaptureDelaySpin(m_settings));
+        section->addRow(uiText("实时取景"), uiText("框选时持续刷新屏幕内容"), makeLivePreviewCheck(m_settings, m_capabilities));
+        section->addRow(uiText("鼠标指针"), uiText("在截图中绘制"), makeIncludeCursorCheck(m_settings));
+        section->addRow(uiText("自动保存"), uiText("每张截图均保存到输出目录"),
+                         makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureAutoSave, false, uiText("每张截图均保存到输出目录"), uiText("自动保存所有截图"),
+                                          uiText("截图完成后立即按上方格式与目录保存一份，不显示提示；若“截图完成后”已选择“保存到文件”或“保存并复制”，则不会重复保存。")));
+        section->addRow(uiText("截图音效"), uiText("截图完成时播放系统提示音"),
+                         makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureSound, false, uiText("截图完成时播放系统提示音"), uiText("截图音效"),
+                                          uiText("使用系统提示音，无需提供音频文件。")));
+        section->addRow(uiText("截图后执行的命令"), {}, makeExecCommandEdit(m_settings), SettingsRowPlacement::Below);
 
-        auto *rewindNote = new QLabel{GyanisScribe::Base::uiText("仅保存在内存中，不写入磁盘、不上传；锁屏或退出程序时清空。"), page};
+        section = page->addSection(uiText("圆角与输出边框"));
+        section->addRow(uiText("圆角处理"), uiText("将输出图片四角裁剪为圆角"),
+                         makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureRoundCorners, GyanisScribe::Core::kDefaultCaptureRoundCorners,
+                                          uiText("将输出图片四角裁剪为圆角"), uiText("圆角处理"),
+                                          uiText("仅对区域截图生效：输出图片四角为透明像素，半径由下方设置决定；整屏、窗口与滚动长截图不应用圆角。")));
+        section->addRow(uiText("圆角半径"), {}, makeCornerRadiusSpin(m_settings));
+        section->addRow(uiText("输出边框"), uiText("为输出图片添加中灰色边框"),
+                         makeSettingCheck(m_settings, GyanisScribe::Core::kOutputBorder, false, uiText("为输出图片添加中灰色边框"), uiText("输出边框"),
+                                          uiText("保存文件、复制到剪贴板与打印时均添加边框；贴到屏幕的贴图不添加，因为那是显示而非输出。")));
+        section->addRow(uiText("边框宽度"), {}, makeBorderWidthSpin(m_settings));
+        section->addRow(uiText("边框颜色"), {}, makeBorderColorEdit(m_settings));
+        section->addRow(uiText("输出投影"), uiText("为输出图片添加轻投影"),
+                         makeSettingCheck(m_settings, GyanisScribe::Core::kOutputShadow, false, uiText("为输出图片添加轻投影"), uiText("输出投影"),
+                                          uiText("与边框同组生效：保存文件、复制到剪贴板与打印时均添加；保存为 JPG 时会在投影下方垫白色背景。")));
+        section->addRow(uiText("投影宽度"), {}, makeShadowWidthSpin(m_settings));
+
+        section = page->addSection(uiText("保存与命名"));
+        section->addRow(uiText("截图与标注输出目录"), {},
+                         makePathRow(m_settings, GyanisScribe::Core::kPathScreenshot, uiText("截图输出目录"),
+                                     GyanisScribe::Base::Paths::defaultScreenshotDirectory(), m_icons),
+                         SettingsRowPlacement::Below);
+        section->addRow(uiText("保存格式"), {}, makeImageFormatCombo(m_settings));
+        section->addRow(uiText("保存质量"), {}, makeImageQualitySpin(m_settings));
+        section->addRow(uiText("文件名模板"), {}, makeNameTemplateRow(m_settings), SettingsRowPlacement::Below);
+
+        section = page->addSection(uiText("读数与辅助显示"));
+        section->addRow(uiText("颜色复制格式"), {}, makeColorFormatCombo(m_settings));
+        section->addRow(uiText("放大镜视野"), {}, makeMagnifierViewCombo(m_settings));
+        section->addRow(uiText("尺寸单位"), {}, makeSizeUnitCombo(m_settings));
+        section->addRow(uiText("窗口检测排除程序"), {}, makeDetectionExcludesEdit(m_settings), SettingsRowPlacement::Below);
+        section->addRow(uiText("十六进制字母大小写"), uiText("使用大写字母"),
+                         makeSettingCheck(m_settings, GyanisScribe::Core::kPickHexUppercase, true, uiText("使用大写字母"), uiText("十六进制字母大小写"),
+                                          uiText("关闭后输出为 #3c78c8 形式；仅影响十六进制写法，其它格式不受影响。")));
+
+        section = page->addSection(uiText("回溯缓冲"));
+        section->addRow(uiText("回溯缓冲"), uiText("启用（仅使用内存）"), makeRewindEnabledCheck(m_settings));
+        section->addRow(uiText("缓冲保留时长"), {}, makeRewindBufferSecondsSpin(m_settings));
+        section->addRow(uiText("缓冲帧率"), {}, makeRewindFrameRateCombo(m_settings));
+        section->addRow(uiText("排除的程序"), {}, makeRewindExclusionEdit(m_settings), SettingsRowPlacement::Below);
+        auto *rewindNote = new QLabel{uiText("仅保存在内存中，不写入磁盘、不上传；锁屏或退出程序时清空。"), page};
         rewindNote->setObjectName(QStringLiteral("rewindPrivacyNote"));
         rewindNote->setWordWrap(true);
-        form->addRow(rewindNote);
+        section->addRow(uiText("内存回溯说明"), uiText("仅保存在内存中，不写入磁盘、不上传；锁屏或退出程序时清空。"), rewindNote);
         return page;
     }
 
-    /**
-     * @brief 自定义色板那一格：逗号分隔的 #RRGGBB 清单
-     * @param settings 配置存储
-     * @return 归调用方所有的输入框
-     * @details 留空就是「不自定义了」：存一份空名单，读端回落到内置那八格——清空与填成坏值不是一回事，
-     *          后者要当场点名并保住上一份好值（工具栏摆的是用户存的那排颜色，存歪着切过去会少格）。
-     */
+
     QLineEdit *makePaletteEdit(GyanisScribe::Core::ISettingsStore &settings)
     {
         auto *edit = new GyanisScribe::Gui::LineEdit;
@@ -3048,119 +2587,125 @@ namespace GyanisScribe::Main
         return row;
     }
 
-    QWidget *MainWindow::buildAnnotationPage()
+    GyanisScribe::Gui::SettingsPage *MainWindow::buildAnnotationPage()
     {
-        auto *page = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Card, GyanisScribe::Gui::SurfaceFillRole::Surface, this};
-        page->setHighContrastBorder(true);
-        auto *form = makePageForm(page, GyanisScribe::Base::uiText("新建标注窗口使用以下默认线宽与字号；之后的修改会由工具栏记录，下次以最近使用的档位打开。"
-                                                                   "自定义色板留空时使用内置八色；下方按钮可导出或导入整套配色。"),
-                             GyanisScribe::Base::uiText("默认样式"));
-        form->addRow(GyanisScribe::Base::uiText("默认线宽"),
-                     makeStepCombo(m_settings, GyanisScribe::Core::kAnnotationDefaultWidth, GyanisScribe::Gui::kAnnotationWidths,
-                                   GyanisScribe::Gui::kAnnotationWidths[GyanisScribe::Gui::kDefaultAnnotationWidthStep], GyanisScribe::Base::uiText("默认线宽")));
-        form->addRow(GyanisScribe::Base::uiText("默认字号"),
-                     makeStepCombo(m_settings, GyanisScribe::Core::kAnnotationDefaultFontSize, GyanisScribe::Gui::kFontSizes,
-                                   GyanisScribe::Gui::kFontSizes[GyanisScribe::Gui::kDefaultAnnotationFontSizeIndex], GyanisScribe::Base::uiText("默认字号")));
-        form = addSettingsSection(form, GyanisScribe::Base::uiText("色板"));
-        form->addRow(GyanisScribe::Base::uiText("自定义色板"), makePaletteEdit(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("色板导入与导出"), buildPaletteTransferRow());
-        form->addRow(GyanisScribe::Base::uiText("空白画布背景"),
-                     makeSettingCheck(m_settings, GyanisScribe::Core::kAnnotationBlankCanvasTransparent, false, GyanisScribe::Base::uiText("使用透明背景"),
-                                      GyanisScribe::Base::uiText("空白画布背景"),
-                                      GyanisScribe::Base::uiText("透明区域在画布上以棋盘格显示；保存为 PNG/WebP 时保留透明，保存为 JPG 时会先垫白色背景。")));
+        auto *page = new GyanisScribe::Gui::SettingsPage{
+                uiText("标注"), uiText("新建标注窗口使用以下默认线宽与字号；之后的修改会由工具栏记录，下次以最近使用的档位打开。"
+                                             "自定义色板留空时使用内置八色；下方按钮可导出或导入整套配色。"), this};
+        auto *section = page->addSection(uiText("默认样式"));
+        section->addRow(uiText("默认线宽"), {},
+                         makeStepCombo(m_settings, GyanisScribe::Core::kAnnotationDefaultWidth, GyanisScribe::Gui::kAnnotationWidths,
+                                       GyanisScribe::Gui::kAnnotationWidths[GyanisScribe::Gui::kDefaultAnnotationWidthStep], uiText("默认线宽")));
+        section->addRow(uiText("默认字号"), {},
+                         makeStepCombo(m_settings, GyanisScribe::Core::kAnnotationDefaultFontSize, GyanisScribe::Gui::kFontSizes,
+                                       GyanisScribe::Gui::kFontSizes[GyanisScribe::Gui::kDefaultAnnotationFontSizeIndex], uiText("默认字号")));
+        section = page->addSection(uiText("色板"));
+        section->addRow(uiText("自定义色板"), uiText("留空表示使用内置八色；例如 #FF0000, #00FF00"), makePaletteEdit(m_settings), SettingsRowPlacement::Below);
+        section->addRow(uiText("色板导入与导出"), {}, buildPaletteTransferRow(), SettingsRowPlacement::Below);
+        section->addRow(uiText("空白画布背景"), uiText("使用透明背景"),
+                         makeSettingCheck(m_settings, GyanisScribe::Core::kAnnotationBlankCanvasTransparent, false, uiText("使用透明背景"), uiText("空白画布背景"),
+                                          uiText("透明区域在画布上以棋盘格显示；保存为 PNG/WebP 时保留透明，保存为 JPG 时会先垫白色背景。")));
         return page;
     }
 
-    QWidget *MainWindow::buildPinPage()
+
+
+    GyanisScribe::Gui::SettingsPage *MainWindow::buildPinPage()
     {
-        auto *page = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Card, GyanisScribe::Gui::SurfaceFillRole::Surface, this};
-        page->setHighContrastBorder(true);
-        auto *form = makePageForm(page, GyanisScribe::Base::uiText("新建贴图使用此默认不透明度。滚轮调整仅影响当前贴图，不修改此设置。"),
-                             GyanisScribe::Base::uiText("默认外观"));
-        form->addRow(GyanisScribe::Base::uiText("新贴图默认不透明度"), makeOpacitySpin(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("吸附距离"), makeEdgeSnapDistanceSpin(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("禁止拖边调整大小"),
-                     makeSettingCheck(m_settings, GyanisScribe::Core::kPinDisableFrameResize, false, GyanisScribe::Base::uiText("禁止拖动边缘或手柄"),
-                                      GyanisScribe::Base::uiText("禁止拖边调整大小"), GyanisScribe::Base::uiText("仅关闭调整尺寸的交互点；整张移动、滚轮缩放与右键菜单不受影响。")));
+        auto *page = new GyanisScribe::Gui::SettingsPage{uiText("贴图"), uiText("新建贴图使用此默认不透明度。滚轮调整仅影响当前贴图，不修改此设置。"), this};
+        auto *section = page->addSection(uiText("默认外观"));
+        section->addRow(uiText("新贴图默认不透明度"), {}, makeOpacitySpin(m_settings));
+        section->addRow(uiText("吸附距离"), {}, makeEdgeSnapDistanceSpin(m_settings));
+        section->addRow(uiText("禁止拖边调整大小"), uiText("禁止拖动边缘或手柄"),
+                         makeSettingCheck(m_settings, GyanisScribe::Core::kPinDisableFrameResize, false, uiText("禁止拖动边缘或手柄"), uiText("禁止拖边调整大小"),
+                                          uiText("仅关闭调整尺寸的交互点；整张移动、滚轮缩放与右键菜单不受影响。")));
         return page;
     }
 
-    QWidget *MainWindow::buildRecordPage()
+
+
+    GyanisScribe::Gui::SettingsPage *MainWindow::buildRecordPage()
     {
-        auto *page = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Card, GyanisScribe::Gui::SurfaceFillRole::Surface, this};
-        page->setHighContrastBorder(true);
-        auto *form =
-                makePageForm(page, GyanisScribe::Base::uiText("录屏输出文件保存在指定目录。录制范围选择“上次选区”或“当前窗口”时，仅录制对应区域。"
-                                                              "保存为 GIF 时帧率上限低于 MP4（GIF 最高 24 帧/秒）。画面码率设为 0 时由编码器按质量优先处理；"
-                                                              "填写具体数值时按该码率控制，GIF 不使用此项。编码器可固定为某个可用项；自动模式会在编码前逐项检测并选择第一个可用项。"
-                                                              "录制倒计时为 0 时立即开始。音频设备无法列出时下拉框仅保留“不录制”，悬停可查看原因；"
-                                                              "保存为 GIF 时音频选项会禁用，因为该格式不支持声音。以上设置均从下次录屏开始生效。"),
-                             GyanisScribe::Base::uiText("输出与范围"));
-        form->addRow(GyanisScribe::Base::uiText("录屏输出目录"), makePathRow(m_settings, GyanisScribe::Core::kPathRecording, GyanisScribe::Base::uiText("录屏输出目录"),
-                                                                             GyanisScribe::Base::Paths::defaultRecordingDirectory(), m_icons));
-        form->addRow(GyanisScribe::Base::uiText("录制范围"), makeRecordScopeCombo(m_settings, m_icons, m_theme));
+        auto *page = new GyanisScribe::Gui::SettingsPage{
+                uiText("录屏"), uiText("录屏输出文件保存在指定目录。录制范围选择“上次选区”或“当前窗口”时，仅录制对应区域。"
+                                             "保存为 GIF 时帧率上限低于 MP4（GIF 最高 24 帧/秒）。画面码率设为 0 时由编码器按质量优先处理；"
+                                             "填写具体数值时按该码率控制，GIF 不使用此项。编码器可固定为某个可用项；自动模式会在编码前逐项检测并选择第一个可用项。"
+                                             "录制倒计时为 0 时立即开始。音频设备无法列出时下拉框仅保留“不录制”，悬停可查看原因；"
+                                             "保存为 GIF 时音频选项会禁用，因为该格式不支持声音。以上设置均从下次录屏开始生效。"), this};
+        auto *section = page->addSection(uiText("输出与范围"));
+        section->addRow(uiText("录屏输出目录"), {},
+                         makePathRow(m_settings, GyanisScribe::Core::kPathRecording, uiText("录屏输出目录"),
+                                     GyanisScribe::Base::Paths::defaultRecordingDirectory(), m_icons),
+                         SettingsRowPlacement::Below);
+        section->addRow(uiText("录制范围"), {}, makeRecordScopeCombo(m_settings, m_icons, m_theme));
         auto *formatCombo = makeRecordFormatCombo(m_settings);
-        form->addRow(GyanisScribe::Base::uiText("输出格式"), formatCombo);
+        section->addRow(uiText("输出格式"), {}, formatCombo);
         auto *frameRateSpin = makeFrameRateSpin(m_settings);
-        form->addRow(GyanisScribe::Base::uiText("默认帧率"), frameRateSpin);
-        form->addRow(GyanisScribe::Base::uiText("录制倒计时"), makeCountdownSpin(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("最长录制时长"), makeMaximumDurationSpin(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("画面码率"), makeVideoBitrateSpin(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("视频编码器"), makeVideoEncoderCombo(m_settings, *m_videoEncoders));
-        form = addSettingsSection(form, GyanisScribe::Base::uiText("光标高亮"));
-        form->addRow(GyanisScribe::Base::uiText("光标高亮"), makeCursorHighlightCheck(m_settings));
-        auto *microphoneCombo  = makeAudioDeviceCombo(m_settings, GyanisScribe::Core::kRecordAudioMicrophone, GyanisScribe::Base::uiText("麦克风设备"), *m_audioDevices);
-        auto *systemSoundCombo = makeAudioDeviceCombo(m_settings, GyanisScribe::Core::kRecordAudioSystemSound, GyanisScribe::Base::uiText("系统声音设备"), *m_audioDevices);
-        // 框内文字写成动作句、标签列写短名：两处都抄「启用麦克风」时窄窗下这一行要挤掉半行（既有用例钉着这一条）
-        auto *microphoneCheck  = makeSettingCheck(m_settings, GyanisScribe::Core::kRecordAudioMicrophoneEnabled, GyanisScribe::Core::kDefaultRecordAudioMicrophoneEnabled,
-                                                  GyanisScribe::Base::uiText("录制时采集麦克风"), GyanisScribe::Base::uiText("启用麦克风"),
-                                                  GyanisScribe::Base::uiText("关掉只是本轮录屏不带这一路声音，设备选择不会丢"));
-        auto *systemSoundCheck = makeSettingCheck(m_settings, GyanisScribe::Core::kRecordAudioSystemSoundEnabled, GyanisScribe::Core::kDefaultRecordAudioSystemSoundEnabled,
-                                                  GyanisScribe::Base::uiText("录制时采集系统声音"), GyanisScribe::Base::uiText("启用系统声音"),
-                                                  GyanisScribe::Base::uiText("关掉只是本轮录屏不带这一路声音，设备选择不会丢"));
-        form                   = addSettingsSection(form, GyanisScribe::Base::uiText("音频"));
-        form->addRow(GyanisScribe::Base::uiText("启用麦克风"), microphoneCheck);
-        form->addRow(GyanisScribe::Base::uiText("麦克风"), microphoneCombo);
-        form->addRow(GyanisScribe::Base::uiText("启用系统声音"), systemSoundCheck);
-        form->addRow(GyanisScribe::Base::uiText("系统声音"), systemSoundCombo);
+        section->addRow(uiText("默认帧率"), {}, frameRateSpin);
+        section->addRow(uiText("录制倒计时"), {}, makeCountdownSpin(m_settings));
+        section->addRow(uiText("最长录制时长"), {}, makeMaximumDurationSpin(m_settings));
+        section->addRow(uiText("画面码率"), {}, makeVideoBitrateSpin(m_settings));
+        section->addRow(uiText("视频编码器"), {}, makeVideoEncoderCombo(m_settings, *m_videoEncoders));
 
-        // 选到 GIF 就把取声那两格关掉、把帧率那一格的天花板收到 24：判据与 RecordingService 跳过取声
-        // 用的是同一句，帧率上限与 validateRecorderConfig 同源（kMaximumGifFrameRate 一处真源）
+        section = page->addSection(uiText("光标高亮"));
+        section->addRow(uiText("光标高亮"), uiText("在录制画面中标记光标位置"), makeCursorHighlightCheck(m_settings));
+
+        section = page->addSection(uiText("音频"));
+        auto *microphoneCombo = makeAudioDeviceCombo(m_settings, GyanisScribe::Core::kRecordAudioMicrophone, uiText("麦克风设备"), *m_audioDevices);
+        auto *systemSoundCombo = makeAudioDeviceCombo(m_settings, GyanisScribe::Core::kRecordAudioSystemSound, uiText("系统声音设备"), *m_audioDevices);
+        auto *microphoneCheck = makeSettingCheck(m_settings, GyanisScribe::Core::kRecordAudioMicrophoneEnabled, GyanisScribe::Core::kDefaultRecordAudioMicrophoneEnabled,
+                                                 uiText("录制时采集麦克风"), uiText("启用麦克风"),
+                                                 uiText("关掉只是本轮录屏不带这一路声音，设备选择不会丢"));
+        auto *systemSoundCheck = makeSettingCheck(m_settings, GyanisScribe::Core::kRecordAudioSystemSoundEnabled, GyanisScribe::Core::kDefaultRecordAudioSystemSoundEnabled,
+                                                  uiText("录制时采集系统声音"), uiText("启用系统声音"),
+                                                  uiText("关掉只是本轮录屏不带这一路声音，设备选择不会丢"));
+        section->addRow(uiText("启用麦克风"), uiText("录制时采集麦克风"), microphoneCheck);
+        section->addRow(uiText("麦克风"), {}, microphoneCombo);
+        section->addRow(uiText("启用系统声音"), uiText("录制时采集系统声音"), systemSoundCheck);
+        section->addRow(uiText("系统声音"), {}, systemSoundCombo);
+
         QObject::connect(formatCombo, &QComboBox::currentIndexChanged, formatCombo,
                          [this, formatCombo, frameRateSpin, microphoneCombo, systemSoundCombo, microphoneCheck, systemSoundCheck](int)
                          {
                              applyAudioAvailability(*formatCombo, *microphoneCombo, *systemSoundCombo, *microphoneCheck, *systemSoundCheck);
                              applyFrameRateAvailability(*formatCombo, *frameRateSpin, m_settings);
                          });
-        // 开关自己也要重算一次：否则勾掉一路之后那一格设备要等到下次改格式才灰，中间这段时间选它不起作用
-        QObject::connect(microphoneCheck, &QCheckBox::toggled, microphoneCheck, [formatCombo, microphoneCombo, systemSoundCombo, microphoneCheck, systemSoundCheck](bool)
-                         { applyAudioAvailability(*formatCombo, *microphoneCombo, *systemSoundCombo, *microphoneCheck, *systemSoundCheck); });
-        QObject::connect(systemSoundCheck, &QCheckBox::toggled, systemSoundCheck, [formatCombo, microphoneCombo, systemSoundCombo, microphoneCheck, systemSoundCheck](bool)
-                         { applyAudioAvailability(*formatCombo, *microphoneCombo, *systemSoundCombo, *microphoneCheck, *systemSoundCheck); });
+        QObject::connect(microphoneCheck, &QCheckBox::toggled, microphoneCheck,
+                         [formatCombo, microphoneCombo, systemSoundCombo, microphoneCheck, systemSoundCheck](bool)
+                         {
+                             applyAudioAvailability(*formatCombo, *microphoneCombo, *systemSoundCombo, *microphoneCheck, *systemSoundCheck);
+                         });
+        QObject::connect(systemSoundCheck, &QCheckBox::toggled, systemSoundCheck,
+                         [formatCombo, microphoneCombo, systemSoundCombo, microphoneCheck, systemSoundCheck](bool)
+                         {
+                             applyAudioAvailability(*formatCombo, *microphoneCombo, *systemSoundCombo, *microphoneCheck, *systemSoundCheck);
+                         });
         applyAudioAvailability(*formatCombo, *microphoneCombo, *systemSoundCombo, *microphoneCheck, *systemSoundCheck);
         applyFrameRateAvailability(*formatCombo, *frameRateSpin, m_settings);
         return page;
     }
 
-    QWidget *MainWindow::buildOcrPage()
+
+
+    GyanisScribe::Gui::SettingsPage *MainWindow::buildOcrPage()
     {
-        auto *page = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Card, GyanisScribe::Gui::SurfaceFillRole::Surface, this};
-        page->setHighContrastBorder(true);
-        auto *form = makePageForm(page, GyanisScribe::Base::uiText("可识别的文字取决于识别模型。模型随安装包提供，通常不需要修改；目录留空时按程序目录与应用数据目录查找。"),
-                             GyanisScribe::Base::uiText("识别设置"));
-        form->addRow(GyanisScribe::Base::uiText("识别语言"), makeOcrLanguageCombo(m_settings));
-        form->addRow(GyanisScribe::Base::uiText("模型目录"), makePathRow(m_settings, GyanisScribe::Core::kOcrModelDirectory, GyanisScribe::Base::uiText("模型目录"),
-                                                                           GyanisScribe::Base::Paths::applicationDataDirectory() / "ppocr", m_icons));
+        auto *page = new GyanisScribe::Gui::SettingsPage{
+                uiText("文字识别"),
+                uiText("可识别的文字取决于识别模型。模型随安装包提供，通常不需要修改；目录留空时按程序目录与应用数据目录查找。"), this};
+        auto *section = page->addSection(uiText("识别设置"));
+        section->addRow(uiText("识别语言"), {}, makeOcrLanguageCombo(m_settings));
+        section->addRow(uiText("模型目录"), {},
+                         makePathRow(m_settings, GyanisScribe::Core::kOcrModelDirectory, uiText("模型目录"),
+                                     GyanisScribe::Base::Paths::applicationDataDirectory() / "ppocr", m_icons),
+                         SettingsRowPlacement::Below);
         return page;
     }
 
-    QWidget *MainWindow::buildHotkeyPage()
+
+
+    GyanisScribe::Gui::SettingsPage *MainWindow::buildHotkeyPage()
     {
-        auto *page = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Card, GyanisScribe::Gui::SurfaceFillRole::Surface, this};
-        page->setHighContrastBorder(true);
-        // 没有登记接口的那一种平台上，改组合键不会有任何效果：入口灰掉并当场说明，
-        // 比让人反复改完再按一次、把「没反应」当成程序坏了要好
-        // 一行一个动作；条数由这份表自己数出来：文案里那个数字与热键登记表必须是同一个源
+        // 没有登记接口时入口灰掉并说明原因；本任务只替换容器，动作行在下一任务中分组排版。
         const auto rows = std::array{
                 std::tuple{GyanisScribe::Core::kHotkeyCapture, GyanisScribe::Core::HotkeyAction::Capture, QStringLiteral("Ctrl+Alt+A")},
                 std::tuple{GyanisScribe::Core::kHotkeyRecord, GyanisScribe::Core::HotkeyAction::Record, QStringLiteral("Ctrl+Alt+R")},
@@ -3174,141 +2719,96 @@ namespace GyanisScribe::Main
                 std::tuple{GyanisScribe::Core::kHotkeyRewind, GyanisScribe::Core::HotkeyAction::Rewind, QStringLiteral("Ctrl+Alt+Z")},
                 std::tuple{GyanisScribe::Core::kHotkeySteps, GyanisScribe::Core::HotkeyAction::Steps, QStringLiteral("Ctrl+Alt+T")},
                 std::tuple{GyanisScribe::Core::kHotkeyPickElement, GyanisScribe::Core::HotkeyAction::PickElement, QStringLiteral("Ctrl+Alt+E")}};
-
-        const auto intro =
-                m_capabilities.globalHotkeys
-                        ? GyanisScribe::Base::uiText("上方 %1 项为固定动作，各有一个默认快捷键；随后 %2 项功能可另行绑定，留空表示不绑定。修改后立即重新注册，无需重启。"
-                                                     "底部一栏为应用内快捷键，仅在智录窗口内生效。")
-                                  .arg(static_cast<int>(rows.size()))
-                                  .arg(static_cast<int>(GyanisScribe::App::bindableActions().size()))
-                        : GyanisScribe::Base::uiText("当前平台不提供全局快捷键注册接口，上方 %1 项修改后不会生效。"
-                                                     "底部一栏为应用内快捷键，不受此能力限制，照常生效。")
-                                  .arg(static_cast<int>(rows.size() + GyanisScribe::App::bindableActions().size()));
-        // 作用域写进分组标题：二十来行都带「的全局快捷键」时，标签列被这五个字顶到 228，
-        // 而它们在每一行里说的是同一件事
-        auto *form = makePageForm(page, intro, GyanisScribe::Base::uiText("全局快捷键"));
+        const auto intro = m_capabilities.globalHotkeys
+                ? uiText("上方 %1 项为固定动作，各有一个默认快捷键；随后 %2 项功能可另行绑定，留空表示不绑定。修改后立即重新注册，无需重启。"
+                         "底部一栏为应用内快捷键，仅在智录窗口内生效。")
+                          .arg(static_cast<int>(rows.size()))
+                          .arg(static_cast<int>(GyanisScribe::App::bindableActions().size()))
+                : uiText("当前平台不提供全局快捷键注册接口，上方 %1 项修改后不会生效。底部一栏为应用内快捷键，不受此能力限制，照常生效。")
+                          .arg(static_cast<int>(rows.size() + GyanisScribe::App::bindableActions().size()));
+        auto *page = new GyanisScribe::Gui::SettingsPage{uiText("快捷键"), intro, this};
+        auto *section = page->addSection(uiText("全局快捷键"));
         for (const auto &[key, action, defaultText]: rows)
         {
             const auto title = GyanisScribe::App::hotkeyActionLabel(action);
-            auto      *edit  = new GyanisScribe::Gui::HotkeyEdit{m_settings, page};
+            auto *edit = new GyanisScribe::Gui::HotkeyEdit{m_settings, page};
             edit->bindTo(key, title, defaultText, GyanisScribe::Gui::HotkeyEditScope::Global);
             edit->setEnabled(m_capabilities.globalHotkeys);
-            form->addRow(title, edit);
+            section->addRow(title, {}, edit, SettingsRowPlacement::Shortcut);
         }
-
-        // 固定这几行之外的功能：一格一签，可绑可不绑，「取消绑定」把那一项从配置里删掉
         for (const auto &entry: GyanisScribe::App::bindableActions())
         {
-            const auto label  = GyanisScribe::App::bindableActionLabel(entry.action);
-            auto      *row    = new QWidget{page};
-            auto      *layout = new QHBoxLayout{row};
+            const auto label = GyanisScribe::App::bindableActionLabel(entry.action);
+            auto *row = new QWidget{page};
+            auto *layout = new QHBoxLayout{row};
             layout->setContentsMargins(0, 0, 0, 0);
             layout->setSpacing(GyanisScribe::Gui::kSpacingSmall);
-
             auto *edit = new GyanisScribe::Gui::HotkeyEdit{m_settings, row};
             edit->bindTo(GyanisScribe::App::customHotkeyKey(entry.token).toStdString(), label, QString{}, GyanisScribe::Gui::HotkeyEditScope::Global);
             edit->setEnabled(m_capabilities.globalHotkeys);
-
-            auto *clear = new GyanisScribe::Gui::Button{GyanisScribe::Base::uiText("取消绑定"), row};
+            auto *clear = new GyanisScribe::Gui::Button{uiText("取消绑定"), row};
             clear->setOutlineVisible(true);
-            // 名字带上功能：十行都叫「取消绑定」时，读屏与判据都分不清按下的是哪一行
-            clear->setAccessibleName(GyanisScribe::Base::uiText("取消 %1 的绑定").arg(label));
-            clear->setToolTip(GyanisScribe::Base::uiText("清除此绑定后，该快捷键不再用于此功能。"));
+            clear->setAccessibleName(uiText("取消 %1 的绑定").arg(label));
+            clear->setToolTip(uiText("清除此绑定后，该快捷键不再用于此功能。"));
             clear->setEnabled(m_capabilities.globalHotkeys);
             QObject::connect(clear, &QPushButton::clicked, clear, [edit] { edit->clearBinding(); });
-
             layout->addWidget(edit, 1);
             layout->addWidget(clear);
-            form->addRow(label, row);
+            section->addRow(label, {}, row, SettingsRowPlacement::Shortcut);
         }
-
-        // 单键那一档单独一行，摆在全局热键段的末尾：它放开的是上面那些行的校验，
-        // 与界面按键无关（界面按键本来就允许裸键）。
-        // 勾选框只写短名（长句当标签时 QCheckBox 不会折行，右缘直接把句尾裁掉），
-        // 长句改成下面一行会折行的说明；tooltip 原样保留
-        auto *simpleRow    = new QWidget;
-        auto *simpleLayout = new QVBoxLayout{simpleRow};
-        simpleLayout->setContentsMargins(0, 0, 0, 0);
-        simpleLayout->setSpacing(GyanisScribe::Gui::kSpacingTiny);
-        const auto simpleLabel = GyanisScribe::Base::uiText("允许单键作为全局热键");
-        auto      *simple      = makeSettingCheck(m_settings, GyanisScribe::Core::kAllowSimpleGlobalHotkeys, false, simpleLabel, simpleLabel,
-                                                  GyanisScribe::Base::uiText("默认关闭。启用后，例如将 `R` 绑定为截图：在其他程序中按下 R 也会触发截图，"
-                                                                             "而该程序无法接收此按键。仅在确需将某个按键专用于智录时启用。"));
+        const auto simpleLabel = uiText("允许单键作为全局热键");
+        const auto simpleHint = uiText("允许将字母、数字、标点、方向键以及 Esc、Enter 等单键用作全局快捷键");
+        auto *simple = makeSettingCheck(m_settings, GyanisScribe::Core::kAllowSimpleGlobalHotkeys, false, simpleLabel, simpleLabel,
+                                        uiText("默认关闭。启用后，例如将 `R` 绑定为截图：在其他程序中按下 R 也会触发截图，"
+                                               "而该程序无法接收此按键。仅在确需将某个按键专用于智录时启用。"));
         simple->setEnabled(m_capabilities.globalHotkeys);
-        simpleLayout->addWidget(simple);
-        auto *simpleHint = new QLabel{GyanisScribe::Base::uiText("允许将字母、数字、标点、方向键以及 Esc、Enter 等单键用作全局快捷键"), simpleRow};
-        simpleHint->setObjectName(QStringLiteral("pageHint"));
-        simpleHint->setWordWrap(true);
-        simpleLayout->addWidget(simpleHint);
-        // 说明跨列整行：塞在字段位里只有字段宽（原来 158），一句话折成三行还被行高裁掉一截
-        form->addRow(simpleRow);
-        // 界面里的按键：这一批不吃平台能力位——没有全局登记口也照样在自己的窗口里认，
-        // 所以它们既不灰也不进上面那句「改了也不会生效」的计数里
-        auto *inAppTitle = new QLabel{GyanisScribe::Base::uiText("应用内快捷键"), page};
-        // 这是分组的标题，不是说明文字：跟别的分组标题同一档字号与字重
-        inAppTitle->setObjectName(QStringLiteral("settingsSectionTitle"));
-        GyanisScribe::Gui::applyTextRole(*inAppTitle, GyanisScribe::Gui::TextRole::Body);
-        inAppTitle->setAccessibleName(GyanisScribe::Base::uiText("应用内快捷键分组的标题"));
-        form->addRow(inAppTitle);
+        section->addRow(simpleLabel, simpleHint, simple);
+        auto *inApp = page->addSection(uiText("应用内快捷键"), uiText("在智录窗口内生效，不受全局热键能力限制。"));
         std::string_view lastFamily;
+        GyanisScribe::Gui::SettingsSection *target = nullptr;
         for (const auto &entry: GyanisScribe::Gui::appShortcutEntries())
         {
-            // 按族分小标题：二十五行平铺在一起，读的人分不清哪颗键归哪个窗——同名不同窗是常态
             const auto family = GyanisScribe::Gui::appShortcutFamilyName(entry.token);
-            if (family != lastFamily)
+            if (target == nullptr || family != lastFamily)
             {
-                lastFamily    = family;
-                auto *heading = new QLabel{GyanisScribe::Base::uiText(family), page};
-                // 族名是第三层：比分组标题弱一档字重，仍用次要色，读的人从字号与颜色两条线分层
-                heading->setObjectName(QStringLiteral("settingsSubsectionTitle"));
-                heading->setAccessibleName(GyanisScribe::Base::uiText("应用内快捷键的分组标题"));
-                form->addRow(heading);
+                lastFamily = family;
+                target = inApp->addSubsection(uiText(family));
             }
-
-            const auto label  = GyanisScribe::Base::uiText(entry.label);
-            auto      *row    = new QWidget{page};
-            auto      *layout = new QHBoxLayout{row};
+            const auto label = uiText(entry.label);
+            const auto defaultKey = QString::fromUtf8(entry.defaultKey.data(), static_cast<int>(entry.defaultKey.size()));
+            auto *row = new QWidget{page};
+            auto *layout = new QHBoxLayout{row};
             layout->setContentsMargins(0, 0, 0, 0);
             layout->setSpacing(GyanisScribe::Gui::kSpacingSmall);
-
-            const auto defaultKey = QString::fromUtf8(entry.defaultKey.data(), static_cast<int>(entry.defaultKey.size()));
-
             auto *edit = new GyanisScribe::Gui::HotkeyEdit{m_settings, row};
             edit->bindTo(GyanisScribe::Gui::appShortcutKey(entry.token).toStdString(), label, defaultKey, GyanisScribe::Gui::HotkeyEditScope::InWindow);
-
-            auto *reset = new GyanisScribe::Gui::Button{GyanisScribe::Base::uiText("恢复默认"), row};
+            auto *reset = new GyanisScribe::Gui::Button{uiText("恢复默认"), row};
             reset->setOutlineVisible(true);
-            // 名字带上那一档：二十五行都叫「恢复默认」时，读屏与判据都分不清按下的是哪一行
-            reset->setAccessibleName(GyanisScribe::Base::uiText("将「%1」的快捷键恢复为默认值").arg(label));
-            reset->setToolTip(GyanisScribe::Base::uiText("清除此设置后，该快捷键恢复为默认的 %1。").arg(defaultKey));
+            reset->setAccessibleName(uiText("将「%1」的快捷键恢复为默认值").arg(label));
+            reset->setToolTip(uiText("清除此设置后，该快捷键恢复为默认的 %1。").arg(defaultKey));
             QObject::connect(reset, &QPushButton::clicked, reset, [edit] { edit->clearBinding(); });
-
             layout->addWidget(edit, 1);
             layout->addWidget(reset);
-            form->addRow(label, row);
+            target->addRow(label, {}, row, SettingsRowPlacement::Shortcut);
         }
         return page;
     }
 
-    QWidget *MainWindow::buildThemePage()
+
+    GyanisScribe::Gui::SettingsPage *MainWindow::buildThemePage()
     {
-        auto *page = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Card, GyanisScribe::Gui::SurfaceFillRole::Surface, this};
-        page->setHighContrastBorder(true);
-        auto *form = makePageForm(page, GyanisScribe::Base::uiText("配色方案立即生效。高对比度模式使用纯黑文字、纯白背景与加粗边框。"),
-                             GyanisScribe::Base::uiText("界面主题"));
-        form->addRow(GyanisScribe::Base::uiText("配色方案"), makeThemeCombo(m_theme, m_icons));
+        auto *page = new GyanisScribe::Gui::SettingsPage{uiText("主题"), uiText("配色方案立即生效。高对比度模式使用纯黑文字、纯白背景与加粗边框。"), this};
+        auto *section = page->addSection(uiText("界面主题"));
+        section->addRow(uiText("配色方案"), {}, makeThemeCombo(m_theme, m_icons));
         return page;
     }
 
-    QWidget *MainWindow::buildHistoryPage()
+
+    GyanisScribe::Gui::SettingsPage *MainWindow::buildHistoryPage()
     {
-        auto *page = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Card, GyanisScribe::Gui::SurfaceFillRole::Surface, this};
-        page->setHighContrastBorder(true);
-        auto *inner = new QVBoxLayout{page};
-        // 视图页与表单页同一条内距：默认的 9px 让这一页的工具条比表单页的正文多贴出去
-        inner->setContentsMargins(GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium);
-        m_history   = new GyanisScribe::Gui::HistoryView{m_historyStore, GyanisScribe::Core::policyFromSettings(m_settings), m_icons, page};
-        inner->addWidget(m_history);
+        auto *page = new GyanisScribe::Gui::SettingsPage{uiText("历史"), uiText("查看、保存与清理最近截取的画面。"), this};
+        m_history = new GyanisScribe::Gui::HistoryView{m_historyStore, GyanisScribe::Core::policyFromSettings(m_settings), m_icons};
+        page->addBodyWidget(m_history);
 
         // 三个出口原样转给控制器：主窗口不知道贴图与识别各自要做什么
         QObject::connect(m_history, &GyanisScribe::Gui::HistoryView::pinRequested, this, &MainWindow::historyPinRequested);
@@ -3335,15 +2835,11 @@ namespace GyanisScribe::Main
         return page;
     }
 
-    QWidget *MainWindow::buildMemoryPage()
+    GyanisScribe::Gui::SettingsPage *MainWindow::buildMemoryPage()
     {
-        auto *page = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Card, GyanisScribe::Gui::SurfaceFillRole::Surface, this};
-        page->setHighContrastBorder(true);
-        auto *inner = new QVBoxLayout{page};
-        // 与表单页同一条内距：默认的 9px 会让这一页的工具条比导航旁边的正文多贴出去
-        inner->setContentsMargins(GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium, GyanisScribe::Gui::kSpacingMedium);
-        m_memory    = new GyanisScribe::Gui::MemoryView{m_memoryIndex, m_icons, page};
-        inner->addWidget(m_memory);
+        auto *page = new GyanisScribe::Gui::SettingsPage{uiText("记忆库"), uiText("在本机搜索截图的文字、来源与管理索引。"), this};
+        m_memory = new GyanisScribe::Gui::MemoryView{m_memoryIndex, m_icons};
+        page->addBodyWidget(m_memory);
 
         // 这一页的出口原样转给控制器：贴图、识别、导入与索引维护各自怎么做，主窗口不知道也不该知道
         QObject::connect(m_memory, &GyanisScribe::Gui::MemoryView::pinRequested, this, &MainWindow::memoryPinRequested);
@@ -3436,62 +2932,41 @@ namespace GyanisScribe::Main
         }
     }
 
-    QWidget *MainWindow::buildAboutPage()
+    GyanisScribe::Gui::SettingsPage *MainWindow::buildAboutPage()
     {
-        auto *page = new GyanisScribe::Gui::SurfaceWidget{GyanisScribe::Core::CornerRole::Card, GyanisScribe::Gui::SurfaceFillRole::Surface, this};
-        page->setHighContrastBorder(true);
-        auto *layout = new QVBoxLayout{page};
-        // 与表单页同一条内容网格：同样的边距、同样从卡片左边起排，翻到这一页正文不左跳
-        layout->setContentsMargins(GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge);
-        layout->setSpacing(0);
-
+        auto *page = new GyanisScribe::Gui::SettingsPage{uiText("关于"), uiText("智录的工具入口、版本信息与更新检查。"), this};
         auto *content = new QWidget{page};
-        content->setObjectName(QStringLiteral("settingsPageContent"));
-        auto *contentLayout = new QVBoxLayout{content};
-        contentLayout->setContentsMargins(0, 0, 0, 0);
-        contentLayout->setSpacing(GyanisScribe::Gui::kSpacingSmall);
-
-        // 底板与品牌砖拉开一档明度：深色主题的卡片与砖底同为 #151515，没有这层垫底砖形会整片消失。
-        // 位图按所有屏幕里最高的缩放比取，窗口挪到 200% 屏上也不用换图。
+        auto *layout = new QVBoxLayout{content};
+        layout->setContentsMargins(GyanisScribe::Gui::kSpacingLarge, 0, 0, 0);
+        layout->setSpacing(GyanisScribe::Gui::kSpacingSmall);
+        auto *text = new QLabel{aboutText(QApplication::applicationVersion()), content};
+        text->setAccessibleName(uiText("关于智录"));
+        text->setWordWrap(true);
+        text->setTextInteractionFlags(Qt::TextBrowserInteraction);
+        text->setFocusPolicy(Qt::NoFocus);
+        QObject::connect(text, &QLabel::linkActivated, text, [](const QString &link) { QDesktopServices::openUrl(QUrl{link}); });
         qreal highestRatio = 1.0;
         for (const auto *screen: QGuiApplication::screens())
         {
-            if (screen->devicePixelRatio() > highestRatio)
-            {
-                highestRatio = screen->devicePixelRatio();
-            }
+            highestRatio = std::max(highestRatio, screen->devicePixelRatio());
         }
-        auto *logo = new GyanisScribe::Gui::SurfaceLabel{GyanisScribe::Gui::SurfaceFillRole::ControlFill, GyanisScribe::Core::CornerRole::Card, page};
+        auto *logo = new GyanisScribe::Gui::SurfaceLabel{GyanisScribe::Gui::SurfaceFillRole::ControlFill, GyanisScribe::Core::CornerRole::Card, content};
         logo->setObjectName(QStringLiteral("brandPlate"));
         logo->setFixedSize(80, 80);
         logo->setContentsMargins(8, 8, 8, 8);
         logo->setAlignment(Qt::AlignCenter);
         logo->setPixmap(m_icons.brandPixmap(64, highestRatio));
-        logo->setAccessibleName(GyanisScribe::Base::uiText("智录图标"));
-
-        auto *text = new QLabel{aboutText(QApplication::applicationVersion()), page};
-        text->setAccessibleName(GyanisScribe::Base::uiText("关于智录"));
-        text->setWordWrap(true);
-        // 富文本里的仓库链接要可点也可选中复制：链接不直接开，交给 linkActivated 走系统浏览器。
-        // 焦点链不收这一格：键盘档链接导航会把 Tab 吞进文档里（焦点停在标签上不走），
-        // 而地址本身以明文摆着、选中复制与鼠标点击都不受影响
-        text->setTextInteractionFlags(Qt::TextBrowserInteraction);
-        text->setFocusPolicy(Qt::NoFocus);
-        QObject::connect(text, &QLabel::linkActivated, text, [](const QString &link) { QDesktopServices::openUrl(QUrl{link}); });
-
-        // 检查更新：只查不换——下载与替换可执行体要先有签名与原子替换那一套，
-        // 这里把「有没有新版」与发布页地址摆出来，下载交给用户自己在浏览器里点
-        auto *checkButton = new GyanisScribe::Gui::Button{GyanisScribe::Base::uiText("检查更新"), page};
+        logo->setAccessibleName(uiText("智录图标"));
+        auto *checkButton = new GyanisScribe::Gui::Button{uiText("检查更新"), content};
         checkButton->setOutlineVisible(true);
-        checkButton->setAccessibleName(GyanisScribe::Base::uiText("检查更新"));
-        auto *status = new QLabel{page};
+        checkButton->setAccessibleName(uiText("检查更新"));
+        auto *status = new QLabel{content};
         status->setObjectName(QStringLiteral("pageHint"));
-        status->setAccessibleName(GyanisScribe::Base::uiText("检查更新"));
+        status->setAccessibleName(uiText("检查更新"));
         status->setWordWrap(true);
         status->setTextInteractionFlags(Qt::TextBrowserInteraction);
         status->setOpenExternalLinks(false);
         QObject::connect(status, &QLabel::linkActivated, status, [](const QString &link) { QDesktopServices::openUrl(QUrl{link}); });
-
         m_updateChecker = std::make_unique<GyanisScribe::App::UpdateChecker>(this);
         QObject::connect(m_updateChecker.get(), &GyanisScribe::App::UpdateChecker::finished, status,
                          [checkButton, status](const GyanisScribe::App::UpdateVerdict &verdict)
@@ -3504,24 +2979,19 @@ namespace GyanisScribe::Main
                          {
                              if (m_updateChecker->isRunning())
                              {
-                                 // 已经在查：按钮这会儿本来就该是灰的，走到这里说明有两处入口，直接不理
                                  return;
                              }
                              checkButton->setEnabled(false);
-                             status->setText(GyanisScribe::Base::uiText("正在检查…"));
+                             status->setText(uiText("正在检查…"));
                              m_updateChecker->check();
                          });
-
-        contentLayout->addWidget(logo);
-        contentLayout->addWidget(text);
-        // 左对齐到正文左缘：整宽按钮会把标签居中，看着像一条悬空的字
-        contentLayout->addWidget(checkButton, 0, Qt::AlignLeft);
-        contentLayout->addWidget(status);
-        layout->addWidget(content, 0, Qt::AlignLeft);
-        layout->addStretch();
-        // 与表单页同一条：这一页内容也不高，卡片不该被滚动区拉到满屏
-        page->setSizePolicy(QSizePolicy::Policy::Preferred, QSizePolicy::Policy::Maximum);
+        layout->addWidget(logo);
+        layout->addWidget(text);
+        layout->addWidget(checkButton, 0, Qt::AlignLeft);
+        layout->addWidget(status);
+        page->addBodyWidget(content);
         return page;
     }
+
 
 } // namespace GyanisScribe::Main

@@ -88,6 +88,7 @@ namespace GyanisScribe::Gui
         applyTextRole(*message, TextRole::Body);
         auto *reset = new Button(Base::uiText("清空搜索"), emptyColumn);
         reset->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        reset->setAccessibleName(Base::uiText("清空搜索"));
         emptyLayout->addWidget(message, 0, Qt::AlignCenter);
         emptyLayout->addWidget(reset, 0, Qt::AlignCenter);
         emptyOuter->addWidget(emptyColumn, 1);
@@ -136,6 +137,7 @@ namespace GyanisScribe::Gui
         m_matches.append(true);
         m_stack->addWidget(page);
         m_navigation->addEntry(pageId, section, title, iconName);
+        page->setCompact(m_compact);
         if (!m_currentId.isValid())
         {
             applySelection(pageId, true);
@@ -167,6 +169,11 @@ namespace GyanisScribe::Gui
         const int width = compact ? kSettingsNavWidthCompact : kSettingsNavWidthWide;
         m_directory->setFixedWidth(width);
         m_navigation->setCompact(compact);
+        m_compact = compact;
+        for (SettingsPage *page: std::as_const(m_pages))
+        {
+            page->setCompact(compact);
+        }
     }
 
     QVariant SettingsBrowser::currentPageId() const

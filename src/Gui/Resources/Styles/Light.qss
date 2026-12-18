@@ -291,16 +291,6 @@ QListWidget::item {
     color: #101418;
 }
 
-QListWidget#settingsNav {
-    background-color: transparent;
-    border: none;
-    padding: 0;
-}
-
-QListWidget#settingsNav::item {
-    min-height: 30px;
-}
-
 /* 设置目录自己铺平底和行底：去掉通用的内边距、外边距与最小行高，行尺寸交给自绘件。 */
 QListWidget#settingsNavigation {
     background: transparent;

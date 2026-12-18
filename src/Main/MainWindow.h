@@ -25,8 +25,7 @@
 #include <string_view>
 
 class QCheckBox;
-class QListWidget;
-class QStackedWidget;
+class QResizeEvent;
 
 namespace GyanisScribe::Core
 {
@@ -54,6 +53,8 @@ namespace GyanisScribe::Gui
 namespace GyanisScribe::Gui
 {
     class MemoryView;
+    class SettingsBrowser;
+    class SettingsPage;
 } // namespace GyanisScribe::Gui
 
 namespace GyanisScribe::Plugins
@@ -78,7 +79,7 @@ namespace GyanisScribe::Main
 {
     /**
      * @brief 主窗口能直接跳到的页面
-     * @details 这一档同时是页序与页面身份：左侧导航按这里的顺序生成，托盘与热键也拿它当跳转目标。
+     * @details 枚举只表示页面身份：目录顺序由 pageChoices() 的唯一登记表决定，托盘与热键也拿身份当跳转目标。
      *          新增一项要同时给 pageChoices() 加一行和一个 buildPage() 分支，两处都齐了界面才完整——
      *          只加枚举会让那一页在导航里出现却点开空白。
      */
@@ -107,26 +108,26 @@ namespace GyanisScribe::Main
 
     /**
      * @brief 主窗口的一页
-     * @details 页、导航标签与导航图标绑在同一行：托盘菜单、导航行文字与 open() 的序号都从这张表来，
-     *          分开放就会出现「菜单写着历史、点开是设置」。
+     * @details 页、分组、目录标签与目录图标绑在同一行：托盘菜单、导航文字与 open() 都从这张表来。
      */
     struct PageChoice
     {
         MainWindowPage   page;  ///< 这一行对应的页
-        std::string_view label; ///< 导航行上的中文名
-        std::string_view icon;  ///< 导航行的图标名，必须是 GyanisScribe::Gui::IconProvider 真的有的那一个
+        std::string_view label;   ///< 目录行上的中文名
+        std::string_view icon;    ///< 目录图标名，必须在图标供给器中存在
+        std::string_view section; ///< 目录分组名
     };
 
     /**
-     * @brief 主窗口的全部页，下标即导航行与堆叠页的序号
+     * @brief 主窗口的全部页，表的登记顺序就是目录顺序
      * @return 只读表格
      */
     [[nodiscard]] std::span<const PageChoice> pageChoices();
 
     /**
-     * @brief 某一页的导航行序号
+     * @brief 某一页在登记表中的位置
      * @param page 目标页
-     * @return 序号；页不在表里时返回 -1
+     * @return 表位置；页不在表里时返回 -1
      */
     [[nodiscard]] int indexOfMainWindowPage(MainWindowPage page);
 
@@ -459,6 +460,9 @@ namespace GyanisScribe::Main
          */
         void messageForUser(const QString &message, GyanisScribe::Gui::ToastKind kind);
 
+    protected:
+        void resizeEvent(QResizeEvent *event) override;
+
     private:
         /**
          * @brief 搭某一页
@@ -467,28 +471,28 @@ namespace GyanisScribe::Main
          * @details 分派只认枚举、不认序号：表里新加一页而这里漏了一支时，
          *          调用方会跳开这一行并在日志里点名，导航与堆叠页因此不会错位半格。
          */
-        QWidget *buildPage(MainWindowPage page);
+        GyanisScribe::Gui::SettingsPage *buildPage(MainWindowPage page);
 
         /// 通用页：界面语言
-        QWidget *buildGeneralPage();
+        GyanisScribe::Gui::SettingsPage *buildGeneralPage();
         /// 通用页里「导出 / 导入配置」那一行：两个按钮各开一个文件对话框，活交给上面的两个公开方法做
         QWidget *buildTransferRow();
         /// 标注页里「导出 / 导入色板」那一行：同一对按钮的形状，活交给色板那两个公开方法做
         QWidget *buildPaletteTransferRow();
         /// 截图页：成品目录与取色复制的写法
-        QWidget *buildCapturePage();
+        GyanisScribe::Gui::SettingsPage *buildCapturePage();
         /// 标注页：默认线宽与字号
-        QWidget *buildAnnotationPage();
+        GyanisScribe::Gui::SettingsPage *buildAnnotationPage();
         /// 贴图页：新建贴图的默认不透明度
-        QWidget *buildPinPage();
+        GyanisScribe::Gui::SettingsPage *buildPinPage();
         /// 录屏页：成品目录与默认帧率
-        QWidget *buildRecordPage();
+        GyanisScribe::Gui::SettingsPage *buildRecordPage();
         /// 识别页：识别语言与模型目录
-        QWidget *buildOcrPage();
+        GyanisScribe::Gui::SettingsPage *buildOcrPage();
         /// 快捷键页：每个全局动作一行
-        QWidget *buildHotkeyPage();
+        GyanisScribe::Gui::SettingsPage *buildHotkeyPage();
         /// 主题页：配色方案
-        QWidget *buildThemePage();
+        GyanisScribe::Gui::SettingsPage *buildThemePage();
 
         /**
          * @brief 窗口顶部那条常设动作条
@@ -498,26 +502,27 @@ namespace GyanisScribe::Main
         QWidget *buildActionBar();
 
         /**
-         * @brief 按设置内容与动作条当前可见状态重算窗口最小宽度
-         * @details 动作条可见时它自己也要装得下；隐藏时只按设置页内容收，窗口才能缩到内容那一档。
+         * @brief 按窗口最小档与动作条当前可见状态重算最小宽度
+         * @details 设置内容在页内折行，不抬升整窗宽度；可见的动作条仍须完整显示。
          */
         void updateMinimumWindowWidth();
 
         /// 关于页
-        QWidget *buildAboutPage();
+        GyanisScribe::Gui::SettingsPage *buildAboutPage();
         /// 历史页：缩略图列表与三个出口
-        QWidget *buildHistoryPage();
+        GyanisScribe::Gui::SettingsPage *buildHistoryPage();
         /// 记忆库页：搜索、筛选、结果卡片与页脚统计
-        QWidget *buildMemoryPage();
+        GyanisScribe::Gui::SettingsPage *buildMemoryPage();
 
         GyanisScribe::Core::ISettingsStore                                  &m_settings;            ///< 配置存储，不拥有
         GyanisScribe::Gui::ThemeManager                                     &m_theme;               ///< 主题管理器，不拥有
         GyanisScribe::Gui::IconProvider                                     &m_icons;               ///< 图标供给器，不拥有
         GyanisScribe::Platform::PlatformCapabilities                         m_capabilities;        ///< 平台能力表：热键页按它给不给登记入口
-        QListWidget                                                         *m_nav       = nullptr; ///< 左侧导航，一行一页
-        QStackedWidget                                                      *m_stack     = nullptr; ///< 右侧页容器，序号与导航行同解
+        GyanisScribe::Gui::SettingsBrowser                                      *m_settingsBrowser = nullptr; ///< 目录、搜索、共享页壳与当前页
         QWidget                                                             *m_actionBar = nullptr; ///< 顶部动作条；托盘可用时隐藏，无托盘时是唯一入口
-        int                                                                  m_settingsMinimumWidth = 0; ///< 设置内容的实测最小宽，动作条显隐时在这个底线上取大
+        bool                                                                 m_compact = false; ///< 最近一次按主窗宽度确定的目录密度
+
+        void setCompact(bool compact);
         std::unique_ptr<GyanisScribe::Plugins::FfmpegAudioDeviceEnumerator>  m_audioDevices;        ///< 录屏页那两路设备清单的来源，一次查询两格共用
         std::unique_ptr<GyanisScribe::Plugins::FfmpegVideoEncoderEnumerator> m_videoEncoders;       ///< 录屏页编码器清单的来源：逐个候选真探一遍
         GyanisScribe::Platform::IPlatformIntegration                        &m_integration;         ///< 平台动作（当前只有开机启动那一格）：能力位可以造假，动作要有真对象

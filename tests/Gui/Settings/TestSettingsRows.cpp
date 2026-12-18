@@ -428,6 +428,30 @@ namespace
         EXPECT_TRUE(accent->isVisible());
     }
 
+    /** @brief 长标题折行后说明与右列字段各占自己的位置，不互相重叠 */
+    TEST_F(SettingsRowTest, FoldedLongTitleKeepsDescriptionAndFieldSeparate)
+    {
+        Host view(683, 800);
+        view.page->setCompact(true);
+        auto *section = view.page->addSection(QStringLiteral("常用设置"));
+        auto *row = section->addRow(
+                QStringLiteral("允许单独启用这项功能并在重启之后继续保留当前选择，即使其他选项没有改变。").repeated(2),
+                QStringLiteral("这段说明在标题折成多行后仍应完整显示，并为右侧的开关留出独立的位置，不能压在文字上面。"),
+                new CheckBox);
+        settle();
+
+        const QRect titleTitle = row->titleLabel()->geometry();
+        const QRect description = row->descriptionLabel()->geometry();
+        const QRect field = row->field()->geometry();
+        ASSERT_TRUE(row->descriptionLabel()->isVisibleTo(row));
+        ASSERT_GT(titleTitle.height(), 30) << "窄行标题没有折行，回归的前置条件未成立";
+        EXPECT_GE(description.top(), titleTitle.bottom() + 1);
+        EXPECT_GE(field.top(), description.bottom() + 1);
+        EXPECT_LE(field.bottom(), row->height() - 13);
+        EXPECT_LE(description.bottom(), row->height() - 13);
+        EXPECT_EQ(view.page->scrollArea()->horizontalScrollBar()->maximum(), 0);
+    }
+
     TEST_F(SettingsRowTest, CompactAvailableWidthHasNoHorizontalOverflow)
     {
         Host view(683, 800);

@@ -1,4 +1,5 @@
 #include "Gui/Settings/SettingsNavigation.h"
+#include "Base/Text.h"
 #include "Gui/Settings/SettingsPage.h"
 
 #include "Core/Geometry/ContinuousCorner.h"
@@ -129,6 +130,7 @@ namespace GyanisScribe::Gui
     SettingsNavigation::SettingsNavigation(QWidget *parent) : ListWidget(parent)
     {
         setObjectName(QStringLiteral("settingsNavigation"));
+        setAccessibleName(Base::uiText("设置导航"));
         setSurfaceVisible(false);
         setSelectionMode(QAbstractItemView::SingleSelection);
         setEditTriggers(QAbstractItemView::NoEditTriggers);

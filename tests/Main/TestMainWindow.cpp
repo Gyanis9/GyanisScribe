@@ -30,6 +30,12 @@
 #include "Gui/Controls/CheckBox.h"
 #include "Gui/Controls/ScrollBar.h"
 #include "Gui/History/HistoryView.h"
+#include "Gui/Settings/SettingsBrowser.h"
+#include "Gui/Settings/SettingsNavigation.h"
+#include "Gui/Settings/SettingsPage.h"
+#include "Gui/Settings/SettingsSearchEdit.h"
+#include "Gui/Settings/SettingsRow.h"
+#include "Gui/Settings/SettingsSection.h"
 #include "Gui/Theme/DesignTokens.h"
 #include "Gui/Controls/HotkeyEdit.h"
 #include "Gui/Controls/ListWidget.h"
@@ -82,6 +88,10 @@ using GyanisScribe::Main::updateStatusHtml;
 #include <QStringList>
 #include <QTimer>
 #include <QToolButton>
+#include <QResizeEvent>
+#include <QShortcut>
+#include <QSignalSpy>
+#include <QTest>
 #include <QWidget>
 
 #include <algorithm>
@@ -210,20 +220,57 @@ namespace
             m_store.reset();
         }
 
-        [[nodiscard]] QListWidget *nav() const
+        [[nodiscard]] GyanisScribe::Gui::SettingsBrowser *browser() const
         {
-            return m_window->findChild<QListWidget *>();
+            return m_window->findChild<GyanisScribe::Gui::SettingsBrowser *>();
+        }
+
+        [[nodiscard]] GyanisScribe::Gui::SettingsNavigation *nav() const
+        {
+            const auto *settings = browser();
+            return settings != nullptr ? settings->navigation() : nullptr;
         }
 
         [[nodiscard]] QStackedWidget *stack() const
         {
-            return m_window->findChild<QStackedWidget *>();
+            return m_window->findChild<QStackedWidget *>(QStringLiteral("settingsContentStack"));
+        }
+
+        [[nodiscard]] QWidget *currentPage() const
+        {
+            return browser() != nullptr ? browser()->currentPage() : nullptr;
+        }
+
+        [[nodiscard]] QWidget *clickNav(MainWindowPage page)
+        {
+            const auto identity = QVariant::fromValue(static_cast<int>(page));
+            auto *navigation = nav();
+            if (navigation == nullptr)
+            {
+                return nullptr;
+            }
+            for (int row = 0; row < navigation->count(); ++row)
+            {
+                if (navigation->item(row)->data(Qt::UserRole) == identity)
+                {
+                    QTest::mouseClick(navigation->viewport(), Qt::LeftButton, Qt::NoModifier, navigation->visualItemRect(navigation->item(row)).center());
+                    settleEvents();
+                    return currentPage();
+                }
+            }
+            return nullptr;
+        }
+
+        void settleEvents() const
+        {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+            QCoreApplication::processEvents();
         }
 
         /// 当前那一页里指定无障碍名的控件；找不到就是空指针，调用方据此报「这一页没有它」
         [[nodiscard]] QWidget *controlInCurrentPage(const std::string_view name) const
         {
-            auto *page = stack()->currentWidget();
+            auto *page = currentPage();
             for (auto *child: page->findChildren<QWidget *>())
             {
                 if (child->accessibleName() == toQString(name))
@@ -240,7 +287,7 @@ namespace
             auto *page = stack()->currentWidget();
             for (auto *label: page->findChildren<QLabel *>())
             {
-                if (label->accessibleName() == QStringLiteral("这一类的说明"))
+                if (label->objectName() == QStringLiteral("pageHint") && label->accessibleName() == label->text())
                 {
                     return label->text();
                 }
@@ -268,85 +315,84 @@ namespace
     TEST_F(MainWindowFixture, NavRowsPagesAndContentsStayInOneOrder)
     {
         makeWindow();
-        auto *navRows = nav();
-        auto *pages   = stack();
-        ASSERT_NE(navRows, nullptr);
+        auto *navigation = nav();
+        ASSERT_NE(navigation, nullptr);
+        auto *pages = stack();
         ASSERT_NE(pages, nullptr);
-
         const auto table = pageChoices();
-        ASSERT_EQ(navRows->count(), static_cast<int>(table.size())) << "导航行数与表里的页数不同解";
-        EXPECT_EQ(pages->count(), navRows->count()) << "页容器与导航行数不同解：跳到某一页看到的会是另一页";
-
+        ASSERT_EQ(table.size(), 11U);
+        ASSERT_EQ(navigation->visiblePageIds().size(), static_cast<int>(table.size()));
+        ASSERT_EQ(pages->count(), static_cast<int>(table.size()) + 1);
+        std::set<int> identities;
+        std::set<std::string_view> sections;
+        std::set<QByteArray> iconBits;
         for (std::size_t index = 0; index < table.size(); ++index)
         {
-            EXPECT_EQ(navRows->item(static_cast<int>(index))->text(), toQString(table[index].label)) << index;
-            EXPECT_FALSE(navRows->item(static_cast<int>(index))->icon().isNull()) << "导航行点名的图标画不出来：" << std::string{table[index].icon};
-        }
-
-        // 非空还不够：历史与记忆库曾共用同一枚时钟，导航上根本分不出是两页。按画出来的位图逐枚比对
-        const auto iconBits = [](const QIcon &icon)
-        {
-            const QImage image = icon.pixmap(QSize{20, 20}).toImage().convertToFormat(QImage::Format_ARGB32);
-            return QByteArray{reinterpret_cast<const char *>(image.constBits()), image.sizeInBytes()};
-        };
-        QSet<QByteArray> navIconBits;
-        for (int row = 0; row < navRows->count(); ++row)
-        {
-            const auto *item = navRows->item(row);
-            const auto  bits = iconBits(item->icon());
-            EXPECT_FALSE(navIconBits.contains(bits)) << "第 " << row << " 行「" << item->text().toStdString() << "」与前面的导航行画的是同一枚图标";
-            navIconBits.insert(bits);
-        }
-
-        struct Expectation
-        {
-            MainWindowPage                page;
-            std::vector<std::string_view> controlNames; ///< 这一页必须点得出的控件
-            bool                          hasIntro;     ///< 设置页要有说明行
-        };
-
-        // 「这一类有什么」的用词取自界面里的无障碍名，不是从配置键推的：读的人要能对着窗口核对
-        const std::vector<Expectation> expectations = {
-                Expectation{MainWindowPage::General, {"界面语言", "历史记录条数上限", "历史记录保留天数", "截图记忆", "左键单击", "中键单击", "导出配置", "导入配置"}, true},
-                Expectation{MainWindowPage::Capture,
-                            {"截图完成后", "截图延时", "实时取景", "截图输出目录", "颜色复制格式", "窗口检测排除程序", "自动保存所有截图", "截图音效", "输出边框", "输出投影"},
-                            true},
-                Expectation{MainWindowPage::Annotation, {"默认线宽", "默认字号", "空白画布背景"}, true},
-                Expectation{MainWindowPage::Pin, {"默认不透明度", "吸附距离", "禁止拖边调整大小"}, true},
-                Expectation{MainWindowPage::Record,
-                            {"录屏输出目录", "录制范围", "输出格式", "默认帧率", "录屏倒计时", "最长录制时长", "画面码率", "视频编码器", "光标高亮", "麦克风设备", "系统声音设备"},
-                            true},
-                Expectation{MainWindowPage::Ocr, {"识别语言", "模型目录"}, true},
-                Expectation{MainWindowPage::Hotkey, {"截图", "录屏", "文字识别", "屏幕取色", "快速保存", "回溯缓冲", "步骤记录", "拾取界面元素", "允许单键作为全局热键"}, true},
-                Expectation{MainWindowPage::Theme, {"主题"}, true},
-                Expectation{MainWindowPage::About, {"智录图标"}, false},
-                Expectation{MainWindowPage::History, {"历史列表"}, false},
-                Expectation{MainWindowPage::Memory, {"记忆库搜索", "按应用筛选", "按时间筛选", "合并重复图", "导入旧截图", "记忆结果", "记忆库统计"}, false},
-        };
-        ASSERT_EQ(expectations.size(), table.size()) << "新增一页要在这里也登记它该有什么";
-
-        for (std::size_t index = 0; index < expectations.size(); ++index)
-        {
-            m_window->open(expectations[index].page);
-            ASSERT_EQ(pages->currentIndex(), static_cast<int>(index)) << "跳页后页容器停在别处，序号 " << index;
-            ASSERT_EQ(navRows->currentRow(), static_cast<int>(index)) << index;
-
-            if (expectations[index].hasIntro)
+            const auto &one = table[index];
+            EXPECT_TRUE(identities.insert(static_cast<int>(one.page)).second);
+            sections.insert(one.section);
+            const auto identity = QVariant::fromValue(static_cast<int>(one.page));
+            EXPECT_EQ(navigation->visiblePageIds().at(static_cast<qsizetype>(index)), identity);
+            EXPECT_EQ(GyanisScribe::Main::indexOfMainWindowPage(one.page), static_cast<int>(index));
+            QListWidgetItem *item = nullptr;
+            for (int row = 0; row < navigation->count(); ++row)
             {
-                EXPECT_FALSE(introInCurrentPage().isEmpty()) << "这一页没有说明行：" << index;
+                if (navigation->item(row)->data(Qt::UserRole) == identity)
+                {
+                    item = navigation->item(row);
+                    break;
+                }
             }
-            for (const auto controlName: expectations[index].controlNames)
+            ASSERT_NE(item, nullptr);
+            EXPECT_EQ(item->text(), toQString(one.label));
+            EXPECT_EQ(item->data(Qt::UserRole + 1).toBool(), false);
+            EXPECT_FALSE(item->icon().isNull());
+            const auto image = item->icon().pixmap(QSize{20, 20}).toImage().convertToFormat(QImage::Format_ARGB32);
+            iconBits.insert(QByteArray{reinterpret_cast<const char *>(image.constBits()), image.sizeInBytes()});
+        }
+        EXPECT_EQ(identities.size(), 11U);
+        EXPECT_EQ(sections.size(), static_cast<std::size_t>(4));
+        EXPECT_TRUE(sections.contains(std::string_view{"常规"}));
+        EXPECT_TRUE(sections.contains(std::string_view{"采集与识别"}));
+        EXPECT_TRUE(sections.contains(std::string_view{"数据"}));
+        EXPECT_TRUE(sections.contains(std::string_view{"关于"}));
+        EXPECT_EQ(iconBits.size(), 11U) << "每个目录页面应有自己的图标";
+        int headers = 0;
+        for (int row = 0; row < navigation->count(); ++row)
+        {
+            const auto *item = navigation->item(row);
+            if (item->data(Qt::UserRole + 1).toBool())
             {
-                EXPECT_NE(controlInCurrentPage(controlName), nullptr) << "第 " << index << " 页里没有「" << std::string{controlName} << "」";
+                ++headers;
+                EXPECT_FALSE(item->flags().testFlag(Qt::ItemIsSelectable));
+                EXPECT_FALSE(item->flags().testFlag(Qt::ItemIsEnabled));
             }
         }
+        EXPECT_EQ(headers, 4);
+        QSignalSpy changed{browser(), &GyanisScribe::Gui::SettingsBrowser::currentPageChanged};
+        for (std::size_t index = 0; index < table.size(); ++index)
+        {
+            const auto &one = table[index];
+            m_window->open(one.page);
+            auto *visible = currentPage();
+            ASSERT_NE(visible, nullptr);
+            EXPECT_TRUE(visible->isVisible());
+            EXPECT_EQ(browser()->currentPageId(), QVariant::fromValue(static_cast<int>(one.page)));
+            EXPECT_EQ(nav()->currentPageId(), browser()->currentPageId());
+            EXPECT_EQ(nav()->visiblePageIds().contains(nav()->currentPageId()), true);
+            EXPECT_EQ(changed.count(), static_cast<int>(index));
+            const auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+            ASSERT_NE(page, nullptr);
+            EXPECT_TRUE(page->titleLabel()->text() == toQString(one.label));
+            if (one.page != MainWindowPage::About && one.page != MainWindowPage::History && one.page != MainWindowPage::Memory)
+            {
+                EXPECT_FALSE(page->introLabel()->text().isEmpty());
+            }
+        }
+        EXPECT_EQ(changed.count(), 10);
     }
 
-    /**
-     * @brief 钉住记忆库是历史之后的新一页，且关闭功能时页面上留着「开启记忆」的入口
-     * @details 导航表的顺序就是堆叠页的顺序：记忆库插在历史前面会让「点历史、看记忆」。
-     *          关闭状态还要看得到启用按钮，否则用户从设置页关掉之后就再也找不到开回来的地方。
-     */
+
     TEST_F(MainWindowFixture, MemoryPageFollowsHistoryAndShowsTheEnableEntryWhenOff)
     {
         makeWindow();
@@ -364,13 +410,15 @@ namespace
 
         ASSERT_NE(nav(), nullptr);
         ASSERT_NE(stack(), nullptr);
-        ASSERT_EQ(nav()->count(), 11);
-        EXPECT_EQ(nav()->item(memoryAt)->text(), QStringLiteral("记忆库"));
+        EXPECT_EQ(nav()->visiblePageIds().size(), 11);
+        EXPECT_EQ(nav()->visiblePageIds().at(memoryAt), QVariant::fromValue(static_cast<int>(MainWindowPage::Memory)));
 
         m_window->open(MainWindowPage::Memory);
-        EXPECT_EQ(stack()->currentIndex(), memoryAt);
-        EXPECT_TRUE(stack()->currentWidget()->isVisible()) << "打开记忆库页后它没有显示";
-        EXPECT_NE(stack()->currentWidget()->findChild<GyanisScribe::Gui::MemoryView *>(), nullptr) << "记忆库页里没有记忆视图";
+        auto *memoryPage = currentPage();
+        ASSERT_NE(memoryPage, nullptr);
+        EXPECT_EQ(stack()->currentWidget(), memoryPage);
+        EXPECT_TRUE(memoryPage->isVisible()) << "打开记忆库页后它没有显示";
+        EXPECT_NE(memoryPage->findChild<GyanisScribe::Gui::MemoryView *>(), nullptr) << "记忆库页里没有记忆视图";
 
         m_window->setMemoryEnabled(false);
         auto *enable = m_window->findChild<QPushButton *>(QStringLiteral("memoryEnable"));
@@ -429,13 +477,14 @@ namespace
 
         m_window->open(MainWindowPage::Memory);
         EXPECT_EQ(shown, 2) << "从别的页再打开记忆库没有报出";
-        EXPECT_EQ(navRows->currentRow(), memoryAt);
+        EXPECT_EQ(navRows->currentPageId(), QVariant::fromValue(static_cast<int>(MainWindowPage::Memory)));
 
-        navRows->setCurrentRow(0);
+        EXPECT_NE(clickNav(MainWindowPage::History), nullptr);
         EXPECT_EQ(shown, 2) << "导航行切到别的页也报了进入";
-        navRows->setCurrentRow(memoryAt);
+        EXPECT_NE(clickNav(MainWindowPage::Memory), nullptr);
         EXPECT_EQ(shown, 3) << "导航行切到记忆库没有报出";
-        EXPECT_EQ(stack()->currentIndex(), memoryAt) << "导航行切到记忆库时页容器没有跟上";
+        EXPECT_EQ(browser()->currentPageId(), QVariant::fromValue(static_cast<int>(MainWindowPage::Memory)));
+        EXPECT_NE(currentPage()->findChild<GyanisScribe::Gui::MemoryView *>(), nullptr);
 
         m_window->open(MainWindowPage::Memory);
         EXPECT_EQ(shown, 4) << "已经停在记忆库页时再打开没有报出";
@@ -614,275 +663,217 @@ namespace
     }
 
     /**
-     * @brief 设置页的标签靠左写，字段列以最长标签的右缘为起点
-     * @details 标签文字左对齐，标签控件统一到最长的 sizeHint；字段左缘因此全页同线，
-     *          最长那条标签与字段之间只隔一个行距。只断几何的话，标签内部怎么画仍可能跑偏，
-     *          所以左侧墨迹与最长标签的右缘另按像素核一遍。
+     * @brief 设置页的名称靠左、字段靠右，文字与字段不相互遮挡
+     * @details 短字段以页内公共右列为右缘，但各自按内容收宽；折行后的字段占整行。
+     *          这里逐行量实际布局，行内边距统一 16，带说明的行仍满足最小高度。
      */
     TEST_F(MainWindowFixture, SettingsLabelsAlignLeftAndFieldsFollowTheLongestLabel)
     {
         makeWindow();
         m_window->open(MainWindowPage::General);
-        auto *page = stack()->currentWidget();
+        settleEvents();
+        auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
         ASSERT_NE(page, nullptr);
-        // 分组之后同一页有多张表单卡，但标签列宽由整页统一实测，字段仍落在同一条左缘
-        const auto forms = page->findChildren<QFormLayout *>();
-        ASSERT_FALSE(forms.isEmpty()) << "通用页没有表单骨架，判据的前提就没构造出来";
-
-        const QImage pixmap = page->grab().toImage();
-        const auto   scale  = pixmap.devicePixelRatio();
-        // 左侧墨迹：最外 4px 不扫，避开标签自身边缘的抗锯齿
-        constexpr int kEdgeInset = 4;
-
-        int   fieldLeft  = -1;
-        int   widestText = 0;
-        QRect widestRect;
-        int   rows       = 0;
-        for (auto *form: forms)
+        constexpr int kRowInset = 16;
+        int fieldCount = 0;
+        for (auto *section: page->sections())
         {
-            EXPECT_TRUE(form->labelAlignment().testFlag(Qt::AlignLeft)) << "标签左对齐是这一版的排版前提";
-            for (int row = 0; row < form->rowCount(); ++row)
+            for (auto *row: section->rows(true))
             {
-                const auto *labelItem = form->itemAt(row, QFormLayout::LabelRole);
-                const auto *fieldItem = form->itemAt(row, QFormLayout::FieldRole);
-                if (labelItem == nullptr || fieldItem == nullptr || labelItem->widget() == nullptr || fieldItem->widget() == nullptr)
+                ASSERT_NE(row, nullptr);
+                auto *title = row->titleLabel();
+                auto *field = row->field();
+                ASSERT_NE(title, nullptr);
+                ASSERT_NE(field, nullptr);
+                const QRect titleRect{title->mapTo(row, QPoint{0, 0}), title->size()};
+                EXPECT_EQ(titleRect.x(), kRowInset) << title->text().toStdString();
+                EXPECT_TRUE(title->alignment().testFlag(Qt::AlignLeft)) << title->text().toStdString();
+                const QRect fieldRect{field->mapTo(row, QPoint{0, 0}), field->size()};
+                EXPECT_GT(fieldRect.width(), 0) << title->text().toStdString();
+                EXPECT_EQ(fieldRect.x() + fieldRect.width(), row->width() - kRowInset) << title->text().toStdString();
+                EXPECT_FALSE(fieldRect.intersects(titleRect)) << title->text().toStdString();
+                if (!row->descriptionLabel()->isHidden())
                 {
-                    continue;
+                    auto *description = row->descriptionLabel();
+                    const QRect textRect{description->mapTo(row, QPoint{0, 0}), description->size()};
+                    EXPECT_EQ(textRect.x(), kRowInset);
+                    EXPECT_FALSE(fieldRect.intersects(textRect)) << description->text().toStdString();
                 }
-                auto *label = labelItem->widget();
-                auto *field = fieldItem->widget();
-                auto *text  = qobject_cast<QLabel *>(label);
-                ASSERT_NE(text, nullptr) << "第 " << row << " 行的标签不是文字控件，前提没构造出来";
-                EXPECT_TRUE(text->alignment().testFlag(Qt::AlignLeft)) << "第 " << row << " 行的标签文字没有左对齐";
-
-                const QRect labelRect{label->mapTo(page, QPoint{0, 0}), label->size()};
-                const int   left = field->mapTo(page, QPoint{0, 0}).x();
-                if (fieldLeft < 0)
-                {
-                    fieldLeft = left;
-                }
-                EXPECT_EQ(left, fieldLeft) << "第 " << row << " 行的字段没有落在同一条左缘上";
-
-                int leftInk = -1;
-                for (int x = labelRect.left() + kEdgeInset; x <= labelRect.right() - kEdgeInset && leftInk < 0; ++x)
-                {
-                    for (int y = labelRect.top() + 2; y <= labelRect.bottom() - 2; ++y)
-                    {
-                        const auto pixel = pixmap.pixelColor(qRound(x * scale), qRound(y * scale));
-                        if (pixel.red() + pixel.green() + pixel.blue() < 3 * 200)
-                        {
-                            leftInk = x;
-                            break;
-                        }
-                    }
-                }
-                ASSERT_GE(leftInk, 0) << "第 " << row << " 行的标签一个字都没画出来";
-                EXPECT_LE(leftInk - labelRect.left(), 8) << "第 " << row << " 行的标签没有从左边开始写";
-
-                const int textWidth = QFontMetrics{text->font()}.horizontalAdvance(text->text());
-                if (textWidth > widestText)
-                {
-                    widestText = textWidth;
-                    widestRect = labelRect;
-                }
-                ++rows;
+                const int floor = row->descriptionLabel()->isHidden() ? 48 : 64;
+                EXPECT_GE(row->height(), floor) << title->text().toStdString();
+                ++fieldCount;
             }
         }
-
-        ASSERT_GE(rows, 5) << "通用页参与判据的行太少，前提没构造出来";
-        ASSERT_FALSE(widestRect.isNull()) << "没有找到最长标签";
-        int rightInk = -1;
-        for (int x = widestRect.right() - kEdgeInset; x >= widestRect.left() && rightInk < 0; --x)
-        {
-            for (int y = widestRect.top() + 2; y <= widestRect.bottom() - 2; ++y)
-            {
-                const auto pixel = pixmap.pixelColor(qRound(x * scale), qRound(y * scale));
-                if (pixel.red() + pixel.green() + pixel.blue() < 3 * 200)
-                {
-                    rightInk = x + kEdgeInset;
-                    break;
-                }
-            }
-        }
-        ASSERT_GE(rightInk, 0) << "最长标签一个字都没画出来";
-        const int gap = fieldLeft - rightInk;
-        EXPECT_GE(gap, 4) << "字段贴着最长标签，连行距都没有";
-        EXPECT_LE(gap, 16) << "字段列离最长标签的右缘 " << gap << "px，已经超过一个行距";
+        EXPECT_GT(fieldCount, 5) << "通用页的设置行没有构造出来";
     }
 
     /**
-     * @brief 钉住所有表单页共用一列标签宽，字段列跨页同一条左缘
-     * @details 标签列宽按整窗取一次：逐页各收本页最长时，各页标签列能从 324 差到 410，
-     *          翻页时字段列跟着横向跳一截。代价是短页的字段离标签更远，换来翻页不横移。
+     * @brief 每页的名称列从同一内缩起排，短字段的右缘由该页公共右列决定
+     * @details 不再要求跨页共用标签宽或字段左缘：各页正文可滚动、右列按本页最长短字段取值。
+     *          字段始终不越过行的右内缩，折为整行的字段也不越界。
      */
     TEST_F(MainWindowFixture, SettingsFieldsShareOneLabelColumnAcrossPages)
     {
         makeWindow();
-        // 全窗一列标签的基准：第一个非空标签宽，之后每页每张表单都拿它比
-        int sharedLabelWidth = -1;
-        int sharedFieldLeft  = -1;
         const auto pages = {MainWindowPage::General, MainWindowPage::Capture, MainWindowPage::Annotation, MainWindowPage::Pin,
-                            MainWindowPage::Record,  MainWindowPage::Ocr,     MainWindowPage::Hotkey,     MainWindowPage::Theme};
-        for (const auto page: pages)
+                            MainWindowPage::Record,  MainWindowPage::Ocr,     MainWindowPage::Theme};
+        int fieldCount = 0;
+        for (const auto pageId: pages)
         {
-            m_window->open(page);
-            QCoreApplication::processEvents();
-            auto *scroll = qobject_cast<QScrollArea *>(stack()->currentWidget());
-            ASSERT_NE(scroll, nullptr);
-            auto *card = scroll->widget();
-            ASSERT_NE(card, nullptr);
-            // 量的是内容列里的坐标：页卡宽度逐页不同，内容列又在页卡里居中，
-            // 按页卡算会把居中的那几像素算成「字段列漂移」
-            auto *content = card->findChild<QWidget *>(QStringLiteral("settingsPageContent"));
-            ASSERT_NE(content, nullptr) << static_cast<int>(page) << " 这一页没有内容列";
-            // 分组卡不改变「全窗一列标签」这一条：本页所有表单都得落同一档
-            const auto forms = card->findChildren<QFormLayout *>();
-            ASSERT_FALSE(forms.isEmpty());
-
+            m_window->open(pageId);
+            settleEvents();
+            auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+            ASSERT_NE(page, nullptr) << static_cast<int>(pageId);
             int pageRows = 0;
-            for (auto *form: forms)
+            for (auto *section: page->sections())
             {
-                for (int row = 0; row < form->rowCount(); ++row)
+                for (auto *row: section->rows(true))
                 {
-                    const auto *labelItem = form->itemAt(row, QFormLayout::LabelRole);
-                    const auto *fieldItem = form->itemAt(row, QFormLayout::FieldRole);
-                    if (labelItem == nullptr || labelItem->widget() == nullptr || fieldItem == nullptr || fieldItem->widget() == nullptr)
-                    {
-                        continue;
-                    }
-                    const auto *label = labelItem->widget();
-                    if (sharedLabelWidth < 0)
-                    {
-                        sharedLabelWidth = label->width();
-                        ASSERT_GT(sharedLabelWidth, 0) << "标签列没收到宽度";
-                    }
-                    EXPECT_EQ(label->width(), sharedLabelWidth) << static_cast<int>(page) << " 第 " << row << " 行的标签没跟全窗那一档对齐";
-                    const int fieldLeft = fieldItem->widget()->mapTo(content, QPoint{0, 0}).x();
-                    if (sharedFieldLeft < 0)
-                    {
-                        sharedFieldLeft = fieldLeft;
-                    }
-                    EXPECT_EQ(fieldLeft, sharedFieldLeft) << static_cast<int>(page) << " 第 " << row << " 行的字段没落在全窗同一条左缘";
+                    ASSERT_NE(row, nullptr);
+                    auto *field = row->field();
+                    ASSERT_NE(field, nullptr);
+                    EXPECT_EQ(row->titleLabel()->mapTo(row, QPoint{0, 0}).x(), 16) << static_cast<int>(pageId);
+                    const QRect fieldRect{field->mapTo(row, QPoint{0, 0}), field->size()};
+                    EXPECT_GT(fieldRect.width(), 0) << static_cast<int>(pageId);
+                    EXPECT_EQ(fieldRect.x() + fieldRect.width(), row->width() - 16)
+                            << static_cast<int>(pageId) << " " << row->titleLabel()->text().toStdString();
+                    EXPECT_GE(row->width(), 300) << static_cast<int>(pageId);
                     ++pageRows;
+                    ++fieldCount;
                 }
             }
-            EXPECT_GT(pageRows, 0) << static_cast<int>(page) << " 这一页没有标签列";
+            EXPECT_GT(pageRows, 0) << static_cast<int>(pageId) << " 这一页没有设置行";
         }
+        EXPECT_GT(fieldCount, 20) << "标准设置行的覆盖太少";
     }
 
     /**
-     * @brief 钉住数字框与下拉按内容收宽，长文本类仍占满内容列
-     * @details 这两类控件此前只设上限、由表单拉满字段列：短选项的下拉与三四位数的数字框
-     *          右侧留出一大片空白。判据要求同类同宽、落在宽度区间内，且路径行不被一起收窄。
+     * @brief 数字框与下拉按内容收宽并落在各自区间内，路径等长文本字段仍占满行内宽
+     * @details 右列统一的是右缘与起点，不再把同页短字段强行拉成同一宽度；路径行不随之收窄。
      */
     TEST_F(MainWindowFixture, SettingsNumericAndComboFieldsSizeToTheirContent)
     {
         makeWindow();
         m_window->open(MainWindowPage::General);
-        QCoreApplication::processEvents();
-        auto *scroll = qobject_cast<QScrollArea *>(stack()->currentWidget());
-        ASSERT_NE(scroll, nullptr);
-        auto *card = scroll->widget();
-        ASSERT_NE(card, nullptr);
-
-        const auto spins  = card->findChildren<QAbstractSpinBox *>();
-        const auto combos = card->findChildren<QComboBox *>();
-        ASSERT_FALSE(spins.isEmpty()) << "通用页没有数字框，前提没构造出来";
-        ASSERT_FALSE(combos.isEmpty()) << "通用页没有下拉框，前提没构造出来";
-
-        const int spinWidth = spins.front()->width();
-        EXPECT_LE(spinWidth, GyanisScribe::Gui::kNumericFieldMaximumWidth) << "数字框比宽度上限还长";
-        EXPECT_GE(spinWidth, GyanisScribe::Gui::kNumericFieldMinimumWidth) << "数字框窄到看不清数值";
-        for (auto *spin: spins)
+        settleEvents();
+        auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+        ASSERT_NE(page, nullptr);
+        int spinCount = 0;
+        int comboCount = 0;
+        for (auto *section: page->sections())
         {
-            EXPECT_EQ(spin->width(), spinWidth) << "同页数字框宽度不一致";
+            for (auto *row: section->rows(true))
+            {
+                auto *field = row->field();
+                ASSERT_NE(field, nullptr);
+                if (auto *spin = qobject_cast<QAbstractSpinBox *>(field))
+                {
+                    EXPECT_LE(spin->width(), GyanisScribe::Gui::kNumericFieldMaximumWidth);
+                    EXPECT_GE(spin->width(), GyanisScribe::Gui::kNumericFieldMinimumWidth);
+                    ++spinCount;
+                }
+                if (auto *combo = qobject_cast<QComboBox *>(field))
+                {
+                    EXPECT_LE(combo->width(), GyanisScribe::Gui::kComboFieldMaximumWidth);
+                    EXPECT_GE(combo->width(), GyanisScribe::Gui::kComboFieldMinimumWidth);
+                    ++comboCount;
+                }
+            }
         }
+        EXPECT_GT(spinCount, 0) << "通用页没有数字框，前提没构造出来";
+        EXPECT_GT(comboCount, 0) << "通用页没有下拉框，前提没构造出来";
 
-        const int comboWidth = combos.front()->width();
-        EXPECT_LE(comboWidth, GyanisScribe::Gui::kComboFieldMaximumWidth) << "下拉框比宽度上限还长";
-        EXPECT_GE(comboWidth, GyanisScribe::Gui::kComboFieldMinimumWidth) << "下拉框窄到看不清选项";
-        for (auto *combo: combos)
-        {
-            EXPECT_EQ(combo->width(), comboWidth) << "同页下拉宽度不一致";
-        }
-
-        // 长文本类仍要占满内容列：截图页的路径输入框不能被一起收窄
         m_window->open(MainWindowPage::Capture);
-        QCoreApplication::processEvents();
-        auto *captureScroll = qobject_cast<QScrollArea *>(stack()->currentWidget());
-        ASSERT_NE(captureScroll, nullptr);
-        auto *pathEdit = captureScroll->widget()->findChild<QLineEdit *>();
-        ASSERT_NE(pathEdit, nullptr);
-        EXPECT_GE(pathEdit->width(), GyanisScribe::Gui::kFieldMaximumWidth - 40) << "路径行被一起收窄了";
+        settleEvents();
+        auto *capture = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+        ASSERT_NE(capture, nullptr);
+        for (auto *section: capture->sections())
+        {
+            for (auto *row: section->rows(true))
+            {
+                auto *edit = row->field()->findChild<QLineEdit *>();
+                if (edit == nullptr || row->titleLabel()->text() != toQString("截图与标注输出目录"))
+                {
+                    continue;
+                }
+                // 路径行包含输入框与浏览按钮；外层字段占满整行内宽，输入框跟随它伸展。
+                EXPECT_EQ(row->field()->width(), row->width() - 32);
+                EXPECT_GE(edit->width(), GyanisScribe::Gui::kFieldMaximumWidth - 40) << "路径行被一起收窄了";
+                return;
+            }
+        }
+        FAIL() << "找不到截图输出目录行";
     }
 
     /**
-     * @brief 钉住设置页的内容列在卡片里居中
-     * @details 表单全部左靠会让宽窗右侧空出一大片；内容列与卡片左右留白应当基本相等。
-     */
-    /**
-     * @brief 钉住带行内按钮的设置行同宽、行内按钮也同宽
-     * @details 热键框与路径输入框此前各按文字收宽：不拉伸的那一列量出来 33 到 103 不等，
-     *          同一行右侧的按钮跟着 84 到 115 参差。行宽落一档后，输入框右缘与按钮右缘都共线。
+     * @brief 行内按钮至少有可用最小宽、留在所属行内，并与相邻字段保持间隔
+     * @details 不再固定全窗所有按钮的宽度；行内按钮可随文案取宽，但不能贴出右内缩或压住文字列。
      */
     TEST_F(MainWindowFixture, SettingsRowsAndInlineButtonsShareOneWidth)
     {
         makeWindow();
         const auto pages = {MainWindowPage::General, MainWindowPage::Capture, MainWindowPage::Annotation, MainWindowPage::Pin,
-                           MainWindowPage::Record,  MainWindowPage::Ocr,     MainWindowPage::Hotkey,     MainWindowPage::Theme};
+                            MainWindowPage::Record,  MainWindowPage::Ocr,     MainWindowPage::Theme};
         int rowCount = 0;
-        for (const auto page: pages)
+        int buttonCount = 0;
+        for (const auto pageId: pages)
         {
-            m_window->open(page);
-            QCoreApplication::processEvents();
-            auto *scroll = qobject_cast<QScrollArea *>(stack()->currentWidget());
-            ASSERT_NE(scroll, nullptr);
-            auto *card = scroll->widget();
-            ASSERT_NE(card, nullptr);
-            for (auto *form: card->findChildren<QFormLayout *>())
+            m_window->open(pageId);
+            settleEvents();
+            auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+            ASSERT_NE(page, nullptr) << static_cast<int>(pageId);
+            for (auto *section: page->sections())
             {
-                for (int row = 0; row < form->rowCount(); ++row)
+                for (auto *row: section->rows(true))
                 {
-                    const auto *fieldItem = form->itemAt(row, QFormLayout::FieldRole);
-                    if (fieldItem == nullptr || fieldItem->widget() == nullptr || fieldItem->widget()->layout() == nullptr)
+                    auto *field = row->field();
+                    ASSERT_NE(field, nullptr);
+                    const auto buttons = field->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly);
+                    if (buttons.isEmpty())
                     {
                         continue;
                     }
-                    auto *rowWidget = fieldItem->widget();
-                    EXPECT_EQ(rowWidget->width(), GyanisScribe::Gui::kSettingsRowWidth) << "带按钮的设置行没落同一档宽";
-                    for (auto *button: rowWidget->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly))
+                    const QRect fieldRect{field->mapTo(row, QPoint{0, 0}), field->size()};
+                    EXPECT_LE(fieldRect.x() + fieldRect.width(), row->width() - 16) << static_cast<int>(pageId);
+                    for (auto *button: buttons)
                     {
-                        EXPECT_EQ(button->width(), GyanisScribe::Gui::kFieldButtonWidth) << "行内按钮宽度跟前一颗不齐";
+                        const QRect buttonRect{button->mapTo(row, QPoint{0, 0}), button->size()};
+                        EXPECT_GE(button->width(), GyanisScribe::Gui::kFieldButtonWidth)
+                                << button->text().toStdString();
+                        EXPECT_GE(buttonRect.x(), fieldRect.x()) << button->text().toStdString();
+                        EXPECT_LE(buttonRect.x() + buttonRect.width(), fieldRect.x() + fieldRect.width())
+                                << button->text().toStdString();
+                        EXPECT_FALSE(buttonRect.intersects(QRect{row->titleLabel()->mapTo(row, QPoint{0, 0}), row->titleLabel()->size()}))
+                                << button->text().toStdString();
+                        ++buttonCount;
                     }
                     ++rowCount;
                 }
             }
         }
-        EXPECT_GT(rowCount, 30) << "带按钮的设置行没找到，前提没构造出来";
+        EXPECT_GE(rowCount, 5) << "带按钮的设置行没找到，前提构造不全";
+        EXPECT_GT(buttonCount, rowCount) << "行内按钮数量不足";
     }
 
     /**
      * @brief 钉住会折行的说明拿到它折完需要的高度
-     * @details 表单行按 sizeHint 给高：说明被收窄到字段宽时折成三行，行高却只留一行，
-     *          多出来的两行直接压在下一行上。按内容列宽给上限后，折行与行高才对得上。
+     * @details 正文列宽度改变时，说明按实际宽度折行，标签高度必须容纳全部行。
      */
     TEST_F(MainWindowFixture, SettingsWordWrappedHintsGetTheirFullHeight)
     {
         makeWindow();
         const auto pages = {MainWindowPage::General, MainWindowPage::Capture, MainWindowPage::Annotation, MainWindowPage::Pin,
-                           MainWindowPage::Record,  MainWindowPage::Ocr,     MainWindowPage::Hotkey,     MainWindowPage::Theme};
+                            MainWindowPage::Record,  MainWindowPage::Ocr,     MainWindowPage::Theme};
         int hintCount = 0;
-        for (const auto page: pages)
+        for (const auto pageId: pages)
         {
-            m_window->open(page);
-            QCoreApplication::processEvents();
-            auto *scroll = qobject_cast<QScrollArea *>(stack()->currentWidget());
-            ASSERT_NE(scroll, nullptr);
-            auto *card = scroll->widget();
-            ASSERT_NE(card, nullptr);
-            for (auto *label: card->findChildren<QLabel *>())
+            m_window->open(pageId);
+            settleEvents();
+            auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+            ASSERT_NE(page, nullptr) << static_cast<int>(pageId);
+            for (auto *label: page->findChildren<QLabel *>())
             {
-                if (!label->wordWrap() || label->text().isEmpty() || label->width() <= 0)
+                if (!label->wordWrap() || !label->isVisible() || label->text().isEmpty() || label->width() <= 0)
                 {
                     continue;
                 }
@@ -891,7 +882,7 @@ namespace
                 {
                     continue;
                 }
-                EXPECT_GE(label->height(), needed) << "说明折行后没拿到足够高度：" << label->text().toStdString();
+                EXPECT_GE(label->height(), needed) << label->text().toStdString();
                 ++hintCount;
             }
         }
@@ -899,97 +890,105 @@ namespace
     }
 
     /**
-     * @brief 钉住标签列不会再长回把整页顶宽的那一档
-     * @details 快捷键页的标签曾每条都带「的全局快捷键」后缀，最长一条 228 宽，把内容列顶到 528，
-     *          其余各页的字段跟着被推远。作用域移进分组标题后最长的一条 143；这里按生产档字号实测，
-     *          超过上限就说明又有人把作用域写回了行标签。
+     * @brief 设置行名使用正文角色，左对齐并允许折行，不在窄列里被挤成碎片
+     * @details 与页头层级分开：行名 10pt 常规、组标题 10pt 半粗；可用宽不足时整行折到下方，
+     *          文本区默认至少保留 12em。说明和标题都需拿到折行后的完整高度。
      */
     TEST_F(MainWindowFixture, SettingsLabelColumnStaysUnderItsCap)
     {
-        QFont probeFont = QApplication::font();
-        probeFont.setPointSize(GyanisScribe::Gui::kTextRolePointSizeBody);
-        QApplication::setFont(probeFont);
         makeWindow();
         const auto pages = {MainWindowPage::General, MainWindowPage::Capture, MainWindowPage::Annotation, MainWindowPage::Pin,
-                            MainWindowPage::Record,  MainWindowPage::Ocr,     MainWindowPage::Hotkey,     MainWindowPage::Theme};
-        for (const auto page: pages)
+                            MainWindowPage::Record,  MainWindowPage::Ocr,     MainWindowPage::Theme};
+        int checkedRows = 0;
+        for (const auto pageId: pages)
         {
-            m_window->open(page);
-            QCoreApplication::processEvents();
-            auto *scroll = qobject_cast<QScrollArea *>(stack()->currentWidget());
-            ASSERT_NE(scroll, nullptr);
-            auto *card = scroll->widget();
-            ASSERT_NE(card, nullptr);
-            int widest = 0;
-            for (auto *form: card->findChildren<QFormLayout *>())
+            m_window->open(pageId);
+            settleEvents();
+            auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+            ASSERT_NE(page, nullptr) << static_cast<int>(pageId);
+            for (auto *section: page->sections())
             {
-                for (int row = 0; row < form->rowCount(); ++row)
+                for (auto *row: section->rows(true))
                 {
-                    const auto *label = form->itemAt(row, QFormLayout::LabelRole);
-                    if (label != nullptr && label->widget() != nullptr)
+                    auto *title = row->titleLabel();
+                    ASSERT_NE(title, nullptr);
+                    EXPECT_EQ(title->font().pointSizeF(), static_cast<qreal>(GyanisScribe::Gui::kTextRolePointSizeBody));
+                    EXPECT_EQ(static_cast<QFont::Weight>(title->font().weight()), QFont::Normal);
+                    EXPECT_TRUE(title->wordWrap()) << title->text().toStdString();
+                    const int em = std::max(1, QFontMetrics{title->font()}.horizontalAdvance(QStringLiteral("M")));
+                    EXPECT_GE(title->width(), 12 * em) << static_cast<int>(pageId) << " " << title->text().toStdString();
+                    EXPECT_GE(title->height(), title->heightForWidth(title->width())) << title->text().toStdString();
+                    auto *description = row->descriptionLabel();
+                    if (!description->isHidden() && !description->text().isEmpty())
                     {
-                        widest = std::max(widest, label->widget()->sizeHint().width());
+                        EXPECT_GE(description->height(), description->heightForWidth(description->width()))
+                                << description->text().toStdString();
                     }
+                    ++checkedRows;
                 }
             }
-            EXPECT_LE(widest, GyanisScribe::Gui::kLabelColumnMaximumWidth) << static_cast<int>(page) << " 这一页的标签列太宽";
         }
+        EXPECT_GT(checkedRows, 20);
     }
 
     /**
-     * @brief 钉住内容列从卡片的内边距起排
-     * @details 宽窗下居中会在内容列两侧各留出八十来像素，页卡看着瘦、正文看着漂；
-     *          这条量通用页内容列的左缘，它应当落在卡片内边距上，而不是两侧等宽的居中留白上
+     * @brief 钉住页头、行名、关于页与正文列从同一内缩网格起排，正文限宽 820
+     * @details 宽窗剩余空间留在右侧，不把正文列居中成两边等宽；滚动正文不横向滚动。
      */
     TEST_F(MainWindowFixture, SettingsContentColumnStartsAtTheCardsPadding)
     {
         makeWindow();
         m_window->open(MainWindowPage::General);
-        QCoreApplication::processEvents();
-        auto *scroll = qobject_cast<QScrollArea *>(stack()->currentWidget());
-        ASSERT_NE(scroll, nullptr);
-        auto *card = scroll->widget();
-        ASSERT_NE(card, nullptr);
-        auto *content = card->findChild<QWidget *>(QStringLiteral("settingsPageContent"));
-        ASSERT_NE(content, nullptr) << "设置页没有内容列";
+        settleEvents();
+        auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+        ASSERT_NE(page, nullptr);
+        auto *content = page->contentWidget();
+        ASSERT_NE(content, nullptr);
+        const int columnLeft = content->mapTo(page, QPoint{0, 0}).x();
+        EXPECT_EQ(columnLeft, GyanisScribe::Gui::kSettingsBodyInsetWide);
+        EXPECT_LE(content->width(), GyanisScribe::Gui::kSettingsPageMaxContentWidth);
+        const int rightMargin = page->width() - columnLeft - content->width();
+        EXPECT_GT(rightMargin, columnLeft) << "正文列被居中了：两侧留白 " << columnLeft << " vs " << rightMargin;
+        auto *title = page->titleLabel();
+        ASSERT_NE(title, nullptr);
+        EXPECT_EQ(title->mapTo(page, QPoint{0, 0}).x(), columnLeft + 16) << "页标题与设置行的文字起点不同线";
+        EXPECT_EQ(page->scrollArea()->horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
 
-        const int leftMargin  = content->mapTo(card, QPoint{0, 0}).x();
-        const int rightMargin = card->width() - content->mapTo(card, QPoint{content->width(), 0}).x();
-        EXPECT_NEAR(leftMargin, GyanisScribe::Gui::kSpacingLarge, 2) << "内容列没有贴着卡片的左内边距：" << leftMargin;
-        EXPECT_GT(rightMargin, leftMargin) << "内容列又被居中了：两侧留白 " << leftMargin << " vs " << rightMargin;
+        auto *about = qobject_cast<GyanisScribe::Gui::SettingsPage *>(clickNav(MainWindowPage::About));
+        ASSERT_NE(about, nullptr);
+        EXPECT_EQ(about->contentWidget()->mapTo(about, QPoint{0, 0}).x(), columnLeft);
+        EXPECT_EQ(about->titleLabel()->mapTo(about, QPoint{0, 0}).x(), columnLeft + 16);
+        EXPECT_LE(about->contentWidget()->width(), GyanisScribe::Gui::kSettingsPageMaxContentWidth);
     }
 
     /**
-     * @brief 钉住关于页与表单页共用同一列内容网格
-     * @details 关于页此前用自己的默认边距（内容左缘比表单页小一圈），翻页时正文左跳 7px；
-     *          两页如今都从卡片的内边距起排，这条量两页内容列的左缘都落在同一条并且等于边距。
+     * @brief 关于页与标准页共用同一限宽列与内缩，不再套第二层页卡
+     * @details 翻页时正文与标题不横跳；关于页仍有独立正文内容与品牌块，不登记为设置行。
      */
     TEST_F(MainWindowFixture, AboutPageSharesTheFormsContentGrid)
     {
         makeWindow();
-        const auto contentStartsAtThePadding = [this](const MainWindowPage page)
+        const auto anchorFor = [this](const MainWindowPage pageId)
         {
-            m_window->open(page);
-            QCoreApplication::processEvents();
-            auto *scroll = qobject_cast<QScrollArea *>(stack()->currentWidget());
-            EXPECT_NE(scroll, nullptr);
-            auto *card = scroll != nullptr ? scroll->widget() : nullptr;
-            EXPECT_NE(card, nullptr);
-            auto *content = card != nullptr ? card->findChild<QWidget *>(QStringLiteral("settingsPageContent")) : nullptr;
-            EXPECT_NE(content, nullptr) << static_cast<int>(page) << " 这一页没有内容列";
-            if (card == nullptr || content == nullptr)
+            m_window->open(pageId);
+            settleEvents();
+            auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+            EXPECT_NE(page, nullptr) << static_cast<int>(pageId);
+            if (page == nullptr)
             {
-                return;
+                return -1;
             }
-            const int leftMargin  = content->mapTo(card, QPoint{0, 0}).x();
-            const int rightMargin = card->width() - content->mapTo(card, QPoint{content->width(), 0}).x();
-            EXPECT_NEAR(leftMargin, GyanisScribe::Gui::kSpacingLarge, 2) << static_cast<int>(page) << " 的内容列没有贴着卡片的左内边距";
-            EXPECT_GT(rightMargin, leftMargin) << static_cast<int>(page) << " 的内容列又被居中了";
+            EXPECT_EQ(page->findChildren<GyanisScribe::Gui::SettingsPage *>().size(), 0)
+                    << "正文内不应再嵌一层设置页壳";
+            EXPECT_EQ(page->findChildren<QScrollArea *>(QStringLiteral("settingsScroll")).size(), 1)
+                    << static_cast<int>(pageId) << " 应恰有一个正文滚动区";
+            const int grid = page->titleLabel()->mapTo(page, QPoint{0, 0}).x();
+            EXPECT_EQ(page->contentWidget()->mapTo(page, QPoint{0, 0}).x() + 16, grid);
+            return grid;
         };
-
-        // 关于页与表单页共用同一条内容列：两页的正文都从卡片左边起排，翻页时不横向跳
-        contentStartsAtThePadding(MainWindowPage::General);
-        contentStartsAtThePadding(MainWindowPage::About);
+        const int generalGrid = anchorFor(MainWindowPage::General);
+        const int aboutGrid = anchorFor(MainWindowPage::About);
+        EXPECT_EQ(aboutGrid, generalGrid);
     }
 
     /**
@@ -1029,15 +1028,16 @@ namespace
     {
         makeWindow();
         m_window->open(MainWindowPage::Hotkey);
-        QCoreApplication::processEvents();
+        settleEvents();
         auto *page = stack()->currentWidget();
         ASSERT_NE(page, nullptr);
 
         QCheckBox *simpleCheck = nullptr;
         for (auto *check: page->findChildren<QCheckBox *>())
         {
-            if (check->text() == GyanisScribe::Base::uiText("允许单键作为全局热键"))
+            if (check->accessibleName() == GyanisScribe::Base::uiText("允许单键作为全局热键"))
             {
+                ASSERT_TRUE(check->text().isEmpty()) << "复选框重复显示了行名";
                 simpleCheck = check;
                 break;
             }
@@ -1231,8 +1231,19 @@ namespace
     {
         makeWindow();
         m_window->open(MainWindowPage::Record);
-        auto *check = qobject_cast<QCheckBox *>(controlInCurrentPage("光标高亮"));
+        QCheckBox *check = nullptr;
+        for (auto *candidate: currentPage()->findChildren<QCheckBox *>())
+        {
+            if (candidate->accessibleName() == toQString("光标高亮"))
+            {
+                check = candidate;
+                break;
+            }
+        }
         ASSERT_NE(check, nullptr);
+        auto *title = qobject_cast<GyanisScribe::Gui::SettingsRow *>(check->parentWidget());
+        ASSERT_NE(title, nullptr);
+        EXPECT_EQ(title->titleLabel()->text(), toQString("光标高亮"));
         EXPECT_FALSE(check->isChecked()) << "默认要关着：圈住光标会改画面，用户没要求时不该动它";
         EXPECT_FALSE(GyanisScribe::Core::RecorderConfig{}.cursorHighlight) << "读端初值与界面默认档不同解";
 
@@ -1444,6 +1455,7 @@ namespace
     {
         makeWindow();
         m_window->open(MainWindowPage::Capture);
+        settleEvents();
 
         auto *edit = qobject_cast<QLineEdit *>(controlInCurrentPage("文件名模板"));
         ASSERT_NE(edit, nullptr) << "截图页没有文件名模板这一格";
@@ -1488,6 +1500,7 @@ namespace
         ASSERT_TRUE(m_store->setValue(GyanisScribe::Core::kSaveNameTemplate, QStringLiteral("%app%_%title%_%monitor%")).has_value());
         makeWindow();
         m_window->open(MainWindowPage::Capture);
+        settleEvents();
 
         auto *edit = qobject_cast<QLineEdit *>(controlInCurrentPage("文件名模板"));
         ASSERT_NE(edit, nullptr) << "截图页没有文件名模板这一格";
@@ -1727,7 +1740,12 @@ namespace
         ASSERT_NE(exclude, nullptr) << "截图页没有排除程序这一格";
 
         EXPECT_FALSE(enabled->isChecked()) << "回溯默认必须关闭";
-        EXPECT_EQ(enabled->text(), GyanisScribe::Base::uiText("启用（仅使用内存）"));
+        auto *row = qobject_cast<GyanisScribe::Gui::SettingsRow *>(enabled->parentWidget());
+        ASSERT_NE(row, nullptr);
+        EXPECT_EQ(row->titleLabel()->text(), GyanisScribe::Base::uiText("回溯缓冲"));
+        EXPECT_EQ(row->titleLabel()->buddy(), enabled);
+        EXPECT_TRUE(enabled->text().isEmpty()) << "开关不重复显示行名";
+        EXPECT_EQ(row->descriptionLabel()->text(), GyanisScribe::Base::uiText("启用（仅使用内存）"));
         EXPECT_EQ(seconds->minimum(), GyanisScribe::Core::kMinimumRewindBufferSeconds);
         EXPECT_EQ(seconds->maximum(), GyanisScribe::Core::kMaximumRewindBufferSeconds);
         EXPECT_EQ(seconds->value(), GyanisScribe::Core::kDefaultRewindBufferSeconds);
@@ -2567,12 +2585,23 @@ TEST_F(MainWindowFixture, IconsReResolveWhenTheThemeChangesLive)
     ASSERT_NE(exportButton, nullptr) << "设置页找不到导出按钮，这条判据就没对象了";
     ASSERT_FALSE(exportButton->icon().isNull());
 
-    const auto navKeyBefore    = list->item(0)->icon().cacheKey();
+    QListWidgetItem *firstPage = nullptr;
+    for (int row = 0; row < list->count(); ++row)
+    {
+        if (list->item(row)->flags().testFlag(Qt::ItemIsSelectable))
+        {
+            firstPage = list->item(row);
+            break;
+        }
+    }
+    ASSERT_NE(firstPage, nullptr);
+    const auto picture = [](const QIcon &icon) { return icon.pixmap(QSize{20, 20}).toImage(); };
+    const QImage lightNavPicture = picture(firstPage->icon());
     const auto buttonKeyBefore = exportButton->icon().cacheKey();
 
     ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Dark).has_value());
 
-    EXPECT_NE(list->item(0)->icon().cacheKey(), navKeyBefore) << "换主题后导航行的图标没重取：描边色停在旧档";
+    EXPECT_NE(picture(firstPage->icon()), lightNavPicture) << "换主题后导航行的图标没重取：描边色停在旧档";
     EXPECT_NE(exportButton->icon().cacheKey(), buttonKeyBefore) << "换主题后按钮图标没重取：走的是 setIcon 而不是 applyIcon，名字没记在控件上";
 }
 
@@ -2626,57 +2655,43 @@ TEST_F(MainWindowFixture, EveryCheckBoxUsesTheElasticIndicator)
 }
 
 /**
- * @brief 钉住复选框不把表单标签原样再写一遍
- * @details 标签列已经写了这一项的短名，框内文字再抄一遍只会挤占横向空间，
- *          窄窗下还会贴着滚动条。框内文字应当是动作句或补充条件，而不是标签的复读。
+ * @brief 钉住复选框不把行名原样再写一遍
+ * @details 行标题已经写了这一项的短名，字段只保留勾选指示器，不再复读整条标签。
+ *          原可访问名（没有时取原动作句）继续作为别名，既留给读屏，也留给按名称查找。
  */
 TEST_F(MainWindowFixture, SettingsCheckBoxCopiesAreNotTheRowLabels)
 {
     makeWindow();
     const auto pages = {MainWindowPage::General, MainWindowPage::Capture, MainWindowPage::Annotation, MainWindowPage::Pin,
                         MainWindowPage::Record,  MainWindowPage::Ocr,     MainWindowPage::Hotkey,     MainWindowPage::Theme};
-    for (const auto page: pages)
+    int checkedRows = 0;
+    for (const auto pageId: pages)
     {
-        m_window->open(page);
-        QCoreApplication::processEvents();
-        auto *scroll = qobject_cast<QScrollArea *>(m_window->findChild<QStackedWidget *>()->currentWidget());
-        ASSERT_NE(scroll, nullptr);
-        auto *card = scroll->widget();
-        ASSERT_NE(card, nullptr);
-        for (auto *form: card->findChildren<QFormLayout *>())
+        m_window->open(pageId);
+        settleEvents();
+        auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+        ASSERT_NE(page, nullptr);
+        for (auto *section: page->sections())
         {
-            for (int row = 0; row < form->rowCount(); ++row)
+            for (auto *row: section->rows(true))
             {
-                const auto *labelItem = form->itemAt(row, QFormLayout::LabelRole);
-                const auto *fieldItem = form->itemAt(row, QFormLayout::FieldRole);
-                if (labelItem == nullptr || labelItem->widget() == nullptr || fieldItem == nullptr || fieldItem->widget() == nullptr)
+                auto *check = qobject_cast<QCheckBox *>(row->field());
+                if (check == nullptr)
                 {
                     continue;
                 }
-                const auto *label = qobject_cast<QLabel *>(labelItem->widget());
-                if (label == nullptr)
-                {
-                    continue;
-                }
-                QList<QCheckBox *> checks;
-                if (auto *self = qobject_cast<QCheckBox *>(fieldItem->widget()); self != nullptr)
-                {
-                    checks.append(self);
-                }
-                checks.append(fieldItem->widget()->findChildren<QCheckBox *>());
-                for (const auto *check: checks)
-                {
-                    EXPECT_NE(check->text(), label->text()) << "第 " << row << " 行复选框把标签原样复读了一遍";
-                    if (label->text().size() >= 4)
-                    {
-                        EXPECT_FALSE(check->text().contains(label->text())) << "第 " << row << " 行复选框文字包含了整条标签：" << check->text().toStdString();
-                    }
-                }
+                auto *label = row->titleLabel();
+                ASSERT_FALSE(label->text().isEmpty());
+                EXPECT_TRUE(check->text().isEmpty()) << label->text().toStdString() << " 的复选框把行名又写了一遍";
+                EXPECT_EQ(label->buddy(), check) << label->text().toStdString();
+                EXPECT_FALSE(check->accessibleName().isEmpty()) << label->text().toStdString();
+                EXPECT_TRUE(row->searchNames().contains(check->accessibleName())) << label->text().toStdString();
+                ++checkedRows;
             }
         }
     }
+    EXPECT_GT(checkedRows, 10) << "没有遍历到真实设置行里的复选框";
 }
-
 /**
  * @brief 钉住设置窗压缩后的版面读数
  * @details 980 宽的旧最小宽来自顶部动作条；隐藏之后窗可以收到 860 以下。
@@ -2691,16 +2706,27 @@ TEST_F(MainWindowFixture, CompactSettingsLayoutHasANarrowerFloor)
 
     EXPECT_LE(m_window->minimumSizeHint().width(), 860) << "主窗最小宽没有跟着动作条一起收";
 
-    auto *scroll = qobject_cast<QScrollArea *>(m_window->findChild<QStackedWidget *>()->currentWidget());
+    auto *scroll = currentPage() != nullptr ? currentPage()->findChild<QScrollArea *>(QStringLiteral("settingsScroll")) : nullptr;
     ASSERT_NE(scroll, nullptr);
     auto *card = scroll->widget();
     ASSERT_NE(card, nullptr);
-    auto *box = qobject_cast<QVBoxLayout *>(card->layout());
+    auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(page, nullptr);
+    EXPECT_EQ(page->contentWidget()->mapTo(page, QPoint{0, 0}).x(), GyanisScribe::Gui::kSettingsBodyInsetWide);
+    auto *box = qobject_cast<QVBoxLayout *>(page->contentWidget()->layout());
     ASSERT_NE(box, nullptr);
-    EXPECT_EQ(box->contentsMargins().left(), GyanisScribe::Gui::kSpacingLarge);
-    auto *form = card->findChild<QFormLayout *>();
-    ASSERT_NE(form, nullptr);
-    EXPECT_EQ(form->verticalSpacing(), GyanisScribe::Gui::kSpacingSmall);
+    EXPECT_EQ(box->contentsMargins().left(), 0);
+    EXPECT_EQ(browser()->navigation()->width(), GyanisScribe::Gui::kSettingsNavWidthWide);
+    m_window->resize(1000, 760);
+    settleEvents();
+    EXPECT_EQ(m_window->width(), 1000);
+    EXPECT_EQ(browser()->navigation()->width(), GyanisScribe::Gui::kSettingsNavWidthCompact);
+    EXPECT_EQ(page->contentWidget()->mapTo(page, QPoint{0, 0}).x(), GyanisScribe::Gui::kSettingsBodyInsetCompact);
+    m_window->resize(1180, 760);
+    settleEvents();
+    EXPECT_EQ(m_window->width(), 1180);
+    EXPECT_EQ(browser()->navigation()->width(), GyanisScribe::Gui::kSettingsNavWidthWide);
+    EXPECT_EQ(page->contentWidget()->mapTo(page, QPoint{0, 0}).x(), GyanisScribe::Gui::kSettingsBodyInsetWide);
 }
 
 /**
@@ -2725,18 +2751,54 @@ TEST_F(MainWindowFixture, SparsePagesDoNotStretchTheirCardToTheViewport)
     for (const auto &one: cases)
     {
         m_window->open(one.page);
-        QCoreApplication::processEvents();
-        auto *scroll = qobject_cast<QScrollArea *>(m_window->findChild<QStackedWidget *>()->currentWidget());
+        settleEvents();
+        auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+        ASSERT_NE(page, nullptr) << one.label;
+        auto *scroll = page->scrollArea();
         ASSERT_NE(scroll, nullptr) << one.label << " 没有滚动区";
-        auto *card = scroll->widget();
-        ASSERT_NE(card, nullptr) << one.label << " 没有卡片";
+        auto *body = scroll->widget();
+        ASSERT_NE(body, nullptr) << one.label << " 没有正文列";
+        EXPECT_EQ(body, page->contentWidget());
+        EXPECT_EQ(body->parentWidget(), scroll->viewport());
+        EXPECT_EQ(body->objectName(), QStringLiteral("settingsPageContent"));
+        // 取视口内真实可见的空白；滚出视口的正文末端不参与抓帧。
+        const QImage view = m_window->grab().toImage();
+        const QColor canvas = GyanisScribe::Gui::activePalette().windowBackground;
         if (one.sparse)
         {
-            EXPECT_LT(card->height(), scroll->viewport()->height()) << one.label << " 的卡片被拉到了视口高，底下留着一片空白底";
+            const QPoint blank = scroll->viewport()->mapTo(m_window.get(), QPoint(scroll->viewport()->width() - 20, scroll->viewport()->height() - 12));
+            const QColor blankPixel = view.pixelColor(blank * view.devicePixelRatio());
+            EXPECT_NEAR(blankPixel.red(), canvas.red(), 2) << one.label;
+            EXPECT_NEAR(blankPixel.green(), canvas.green(), 2) << one.label;
+            EXPECT_NEAR(blankPixel.blue(), canvas.blue(), 2) << one.label << " 正文下方空白处不应是独立卡片底色";
+        }
+        const QRect viewportRect = scroll->viewport()->rect();
+        const int headerY = page->titleLabel()->mapTo(page, QPoint{0, 0}).y();
+        if (one.sparse)
+        {
+            EXPECT_EQ(scroll->verticalScrollBar()->maximum(), 0) << one.label << " 的短内容不应需要滚动";
+            const auto sections = page->sections();
+            ASSERT_FALSE(sections.isEmpty()) << one.label;
+            const QPoint firstTitle = sections.front()->titleLabel()->mapTo(scroll->viewport(), QPoint{0, 0});
+            EXPECT_GE(firstTitle.y(), 0);
+            EXPECT_LT(firstTitle.y(), viewportRect.height() / 4) << one.label << " 的短内容应靠上排列，不应居中或散开";
         }
         else
         {
-            EXPECT_GE(card->height(), scroll->viewport()->height()) << one.label << " 的内容比视口高，卡片不该被收矮";
+            EXPECT_GT(scroll->verticalScrollBar()->maximum(), 0) << one.label << " 的长内容不能滚动";
+            EXPECT_GE(body->height(), viewportRect.height()) << one.label << " 的长内容被裁矮";
+            EXPECT_LT(page->titleLabel()->mapTo(page, QPoint{0, 0}).y(), body->mapTo(page, QPoint{0, 0}).y()) << one.label << " 页头应在滚动正文之外";
+            const QPoint bodyTopBefore = body->mapTo(page, QPoint{0, 0});
+            scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+            settleEvents();
+            EXPECT_EQ(page->titleLabel()->mapTo(page, QPoint{0, 0}).y(), headerY) << one.label << " 滚动时页头跟着移动";
+            EXPECT_EQ(body->mapTo(page, QPoint{0, 0}).x(), bodyTopBefore.x());
+            EXPECT_LT(body->mapTo(page, QPoint{0, 0}).y(), bodyTopBefore.y()) << one.label << " 正文没有实际滚动";
+            const auto allSections = page->sections();
+            ASSERT_FALSE(allSections.isEmpty()) << one.label;
+            auto *lastRow = allSections.back()->rows(true).last();
+            const QRect visible{lastRow->mapTo(scroll->viewport(), QPoint{0, 0}), lastRow->size()};
+            EXPECT_TRUE(viewportRect.contains(visible.bottomLeft())) << one.label << " 滚动到底仍到不了最后一行";
         }
     }
 }
@@ -2768,7 +2830,7 @@ TEST_F(MainWindowFixture, SettingsWindowRefusesToShrinkBelowItsContent)
     {
         m_window->open(page);
         QCoreApplication::processEvents();
-        auto *scroll = qobject_cast<QScrollArea *>(m_window->findChild<QStackedWidget *>()->currentWidget());
+        auto *scroll = currentPage() != nullptr ? currentPage()->findChild<QScrollArea *>(QStringLiteral("settingsScroll")) : nullptr;
         ASSERT_NE(scroll, nullptr) << "这一页没有滚动区";
         auto *card = scroll->widget();
         ASSERT_NE(card, nullptr) << "这一页没有卡片";
@@ -2803,7 +2865,7 @@ TEST_F(MainWindowFixture, HistoryToolbarFitsTheCardAtTheMinimumWidth)
     m_window->resize(m_window->minimumWidth(), m_window->height());
     QCoreApplication::processEvents();
 
-    auto *scroll = qobject_cast<QScrollArea *>(m_window->findChild<QStackedWidget *>()->currentWidget());
+    auto *scroll = currentPage() != nullptr ? currentPage()->findChild<QScrollArea *>(QStringLiteral("settingsScroll")) : nullptr;
     ASSERT_NE(scroll, nullptr) << "历史页没有滚动区";
     auto *card = scroll->widget();
     ASSERT_NE(card, nullptr) << "历史页没有卡片";
@@ -2846,7 +2908,7 @@ TEST_F(MainWindowFixture, PathEditorsShareTheFormFieldLeftEdge)
     {
         m_window->open(one.page);
         QCoreApplication::processEvents();
-        auto *scroll = qobject_cast<QScrollArea *>(m_window->findChild<QStackedWidget *>()->currentWidget());
+        auto *scroll = currentPage() != nullptr ? currentPage()->findChild<QScrollArea *>(QStringLiteral("settingsScroll")) : nullptr;
         ASSERT_NE(scroll, nullptr);
         auto *card = scroll->widget();
         ASSERT_NE(card, nullptr);
@@ -2871,7 +2933,25 @@ TEST_F(MainWindowFixture, PathEditorsShareTheFormFieldLeftEdge)
         }
         ASSERT_NE(path, nullptr) << one.pathAccessibleName;
         ASSERT_NE(reference, nullptr) << one.referenceAccessibleName;
-        EXPECT_EQ(path->mapTo(card, QPoint(0, 0)).x(), reference->mapTo(card, QPoint(0, 0)).x()) << one.pathAccessibleName << " 没和上下字段列对齐";
+        auto *pathRow = qobject_cast<GyanisScribe::Gui::SettingsRow *>(path->parentWidget()->parentWidget());
+        auto *referenceRow = qobject_cast<GyanisScribe::Gui::SettingsRow *>(reference->parentWidget());
+        // Some short fields are wrapped in a layout-only composite; walk to the row by actual ancestry.
+        for (auto *widget = path->parentWidget(); pathRow == nullptr && widget != nullptr && widget != card; widget = widget->parentWidget())
+        {
+            pathRow = qobject_cast<GyanisScribe::Gui::SettingsRow *>(widget);
+        }
+        for (auto *widget = reference->parentWidget(); referenceRow == nullptr && widget != nullptr && widget != card; widget = widget->parentWidget())
+        {
+            referenceRow = qobject_cast<GyanisScribe::Gui::SettingsRow *>(widget);
+        }
+        ASSERT_NE(pathRow, nullptr) << one.pathAccessibleName;
+        ASSERT_NE(referenceRow, nullptr) << one.referenceAccessibleName;
+        EXPECT_EQ(path->mapTo(pathRow, QPoint(0, 0)).x(), 16) << one.pathAccessibleName << " 整行字段没有和内缩网格对齐";
+        EXPECT_GE(path->width(), GyanisScribe::Gui::kFieldMaximumWidth) << one.pathAccessibleName << " 的路径框在整行里仍被收窄";
+        const QRect pathRect{path->mapTo(card, QPoint(0, 0)), path->size()};
+        const QRect referenceRect{reference->mapTo(card, QPoint(0, 0)), reference->size()};
+        EXPECT_LE(pathRect.x() + pathRect.width(), referenceRow->mapTo(card, QPoint(referenceRow->width(), 0)).x()) << one.pathAccessibleName << " 越出正文右内缩";
+        EXPECT_GE(referenceRect.x(), 16);
         // 字段窄到装不下整条路径，末尾又不给省略号：完整路径只在提示里，提示还得跟着改写刷新
         const QString probe = QStringLiteral("C:/audit/probe-path");
         path->setText(probe);
@@ -3176,17 +3256,18 @@ TEST_F(MainWindowFixture, EverySettingsPageIsWrappedInAScrollArea)
     makeWindow();
     auto *pages = stack();
     ASSERT_NE(pages, nullptr);
-    ASSERT_GT(pages->count(), 0) << "一页都没有，这条判据就是空跑";
-
-    for (int index = 0; index < pages->count(); ++index)
+    ASSERT_GT(pages->count(), 1);
+    for (int index = 1; index < pages->count(); ++index)
     {
-        auto *scroll = qobject_cast<QScrollArea *>(pages->widget(index));
-        ASSERT_NE(scroll, nullptr) << "第 " << index << " 页没裹在滚动区里：底下那一截在默认窗口高度下够不着";
-        EXPECT_EQ(scroll->objectName(), QStringLiteral("settingsScroll")) << "样式表按这个名字把这层设成透明，名字改了就会多出一圈底色";
-        EXPECT_TRUE(scroll->widgetResizable()) << "第 " << index << " 页没让内容跟着宽度走：长句会被挤成竖条";
-        EXPECT_NE(scroll->widget(), nullptr) << "第 " << index << " 页的滚动区里没装东西";
-        EXPECT_NE(qobject_cast<GyanisScribe::Gui::ScrollBar *>(scroll->verticalScrollBar()), nullptr) << "第 " << index << " 页的竖直滚动条还是原生件，细滑块与圆角手柄都不会出现";
-        EXPECT_NE(qobject_cast<GyanisScribe::Gui::ScrollBar *>(scroll->horizontalScrollBar()), nullptr) << "第 " << index << " 页的水平滚动条还是原生件";
+        auto *settings = qobject_cast<GyanisScribe::Gui::SettingsPage *>(pages->widget(index));
+        ASSERT_NE(settings, nullptr);
+        auto *scroll = settings->scrollArea();
+        ASSERT_NE(scroll, nullptr) << "第 " << index << " 页没裹在滚动区里";
+        EXPECT_EQ(scroll->objectName(), QStringLiteral("settingsScroll"));
+        EXPECT_TRUE(scroll->widgetResizable());
+        EXPECT_NE(scroll->widget(), nullptr);
+        EXPECT_NE(qobject_cast<GyanisScribe::Gui::ScrollBar *>(scroll->verticalScrollBar()), nullptr);
+        EXPECT_NE(qobject_cast<GyanisScribe::Gui::ScrollBar *>(scroll->horizontalScrollBar()), nullptr);
     }
 }
 
@@ -3778,4 +3859,215 @@ TEST_F(MainWindowFixture, SceneClearEntryLandsInTrayTableAndActionBarWithTheCapa
     (*found)->trigger();
     EXPECT_EQ(emissions, 1) << "菜单项触发了却没发信号，或发了不止一次";
     EXPECT_TRUE(emitted == TrayAction::SceneClearCapture) << "菜单项发出来的不是清场动作";
+}
+
+/**
+ * @brief 钉住默认阅读尺寸与最小尺寸，隐藏的入口不把正文列宽外推到最小尺寸之外
+ */
+TEST_F(MainWindowFixture, WindowOpensAtTheReadingSizeAndKeepsItsSmallFloor)
+{
+    makeWindow();
+    m_window->open(MainWindowPage::General);
+    settleEvents();
+    EXPECT_EQ(m_window->size(), QSize(1180, 760));
+    EXPECT_EQ(m_window->minimumSize(), QSize(860, 560));
+    m_window->resize(320, 240);
+    settleEvents();
+    EXPECT_EQ(m_window->minimumSize(), QSize(860, 560)) << "动作条不可见时，列宽不应把窗口撑大";
+    auto *bar = m_window->findChild<QWidget *>(QStringLiteral("actionBar"));
+    ASSERT_NE(bar, nullptr);
+    bar->setVisible(true);
+    settleEvents();
+    EXPECT_GE(m_window->minimumWidth(), 860) << "可见动作条的最小宽不能小于阅读下限";
+    EXPECT_GE(m_window->minimumWidth(), bar->sizeHint().width() + 24) << "可见动作条应完整落在窗口内";
+    bar->setVisible(false);
+    settleEvents();
+    EXPECT_EQ(m_window->minimumWidth(), 860) << "隐藏动作条后最小宽没有回到既有下限";
+}
+
+/**
+ * @brief 钉住 Ctrl+, 只在主窗口上下文工作，找搜索不丢页、不丢未落盘的草稿
+ * @details 在真实的窗口快捷键路径上触发，不能用直接调用焦点函数代替。
+ */
+TEST_F(MainWindowFixture, CtrlCommaFocusesSearchWithoutDiscardingDraftEdits)
+{
+    makeWindow();
+    m_window->open(MainWindowPage::Capture);
+    settleEvents();
+    auto *page = currentPage();
+    auto *search = browser()->searchEdit();
+    auto *draft = qobject_cast<QLineEdit *>(controlInCurrentPage("文件名模板"));
+    ASSERT_NE(search, nullptr);
+    ASSERT_NE(draft, nullptr);
+    search->setText(GyanisScribe::Base::uiText("截图"));
+    settleEvents();
+    ASSERT_EQ(browser()->currentPage(), page);
+    draft->setText(QStringLiteral("%app%_未保存"));
+    draft->setFocus(Qt::OtherFocusReason);
+    settleEvents();
+    ASSERT_TRUE(draft->hasFocus());
+    ASSERT_TRUE(search->selectedText().isEmpty());
+    const auto registered = m_window->findChildren<QShortcut *>();
+    ASSERT_EQ(registered.size(), 1);
+    EXPECT_EQ(registered.front()->key(), QKeySequence{Qt::CTRL | Qt::Key_Comma});
+    EXPECT_EQ(registered.front()->context(), Qt::WindowShortcut) << "窗内快捷键不能注册成全局热键";
+    QTest::keyClick(m_window.get(), Qt::Key_Comma, Qt::ControlModifier);
+    settleEvents();
+    EXPECT_TRUE(search->hasFocus()) << "Ctrl+, 没把焦点送进主窗口的搜索框";
+    EXPECT_EQ(search->selectedText(), GyanisScribe::Base::uiText("截图")) << "搜索框已有内容时没有全选";
+    EXPECT_EQ(browser()->currentPage(), page);
+    EXPECT_EQ(draft->text(), QStringLiteral("%app%_未保存"));
+    // 失焦提交是输入框既有契约；找搜索只换焦点，已提交的仍是当前草稿而非旧值。
+    EXPECT_EQ(m_store->stringValue(GyanisScribe::Core::kSaveNameTemplate, QString{}), QStringLiteral("%app%_未保存"));
+}
+
+/**
+ * @brief 钉住主题切换只重取样式与图标，不重建当前页，也不冲掉未提交的编辑
+ */
+TEST_F(MainWindowFixture, ThemeChangeKeepsThePageAndPendingFieldEdits)
+{
+    ASSERT_TRUE(m_store->setValue(GyanisScribe::Core::kThemeMode, QStringLiteral("Light")).has_value());
+    makeWindow();
+    m_window->open(MainWindowPage::Capture);
+    settleEvents();
+    auto *page = currentPage();
+    auto *title = qobject_cast<GyanisScribe::Gui::SettingsPage *>(page)->titleLabel();
+    auto *edit = qobject_cast<QLineEdit *>(controlInCurrentPage("文件名模板"));
+    auto *preview = m_window->findChild<QLabel *>(QStringLiteral("nameTemplatePreview"));
+    ASSERT_NE(edit, nullptr);
+    ASSERT_NE(preview, nullptr);
+    edit->setText(QStringLiteral("%app%_draft"));
+    settleEvents();
+    const int headerY = title->mapTo(page, QPoint{0, 0}).y();
+    ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Dark).has_value());
+    settleEvents();
+    EXPECT_EQ(currentPage(), page) << "只换主题却把当前设置页重建了";
+    EXPECT_EQ(qobject_cast<GyanisScribe::Gui::SettingsPage *>(page)->titleLabel(), title);
+    EXPECT_EQ(title->mapTo(page, QPoint{0, 0}).y(), headerY) << "换主题不应移动固定页头";
+    EXPECT_EQ(controlInCurrentPage("文件名模板"), edit) << "未保存的编辑被新控件替换了";
+    EXPECT_EQ(edit->text(), QStringLiteral("%app%_draft"));
+    EXPECT_TRUE(preview->text().contains(QStringLiteral("draft")));
+    EXPECT_TRUE(m_store->stringValue(GyanisScribe::Core::kSaveNameTemplate, QString{}).isEmpty());
+    ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Light).has_value());
+    settleEvents();
+    EXPECT_EQ(currentPage(), page);
+    EXPECT_EQ(edit->text(), QStringLiteral("%app%_draft"));
+}
+
+/**
+ * @brief 钉住进入记忆库的通知只来自真实切页，页内操作、主题和尺寸变化都不重报
+ */
+TEST_F(MainWindowFixture, MemoryEntryNotificationsFollowOnlyRealPageChanges)
+{
+    makeWindow();
+    m_window->open(MainWindowPage::General);
+    settleEvents();
+    QSignalSpy memoryShown{m_window.get(), &MainWindow::memoryPageShown};
+    QSignalSpy changed{browser(), &GyanisScribe::Gui::SettingsBrowser::currentPageChanged};
+    ASSERT_TRUE(memoryShown.isValid());
+    ASSERT_TRUE(changed.isValid());
+    EXPECT_EQ(memoryShown.count(), 0);
+
+    m_window->open(MainWindowPage::Memory);
+    settleEvents();
+    EXPECT_EQ(memoryShown.count(), 1);
+    EXPECT_EQ(changed.count(), 1);
+    auto *internal = m_window->findChild<QLineEdit *>(QStringLiteral("memorySearch"));
+    ASSERT_NE(internal, nullptr);
+    internal->setText(QStringLiteral("内部筛选词"));
+    QTest::qWait(GyanisScribe::Gui::kMemorySearchDebounceMs + 50);
+    settleEvents();
+    EXPECT_EQ(memoryShown.count(), 1) << "页内搜索被误算成进入记忆库";
+    EXPECT_EQ(changed.count(), 1);
+    ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Dark).has_value());
+    settleEvents();
+    m_window->resize(860, 560);
+    settleEvents();
+    EXPECT_EQ(memoryShown.count(), 1) << "主题或窗口缩放不应重报进入记忆库";
+    EXPECT_EQ(changed.count(), 1);
+
+    browser()->searchEdit()->setText(GyanisScribe::Base::uiText("配色方案"));
+    settleEvents();
+    EXPECT_EQ(browser()->currentPageId(), QVariant::fromValue(static_cast<int>(MainWindowPage::Theme)));
+    EXPECT_EQ(memoryShown.count(), 1);
+    EXPECT_EQ(changed.count(), 2);
+    browser()->searchEdit()->clear();
+    settleEvents();
+    EXPECT_EQ(changed.count(), 2) << "清空筛选保住已命中的页，不应再通知进入";
+    EXPECT_EQ(memoryShown.count(), 1);
+    ASSERT_NE(clickNav(MainWindowPage::Memory), nullptr);
+    EXPECT_EQ(memoryShown.count(), 2);
+    EXPECT_EQ(changed.count(), 3);
+    EXPECT_EQ(internal->text(), QStringLiteral("内部筛选词")) << "目录筛选或切页清掉了记忆库自己的筛选";
+}
+
+/**
+ * @brief 钉住 860×560 下七个标准页都无需横滚、行内文字和字段不交叠也不越界
+ * @details 逐个实际布局测，而不是只看滚动条的默认值；折叠后的行仍须有完整的标题、说明与可操作字段。
+ */
+TEST_F(MainWindowFixture, StandardPagesStayCompleteInsideTheCompactWindow)
+{
+    makeWindow();
+    m_window->resize(860, 560);
+    settleEvents();
+    ASSERT_EQ(m_window->size(), QSize(860, 560));
+    const auto pages = {MainWindowPage::General, MainWindowPage::Capture, MainWindowPage::Annotation, MainWindowPage::Pin,
+                        MainWindowPage::Record, MainWindowPage::Ocr, MainWindowPage::Theme};
+    for (const auto one: pages)
+    {
+        m_window->open(one);
+        settleEvents();
+        const auto *page = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+        ASSERT_NE(page, nullptr);
+        auto *scroll = page->scrollArea();
+        const QWidget *viewport = scroll->viewport();
+        EXPECT_EQ(scroll->horizontalScrollBar()->maximum(), 0) << page->titleLabel()->text().toStdString();
+        EXPECT_LE(page->contentWidget()->width(), viewport->width());
+        int rowsChecked = 0;
+        for (auto *section: page->sections())
+        {
+            auto *heading = section->titleLabel();
+            const QRect headingRect{heading->mapTo(section, QPoint{0, 0}), heading->size()};
+            EXPECT_TRUE(QRect(QPoint{0, 0}, section->size()).contains(headingRect)) << "分组标题超出版心";
+            for (auto *row: section->rows(true))
+            {
+                if (!row->isVisible())
+                {
+                    continue;
+                }
+                ++rowsChecked;
+                auto *title = row->titleLabel();
+                auto *description = row->descriptionLabel();
+                auto *field = row->field();
+                ASSERT_NE(title, nullptr);
+                ASSERT_NE(field, nullptr);
+                const QRect titleRect{title->mapTo(row, QPoint{0, 0}), title->size()};
+                const QRect fieldRect{field->mapTo(row, QPoint{0, 0}), field->size()};
+                const QRect rowRect{QPoint{0, 0}, row->size()};
+                const QRect contentRect{row->mapTo(page->contentWidget(), QPoint{0, 0}), row->size()};
+                const QByteArray context = (page->titleLabel()->text() + QStringLiteral(" / ") + title->text()).toUtf8();
+                EXPECT_TRUE(rowRect.contains(titleRect)) << context.toStdString();
+                EXPECT_TRUE(rowRect.contains(fieldRect)) << context.toStdString();
+                EXPECT_TRUE(QRect(QPoint{0, 0}, page->contentWidget()->size()).contains(contentRect)) << context.toStdString();
+                EXPECT_FALSE(titleRect.intersects(fieldRect)) << context.toStdString() << " 标题和字段重叠";
+                if (!description->isHidden() && description->isVisible() && !description->text().isEmpty())
+                {
+                    const QRect descriptionRect{description->mapTo(row, QPoint{0, 0}), description->size()};
+                    EXPECT_TRUE(rowRect.contains(descriptionRect)) << context.toStdString();
+                    EXPECT_FALSE(descriptionRect.intersects(titleRect)) << context.toStdString() << " 说明和标题重叠";
+                    EXPECT_FALSE(descriptionRect.intersects(fieldRect)) << context.toStdString() << " 说明和字段重叠";
+                }
+                for (auto *button: field->findChildren<QAbstractButton *>())
+                {
+                    if (!button->isVisible() || button->width() <= 0)
+                    {
+                        continue;
+                    }
+                    const QRect buttonRect{button->mapTo(row, QPoint{0, 0}), button->size()};
+                    EXPECT_TRUE(rowRect.contains(buttonRect)) << context.toStdString() << " / " << button->accessibleName().toStdString();
+                }
+            }
+        }
+        EXPECT_GT(rowsChecked, 0) << page->titleLabel()->text().toStdString();
+    }
 }

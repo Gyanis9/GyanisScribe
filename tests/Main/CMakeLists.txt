@@ -14,7 +14,14 @@ target_link_libraries(TestMainWindow PRIVATE
         Gui
         Core
         GTest::gtest
-        GTest::gtest_main)
+        GTest::gtest_main
+        Qt6::Test)
+
+find_package(Qt6 COMPONENTS Test REQUIRED)
+add_custom_command(TARGET TestMainWindow POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:Qt6::Test>"
+        "$<TARGET_FILE_DIR:TestMainWindow>/")
 
 if (MSVC)
     target_compile_options(TestMainWindow PRIVATE /W4 /WX)
