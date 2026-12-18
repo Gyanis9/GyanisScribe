@@ -4,6 +4,7 @@
 #include "Gui/Theme/DesignTokens.h"
 #include "Gui/Theme/SquircleStyle.h"
 #include "Gui/Theme/ThemeManager.h"
+#include "SettingsGuiTestSupport.h"
 
 #include <gtest/gtest.h>
 
@@ -37,33 +38,11 @@ using GyanisScribe::Gui::setTextThemeKind;
 using GyanisScribe::Gui::TextRole;
 using GyanisScribe::Gui::ThemeKind;
 using GyanisScribe::Gui::ThemeManager;
+using SettingsGuiTestSupport::applyTheme;
+using SettingsGuiTestSupport::settle;
 
 namespace
 {
-    std::unique_ptr<QApplication> application;
-
-    class SettingsGuiEnvironment final : public ::testing::Environment
-    {
-    public:
-        void SetUp() override
-        {
-            // 像素断言按逻辑像素取样，与现有控件测试一样排除桌面缩放差异。
-            qputenv("QT_SCALE_FACTOR", "1");
-            static int   argumentCount = 1;
-            static char  argumentZero[] = "TestGuiSettings";
-            static char *arguments[] = {argumentZero, nullptr};
-            application = std::make_unique<QApplication>(argumentCount, arguments);
-            GyanisScribe::Gui::SquircleStyle::install();
-        }
-
-        void TearDown() override
-        {
-            application.reset();
-        }
-    };
-
-    [[maybe_unused]] ::testing::Environment *const environment = ::testing::AddGlobalTestEnvironment(new SettingsGuiEnvironment);
-
     class SettingsPageTest : public ::testing::Test
     {
     protected:
@@ -84,20 +63,6 @@ namespace
         static QString longIntro()
         {
             return QStringLiteral("这一页的说明会随着设置窗收窄而折行，原意保持不变；它不设固定行高，也不把整页铺成圆角卡片。长句仍然说明每个选项的作用与生效时机。").repeated(4);
-        }
-
-        /** 把主题挂到进程样式上，再创建页壳；后续换主题测试会重复进入。 */
-        static void applyTheme(const ThemeKind kind)
-        {
-            setTextThemeKind(kind);
-            qApp->setPalette(buildApplicationPalette(paletteFor(kind)));
-            qApp->setStyleSheet(ThemeManager::styleSheetFor(kind));
-        }
-
-        static void settle()
-        {
-            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
-            QCoreApplication::processEvents();
         }
 
         /** 临时宿主：页壳填满右页，root 名与主窗一致以便取主题画布色。 */

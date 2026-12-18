@@ -1,12 +1,15 @@
 #include "Gui/Settings/SettingsPage.h"
 
 #include "Gui/Controls/ScrollBar.h"
+#include "Gui/Settings/SettingsSection.h"
 #include "Gui/Theme/DesignTokens.h"
 
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QScrollArea>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace
 {
@@ -17,6 +20,7 @@ namespace
     constexpr int kHeaderBottomPadding = GyanisScribe::Gui::kSpacingLarge;
     /// 正文底部留白：滚到底时最后一条设置不贴视口下缘。
     constexpr int kBodyBottomPadding = 24;
+    constexpr int kBetweenSections = 2 * GyanisScribe::Gui::kSpacingLarge;
 
     /**
      * @brief 给页头与正文各加一层左右留白，内部列限宽并左对齐
@@ -117,6 +121,50 @@ namespace GyanisScribe::Gui
         const int inset = compact ? kSettingsBodyInsetCompact : kSettingsBodyInsetWide;
         m_headerOuter->setContentsMargins(inset, 0, inset, 0);
         m_scrollOuter->setContentsMargins(inset, 0, inset, 0);
+    }
+
+    SettingsSection *SettingsPage::addSection(const QString &title, const QString &description)
+    {
+        auto *section = new SettingsSection(title, description);
+        const int insertionIndex = m_contentBody->indexOf(m_sections.isEmpty() ? nullptr : m_sections.last()) + 1;
+        const int sectionIndex = insertionIndex + (m_sections.isEmpty() ? 0 : 1);
+        if (!m_sections.isEmpty())
+        {
+            m_contentBody->insertSpacerItem(insertionIndex, new QSpacerItem(0, kBetweenSections, QSizePolicy::Minimum, QSizePolicy::Fixed));
+        }
+        m_contentBody->insertWidget(sectionIndex, section);
+        m_sections.append(section);
+        connect(section, &SettingsSection::preferredColumnsChanged, this, [this]
+        {
+            int width = 0;
+            for (SettingsSection *item: std::as_const(m_sections))
+            {
+                for (SettingsRow *row: item->rows(true))
+                {
+                    width = std::max(width, row->preferredColumnWidth());
+                }
+            }
+            if (width == m_nextColumnWidth)
+            {
+                return;
+            }
+            m_nextColumnWidth = width;
+            for (SettingsSection *item: std::as_const(m_sections))
+            {
+                for (SettingsRow *row: item->rows(true))
+                {
+                    row->setInlineColumnWidth(width);
+                }
+            }
+            updateGeometry();
+            update();
+        });
+        return section;
+    }
+
+    QList<SettingsSection *> SettingsPage::sections() const
+    {
+        return m_sections;
     }
 
     void SettingsPage::addBodyWidget(QWidget *widget)

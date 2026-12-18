@@ -1,0 +1,141 @@
+#include "Gui/Settings/SettingsSection.h"
+
+#include "Gui/Theme/DesignTokens.h"
+
+#include <QLabel>
+#include <QVBoxLayout>
+
+#include <utility>
+
+namespace
+{
+    using namespace GyanisScribe::Gui;
+    constexpr int kSubsectionTopPadding = kSpacingMedium + kSpacingSmall;
+} // namespace
+
+namespace GyanisScribe::Gui
+{
+    SettingsSection::SettingsSection(QString title, QString description, QWidget *parent)
+        : SettingsSection(std::move(title), std::move(description), false, parent)
+    {
+    }
+
+    SettingsSection::SettingsSection(QString title, QString description, const bool subsection, QWidget *parent)
+        : QWidget(parent)
+    {
+        setAttribute(Qt::WA_TranslucentBackground);
+        m_layout = new QVBoxLayout(this);
+        m_layout->setContentsMargins(0, subsection ? kSubsectionTopPadding : 0, 0, 0);
+        m_layout->setSpacing(0);
+        m_titleLabel = new QLabel(std::move(title), this);
+        m_titleLabel->setObjectName(subsection ? QStringLiteral("settingsSubsectionTitle") : QStringLiteral("settingsSectionTitle"));
+        m_titleLabel->setWordWrap(true);
+        m_titleLabel->setTextFormat(Qt::PlainText);
+        applyTextRole(*m_titleLabel, TextRole::Body);
+        m_layout->addWidget(m_titleLabel);
+
+        if (!description.isEmpty())
+        {
+            auto *hint = new QLabel(std::move(description), this);
+            hint->setObjectName(QStringLiteral("settingsSectionHint"));
+            hint->setWordWrap(true);
+            hint->setTextFormat(Qt::PlainText);
+            applyTextRole(*hint, TextRole::Body);
+            m_layout->addWidget(hint);
+        }
+        m_entriesLayout = new QVBoxLayout;
+        m_entriesLayout->setContentsMargins(0, kSpacingMedium, 0, 0);
+        m_entriesLayout->setSpacing(0);
+        m_layout->addLayout(m_entriesLayout);
+    }
+
+    QString SettingsSection::title() const
+    {
+        return m_titleLabel->text();
+    }
+
+    QLabel *SettingsSection::titleLabel() const
+    {
+        return m_titleLabel;
+    }
+
+    SettingsRow *SettingsSection::addRow(const QString &title, const QString &description, QWidget *field,
+                                         const SettingsRowPlacement placement, QStringList aliases)
+    {
+        auto *row = new SettingsRow(title, description, field, placement, std::move(aliases), this);
+        m_entries.append(row);
+        m_entriesLayout->addWidget(row);
+        updateDividers();
+        emit preferredColumnsChanged();
+        return row;
+    }
+
+    SettingsSection *SettingsSection::addSubsection(const QString &title)
+    {
+        auto *subsection = new SettingsSection(title, {}, true, this);
+        m_entries.append(subsection);
+        m_entriesLayout->addWidget(subsection);
+        connect(subsection, &SettingsSection::preferredColumnsChanged, this, &SettingsSection::preferredColumnsChanged);
+        updateDividers();
+        emit preferredColumnsChanged();
+        return subsection;
+    }
+
+    QList<SettingsRow *> SettingsSection::rows(const bool includeSubsections) const
+    {
+        QList<SettingsRow *> result;
+        for (QWidget *entry: m_entries)
+        {
+            if (auto *row = qobject_cast<SettingsRow *>(entry))
+            {
+                result.append(row);
+            }
+            else if (includeSubsections)
+            {
+                if (auto *subsection = qobject_cast<SettingsSection *>(entry))
+                {
+                    result.append(subsection->rows(true));
+                }
+            }
+        }
+        return result;
+    }
+
+    void SettingsSection::updateDividers()
+    {
+        bool hasVisibleRow = false;
+        for (SettingsRow *row: rows(true))
+        {
+            const bool visible = !row->isHidden();
+            row->setShowTopDivider(visible && hasVisibleRow);
+            if (visible)
+            {
+                hasVisibleRow = true;
+            }
+        }
+    }
+
+    void SettingsSection::setSearchFilter(const QStringView query, const bool wholePage)
+    {
+        const QString needle = query.trimmed().toString();
+        const bool showAll = wholePage || needle.isEmpty();
+        bool anyMatch = showAll;
+        for (QWidget *entry: m_entries)
+        {
+            if (auto *row = qobject_cast<SettingsRow *>(entry))
+            {
+                const bool visible = showAll || row->matchesName(needle);
+                row->setVisible(visible);
+                anyMatch = anyMatch || visible;
+            }
+            else if (auto *subsection = qobject_cast<SettingsSection *>(entry))
+            {
+                subsection->setSearchFilter(needle, showAll);
+                const bool visible = !subsection->isHidden();
+                anyMatch = anyMatch || visible;
+            }
+        }
+        setVisible(showAll || anyMatch);
+        updateDividers();
+    }
+} // namespace GyanisScribe::Gui

@@ -301,20 +301,26 @@ QListWidget#settingsNav::item {
     min-height: 30px;
 }
 
-/* 设置页分组卡的标题：次要色 + 600 字重，靠层级不靠字号 */
+/* 设置页分组标题：次要色 + 600 字重，靠层级不靠字号 */
 QLabel#settingsSectionTitle {
     color: #465156;
     font-weight: 600;
 }
 
-/* 分组里再分的族名：同一档次要色，字重回落到正文，比上面那层弱一档 */
+/* 分组里再分的族名：沿用次要色与 600 字重，用留白和小标题字号层级区分；行说明另走 secondaryText。 */
 QLabel#settingsSubsectionTitle {
+    color: #465156;
+    font-weight: 600;
+}
+
+QLabel#settingsRowDescription,
+QLabel#settingsSectionHint {
     color: #465156;
     font-weight: 400;
 }
 
 /* ---- 设置页的滚动层 ---- */
-/* 卡片底画在里面的 #pageCard 上：这一层与它的视口都不带底色，否则卡片四周会多出一圈与主题不合的边 */
+/* 底色画在根窗；滚动区与视口都透明，不盖住画布。 */
 QScrollArea#settingsScroll {
     background-color: transparent;
     border: none;

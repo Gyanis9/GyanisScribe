@@ -9,10 +9,17 @@
 
 #pragma once
 
+#include <QList>
 #include <QWidget>
+
+class QSpacerItem;
 
 class QLabel;
 class QScrollArea;
+namespace GyanisScribe::Gui
+{
+    class SettingsSection;
+}
 class QHBoxLayout;
 class QVBoxLayout;
 
@@ -55,6 +62,16 @@ namespace GyanisScribe::Gui
         void setCompact(bool compact);
 
         /**
+         * @brief 在正文末尾新增一组按名排列的设置行
+         * @param title 分组标题，使用当前界面语言
+         * @param description 可选的整组说明
+         * @return 新分组；其父对象是本页，所有权归页壳
+         */
+        SettingsSection *addSection(const QString &title, const QString &description = {});
+        /** @return 按界面顺序排列的设置分组，不包含快捷键族等子节。 */
+        [[nodiscard]] QList<SettingsSection *> sections() const;
+
+        /**
          * @brief 把业务控件接到可滚动正文的末尾
          * @param widget 控件；所有权交给正文列，可重复添加
          */
@@ -78,5 +95,7 @@ namespace GyanisScribe::Gui
         QHBoxLayout *m_headerOuter = nullptr; ///< 页头外布局：切档时只改左右边距。
         QHBoxLayout *m_scrollOuter = nullptr; ///< 滚动区外布局：与页头同步留白。
         QVBoxLayout *m_contentBody = nullptr; ///< 正文内的纵向排列，末尾由弹性空白补齐短页。
+        QList<SettingsSection *> m_sections; ///< 按添加顺序排列的标准分组。
+        int m_nextColumnWidth = 0; ///< 同页短字段公共右列的最大内容宽。
     };
 } // namespace GyanisScribe::Gui

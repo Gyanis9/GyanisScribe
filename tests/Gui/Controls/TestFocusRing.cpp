@@ -210,6 +210,32 @@ TEST_F(FocusRingFixture, CheckBoxGetsASingleRingAroundTheIndicator)
 }
 
 /**
+ * @brief 钉住标题独立成标签后的复选框焦点环保留指示器范围
+ * @details 清空控件自身的重复正文后，环仍须围着 20 px 的指示器，不可扩成整行或整块字段。
+ */
+TEST_F(FocusRingFixture, CheckBoxWithoutTextStillGetsARingAroundItsIndicator)
+{
+    qApp->setStyleSheet(GyanisScribe::Gui::ThemeManager::styleSheetFor(ThemeKind::Light));
+    QWidget host;
+    host.setStyleSheet(QStringLiteral("background-color: #FCFCFB;"));
+    host.resize(300, 70);
+    auto *check = new GyanisScribe::Gui::CheckBox{&host};
+    check->setGeometry(20, 20, 240, 24);
+    host.show();
+    check->setFocus();
+    QCoreApplication::processEvents();
+    const auto overlays = host.findChildren<FocusRingOverlay *>();
+    ASSERT_EQ(overlays.size(), 1);
+
+    const QRect indicator = GyanisScribe::Gui::CheckBox::indicatorRectForTesting(*check);
+    EXPECT_EQ(indicator.size(), QSize(20, 20));
+    EXPECT_LT(indicator.width(), check->width());
+    EXPECT_EQ(overlays.front()->geometry().size(), indicator.size() + QSize(12, 12));
+    const QPoint indicatorInHost = check->mapTo(overlays.front()->parentWidget(), indicator.topLeft());
+    EXPECT_EQ(overlays.front()->geometry().topLeft(), indicatorInHost - QPoint(6, 6));
+}
+
+/**
  * @brief 钉住勾选并聚焦的工具按钮仍有单环
  * @details QSS 的 QToolButton:checked 会把 1px 透明边框占回来，同一条边上的焦点描边在勾选态看不见；
  *          覆盖层必须独立于勾选状态，且这里只许有单环，不能出现双环。
