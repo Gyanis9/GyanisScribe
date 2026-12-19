@@ -16,6 +16,8 @@
 
 #include <QFont>
 #include <QFontMetrics>
+#include <QEvent>
+#include <QFocusEvent>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -664,6 +666,29 @@ namespace GyanisScribe::Gui
         return QRect(anchor, current).normalized();
     }
 
+    void CaptureOverlay::cancelInterruptedDrag()
+    {
+        m_isSelecting = false;
+        m_isAdjusting = false;
+        m_draggedGrip.reset();
+        m_pressedHoveredRegion.reset();
+    }
+
+    void CaptureOverlay::changeEvent(QEvent *event)
+    {
+        if (event->type() == QEvent::WindowDeactivate)
+        {
+            cancelInterruptedDrag();
+        }
+        QWidget::changeEvent(event);
+    }
+
+    void CaptureOverlay::focusOutEvent(QFocusEvent *event)
+    {
+        cancelInterruptedDrag();
+        QWidget::focusOutEvent(event);
+    }
+
     QPoint CaptureOverlay::hintPositionFor(const QRect &region) const
     {
         // 读数默认画在选区上方一点；贴到屏顶时改画到选区下方，否则读数会被屏边切掉
@@ -910,6 +935,13 @@ namespace GyanisScribe::Gui
         m_cursorPoint    = event->position().toPoint();
         m_hasCursorPoint = true;
         m_copiedSizeHint.clear();
+
+        // 抬起事件丢了（失焦、系统抢走鼠标）时还拖着的话：先收手势态再按悬停走，
+        // 已经不动的端点是这一刻的选区范围；不确认，保留已落定的选区与已完成状态
+        if ((m_isSelecting || m_isAdjusting) && !event->buttons().testFlag(Qt::LeftButton))
+        {
+            cancelInterruptedDrag();
+        }
 
         // 悬停点报给服务去问界面元素：只在「没在框选、也还没有选区」时报，
         // 这两种状态下悬停预览本来就不显示，问了也是白花一次跨进程的费用。

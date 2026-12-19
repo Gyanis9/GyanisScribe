@@ -40,6 +40,8 @@
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QEvent>
+#include <QFocusEvent>
 #include <QFontMetrics>
 #include <QMenu>
 #include <QMimeData>
@@ -1265,6 +1267,37 @@ namespace GyanisScribe::Gui
         Base::Logger::info(std::format("贴图进入裁剪：{}×{} 逻辑像素，拖一个框后回车裁到那一块", m_logicalSize.width(), m_logicalSize.height()));
     }
 
+    void PinWindow::cancelInterruptedDrag()
+    {
+        // 失活或无按键移动：丢掉进行中的手势，但已完成的状态（缩放、位置、裁剪模式与已裁像素）不动
+        m_draggedHandle.reset();
+        m_dragMoved = false;
+        m_dragCandidates.clear();
+        m_cropAnchor.reset();
+        m_cropCurrent.reset();
+        if (m_cropping)
+        {
+            // 裁剪模式保留，只是框作废；光标回到十字，供重新起框
+            setCursor(Qt::CrossCursor);
+        }
+        update();
+    }
+
+    void PinWindow::changeEvent(QEvent *event)
+    {
+        if (event != nullptr && event->type() == QEvent::WindowDeactivate)
+        {
+            cancelInterruptedDrag();
+        }
+        QWidget::changeEvent(event);
+    }
+
+    void PinWindow::focusOutEvent(QFocusEvent *event)
+    {
+        cancelInterruptedDrag();
+        QWidget::focusOutEvent(event);
+    }
+
     void PinWindow::finishCropping(const bool commit)
     {
         if (!m_cropping)
@@ -1937,13 +1970,19 @@ namespace GyanisScribe::Gui
             return;
         }
 
-        // 裁剪模式：拖的是那一框（按下时已经起笔）
+        // 裁剪模式：拖的是那一框（按下时已经起笔）；丢了松开事件后不能再跟着无按键移动画框
         if (m_cropping)
         {
             if (m_cropAnchor.has_value())
             {
-                m_cropCurrent = event->position();
-                update();
+                if (event->buttons().testFlag(Qt::LeftButton))
+                {
+                    m_cropCurrent = event->position();
+                    update();
+                } else
+                {
+                    cancelInterruptedDrag();
+                }
             }
             return;
         }
@@ -1958,6 +1997,12 @@ namespace GyanisScribe::Gui
 
         if (const auto handle = m_draggedHandle)
         {
+            // 没按住左键的移动不是缩放拖拽：丢了松开事件后不得继续改缩放
+            if (!event->buttons().testFlag(Qt::LeftButton))
+            {
+                cancelInterruptedDrag();
+                return;
+            }
             const auto distance = std::hypot(event->globalPosition().x() - m_dragInitialCenter.x(), event->globalPosition().y() - m_dragInitialCenter.y());
             const auto before   = QRect(pos(), size());
             // 缩着的那一枚改的是方块边长，摊开的那张改的是缩放：同一只手感（按到中心的距离给倍率），落到各自的量上

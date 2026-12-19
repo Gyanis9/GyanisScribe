@@ -392,6 +392,21 @@ namespace GyanisScribe::Gui
          */
         bool eventFilter(QObject *watched, QEvent *event) override;
 
+        /**
+         * @brief 窗口失活时收掉进行中的框选或抓点拖拽
+         * @param event 状态变更事件
+         * @details 重写 QWidget::changeEvent()：收到 WindowDeactivate 时走 cancelInterruptedDrag()，
+         *          再把事件原样交给基类。已完成落定的选区保留，只取消还没松手的那一段。
+         */
+        void changeEvent(QEvent *event) override;
+
+        /**
+         * @brief 键盘焦点移走时收掉进行中的框选或抓点拖拽
+         * @param event 焦点事件
+         * @details 重写 QWidget::focusOutEvent()：收拖后交回基类，避免丢掉抬起事件时选区停在半路。
+         */
+        void focusOutEvent(QFocusEvent *event) override;
+
     private:
         /**
          * @brief 由按下点与当前点组成归一化矩形
@@ -400,6 +415,13 @@ namespace GyanisScribe::Gui
          * @return 宽高非负的逻辑矩形
          */
         [[nodiscard]] static QRect normalizeRect(const QPoint &anchor, const QPoint &current);
+
+        /**
+         * @brief 取消进行中的框选或抓点拖拽，保留已写进端点的选区与已完成状态
+         * @details 只清手势态（框选/调整标志、拖着的抓点、按下时记下的悬停候选），
+         *          不改两个端点与已落定的选区，也不确认选区；失焦、无按键移动共用这一条。
+         */
+        void cancelInterruptedDrag();
 
         /**
          * @brief 当前状态可能改动的所有区域

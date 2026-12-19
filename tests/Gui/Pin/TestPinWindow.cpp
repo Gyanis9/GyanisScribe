@@ -29,6 +29,7 @@
 #include <QEnterEvent>
 #include <QEvent>
 #include <QFileInfo>
+#include <QFocusEvent>
 #include <QGuiApplication>
 #include <QImage>
 #include <QKeyEvent>
@@ -102,6 +103,36 @@ namespace GyanisScribe
         {
             QMouseEvent event{QEvent::MouseButtonDblClick, QPointF{5.0, 5.0}, QPointF{5.0, 5.0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
             QApplication::sendEvent(&target, &event);
+        }
+
+        /// 投一条窗口失活/焦点离开：FocusOut 带 ActiveWindowFocusReason，其余用普通状态变化事件
+        void sendWindowState(QWidget &target, const QEvent::Type type)
+        {
+            if (type == QEvent::FocusOut)
+            {
+                QFocusEvent event{QEvent::FocusOut, Qt::ActiveWindowFocusReason};
+                QApplication::sendEvent(&target, &event);
+            } else
+            {
+                QEvent event{type};
+                QApplication::sendEvent(&target, &event);
+            }
+        }
+
+        /// 在右边缘带子上按下并往外拖 20 格（丢掉松开事件之前的那一刻），返回拖完时窗口的几何快照
+        [[nodiscard]] QRect dragRightEdgeOutward(Gui::PinWindow &window)
+        {
+            const auto    before      = window.size();
+            const QPointF pressLocal{static_cast<double>(before.width()) - 2.0, static_cast<double>(before.height()) / 2.0 + 8.0};
+            const QPoint  pressGlobal = window.pos() + pressLocal.toPoint();
+            QMouseEvent   press{QEvent::MouseButtonPress, pressLocal, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+            QApplication::sendEvent(&window, &press);
+
+            const QPointF draggedLocal{pressLocal.x() + 20.0, pressLocal.y()};
+            const QPoint  draggedGlobal{window.pos() + draggedLocal.toPoint()};
+            QMouseEvent   drag{QEvent::MouseMove, draggedLocal, draggedGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+            QApplication::sendEvent(&window, &drag);
+            return QRect{window.pos(), window.size()};
         }
 
         /// 浮点判等：状态量都是 double，容差吃掉最后的位噪声
@@ -3068,6 +3099,188 @@ namespace GyanisScribe
         window.show();
         QCoreApplication::processEvents();
         EXPECT_EQ(window.x(), available.left()) << "再露面时停在展开中途";
+    }
+
+    /**
+     * @brief 钉住裁剪拖到一半窗口失活：框作废、裁剪模式保留，回车不能把旧框当有效裁剪提交
+     * @details 按住拖到一半切走收不到松开事件。旧实现里 m_cropAnchor/m_cropCurrent 留在原处，
+     *          失活后的无按键移动还会继续改框，回车就把这个残留框当成用户确认的裁剪。
+     *          这里要求：失活后无按键移动不再改框，回车只退出裁剪、像素原样，旋转与翻转照常恢复。
+     */
+    TEST_F(PinWindowFixture, DeactivationDropsAnUnfinishedCropBoxBeforeEnterCommits)
+    {
+        auto &window = makeWindow(makeQuadImage());
+        window.setRotationDegrees(90.0);
+        window.startCropping();
+        ASSERT_TRUE(window.isCropping());
+
+        QMouseEvent press{QEvent::MouseButtonPress, QPointF{10.0, 10.0}, QPointF{10.0, 10.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &press);
+        QMouseEvent drag{QEvent::MouseMove, QPointF{20.0, 20.0}, QPointF{20.0, 20.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &drag);
+
+        sendWindowState(window, QEvent::WindowDeactivate);
+        // 失活后的悬停移动（无按键）不能把作废的框重新画到新落点上
+        QMouseEvent stray{QEvent::MouseMove, QPointF{35.0, 35.0}, QPointF{35.0, 35.0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &stray);
+        EXPECT_TRUE(window.isCropping()) << "失活取消了整个裁剪模式，而不是只作废没画完的框";
+        EXPECT_TRUE(nearEqual(window.rotationDegrees(), 0.0, kDegreesTolerance)) << "失活提前把裁剪前的旋转摆回来了";
+
+        pressKey(window, Qt::Key_Return);
+        EXPECT_FALSE(window.isCropping());
+        EXPECT_EQ(window.image().size(), QSize(40, 40)) << "回车提交了失活前残留的裁剪框";
+        EXPECT_EQ(window.image().pixelColor(1, 1), QColor(255, 0, 0)) << "旧框生效把原图左上角换掉了";
+        EXPECT_EQ(window.image().pixelColor(38, 38), QColor(255, 255, 0)) << "旧框生效把原图右下角换掉了";
+        EXPECT_TRUE(nearEqual(window.rotationDegrees(), 90.0, kDegreesTolerance)) << "退出裁剪没恢复进裁剪前的旋转";
+    }
+
+    /**
+     * @brief 钉住裁剪框的焦点离开路径：FocusOut 同样作废未完成的框，失焦后拖动不再改框
+     * @details 与 WindowDeactivate 对照：失焦不一定伴随窗口失活（同窗内切焦点等）。两条路都要堵住，
+     *          而且都不能动已经裁好的图与裁剪模式本身。
+     */
+    TEST_F(PinWindowFixture, FocusOutDropsAnUnfinishedCropBoxBeforeEnterCommits)
+    {
+        auto &window = makeWindow(makeQuadImage());
+        window.startCropping();
+        ASSERT_TRUE(window.isCropping());
+
+        QMouseEvent press{QEvent::MouseButtonPress, QPointF{10.0, 10.0}, QPointF{10.0, 10.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &press);
+        QMouseEvent drag{QEvent::MouseMove, QPointF{20.0, 20.0}, QPointF{20.0, 20.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &drag);
+
+        sendWindowState(window, QEvent::FocusOut);
+        QMouseEvent stray{QEvent::MouseMove, QPointF{30.0, 30.0}, QPointF{30.0, 30.0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &stray);
+        EXPECT_TRUE(window.isCropping()) << "失焦取消了整个裁剪模式";
+        EXPECT_EQ(window.image().size(), QSize(40, 40)) << "失焦提前裁了图";
+
+        pressKey(window, Qt::Key_Enter);
+        EXPECT_FALSE(window.isCropping());
+        EXPECT_EQ(window.image().size(), QSize(40, 40)) << "小键盘回车提交了失焦前残留的裁剪框";
+        EXPECT_EQ(window.image().pixelColor(1, 1), QColor(255, 0, 0)) << "失焦前残留的框生效把原图左上角换掉了";
+        EXPECT_EQ(window.image().pixelColor(38, 38), QColor(255, 255, 0)) << "失焦前残留的框生效把原图右下角换掉了";
+    }
+
+    /**
+     * @brief 钉住缩放把手丢 release 后不继续改大小：失活时定格，之后无按键移动不再缩放
+     * @details 失活后若还把 m_draggedHandle 留着，鼠标只是从窗口上飘过就会继续改缩放，
+     *          贴图会越飘越大。这里要求失活那一刻已落下的缩放保留，之后的无按键移动不再动几何。
+     */
+    TEST_F(PinWindowFixture, DeactivationStopsAnUnreleasedResizeHandle)
+    {
+        auto &window = makeWindow();
+        window.move(QPoint{100, 100});
+        const auto sized = dragRightEdgeOutward(window);
+        ASSERT_GT(sized.width(), 40) << "起拖就没生效，后面的判据落不到实处";
+
+        sendWindowState(window, QEvent::WindowDeactivate);
+        const QRect afterDeactivation{window.pos(), window.size()};
+        const QPointF strayLocal{static_cast<double>(afterDeactivation.width()) + 15.0, static_cast<double>(afterDeactivation.height()) / 2.0 + 8.0};
+        QMouseEvent  stray{QEvent::MouseMove, strayLocal, QPointF{window.pos() + strayLocal.toPoint()}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &stray);
+
+        EXPECT_EQ(window.pos(), afterDeactivation.topLeft()) << "失活后无按键移动把窗口挪了";
+        EXPECT_EQ(window.size(), afterDeactivation.size()) << "失活后无按键移动还在改缩放";
+        EXPECT_EQ(window.width(), sized.width()) << "失活不该回滚已经落下的缩放";
+    }
+
+    /**
+     * @brief 钉住缩放把手在焦点离开时同样停止：FocusOut 取消未松开的缩放拖拽
+     * @details 与 WindowDeactivate 对照，走同一条取消路径；之后无按键移动不得继续改大小。
+     */
+    TEST_F(PinWindowFixture, FocusOutStopsAnUnreleasedResizeHandle)
+    {
+        auto &window = makeWindow();
+        window.move(QPoint{100, 100});
+        const auto sized = dragRightEdgeOutward(window);
+        ASSERT_GT(sized.width(), 40) << "起拖就没生效，后面的判据落不到实处";
+
+        sendWindowState(window, QEvent::FocusOut);
+        const QSize afterFocusOut = window.size();
+        const QPointF strayLocal{static_cast<double>(afterFocusOut.width()) + 15.0, static_cast<double>(afterFocusOut.height()) / 2.0 + 8.0};
+        QMouseEvent  stray{QEvent::MouseMove, strayLocal, QPointF{window.pos() + strayLocal.toPoint()}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &stray);
+
+        EXPECT_EQ(window.size(), afterFocusOut) << "失焦后无按键移动还在改缩放";
+        EXPECT_EQ(window.width(), sized.width()) << "失焦不该回滚已经落下的缩放";
+    }
+
+    /**
+     * @brief 钉住无按键移动本身也会结束缩放拖拽：即使没有失活事件，丢了 release 也不残留
+     * @details 鼠标丢了松开事件但窗口没失活（例如抓屏/系统吞掉抬起）时，第一帧无按键移动就该收手：
+     *          这一帧与之后的几何都不得再变，且不失活也能恢复成普通悬停。
+     */
+    TEST_F(PinWindowFixture, NoButtonMoveAloneStopsAnUnreleasedResizeHandle)
+    {
+        auto &window = makeWindow();
+        window.move(QPoint{100, 100});
+        const auto sized = dragRightEdgeOutward(window);
+        ASSERT_GT(sized.width(), 40) << "起拖就没生效，后面的判据落不到实处";
+
+        const QRect beforeStray{window.pos(), window.size()};
+        const QPointF strayLocal{static_cast<double>(beforeStray.width()) + 15.0, static_cast<double>(beforeStray.height()) / 2.0 + 8.0};
+        QMouseEvent  stray{QEvent::MouseMove, strayLocal, QPointF{window.pos() + strayLocal.toPoint()}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &stray);
+
+        EXPECT_EQ(window.size(), beforeStray.size()) << "无按键移动仍在改缩放";
+        EXPECT_EQ(window.pos(), beforeStray.topLeft()) << "无按键移动把窗口挪了";
+        EXPECT_EQ(window.width(), sized.width());
+    }
+
+    /**
+     * @brief 钉住整窗拖动丢 release 后不继续挪窗：失活取消，之后的无按键移动只更新悬停
+     * @details 整窗拖动原本就查左键；这条钉的是失活后 m_dragMoved/m_dragCandidates 被清掉，
+     *          已经落下的位置保留，下一次无按键移动不发射随动信号、不挪窗口。
+     */
+    TEST_F(PinWindowFixture, DeactivationStopsAnUnreleasedWindowDrag)
+    {
+        auto &window = makeWindow();
+        window.move(QPoint{100, 100});
+
+        QMouseEvent press{QEvent::MouseButtonPress, QPointF{20.0, 20.0}, QPointF{120.0, 120.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &press);
+        QMouseEvent drag{QEvent::MouseMove, QPointF{40.0, 30.0}, QPointF{140.0, 130.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &drag);
+        ASSERT_EQ(window.pos(), QPoint(120, 110)) << "整窗拖动没生效，后面的判据落不到实处";
+
+        sendWindowState(window, QEvent::WindowDeactivate);
+        const QPoint settled = window.pos();
+        QMouseEvent  stray{QEvent::MouseMove, QPointF{80.0, 50.0}, QPointF{200.0, 180.0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &stray);
+
+        EXPECT_EQ(window.pos(), settled) << "失活后无按键移动把窗口挪了";
+    }
+
+    /**
+     * @brief 钉住失活后还能重新开始一次正常的裁剪：取消只作废没画完的框，不锁死裁剪模式
+     * @details 旧框作废后重新按下、拖框、回车应当照常裁出框里的像素，而不是被上一次残留状态搅乱。
+     */
+    TEST_F(PinWindowFixture, CroppingWorksAgainAfterADeactivatedUnfinishedBox)
+    {
+        auto &window = makeWindow(makeQuadImage());
+        window.startCropping();
+        ASSERT_TRUE(window.isCropping());
+
+        QMouseEvent press{QEvent::MouseButtonPress, QPointF{10.0, 10.0}, QPointF{10.0, 10.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &press);
+        QMouseEvent drag{QEvent::MouseMove, QPointF{20.0, 20.0}, QPointF{20.0, 20.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &drag);
+        sendWindowState(window, QEvent::WindowDeactivate);
+        ASSERT_TRUE(window.isCropping());
+
+        QMouseEvent freshPress{QEvent::MouseButtonPress, QPointF{10.0, 10.0}, QPointF{10.0, 10.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &freshPress);
+        QMouseEvent freshDrag{QEvent::MouseMove, QPointF{30.0, 30.0}, QPointF{30.0, 30.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &freshDrag);
+        pressKey(window, Qt::Key_Return);
+
+        EXPECT_FALSE(window.isCropping());
+        const auto cropped = window.image();
+        EXPECT_EQ(cropped.size(), QSize(20, 20)) << "失活后重新画的框没按新框裁";
+        EXPECT_EQ(cropped.pixelColor(1, 1), QColor(255, 0, 0));
+        EXPECT_EQ(cropped.pixelColor(18, 18), QColor(255, 255, 0));
     }
 
 } // namespace GyanisScribe

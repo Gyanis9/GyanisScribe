@@ -782,6 +782,23 @@ namespace GyanisScribe::Gui
         void hideEvent(QHideEvent *event) override;
 
         /**
+         * @brief 窗口失活：丢掉没收到松开的拖拽手势
+         * @param event 状态变化事件，只认 WindowDeactivate
+         * @details 按住拖到一半切走（Alt+Tab、弹菜单、被别的窗盖住）时收不到松开事件，
+         *          残留的拖拽状态会让之后的悬停光标继续缩放、挪窗或画裁剪框。这里只取消进行中的手势，
+         *          已经落下的缩放、位置、裁剪模式与像素原样保留。
+         */
+        void changeEvent(QEvent *event) override;
+
+        /**
+         * @brief 失去键盘焦点：同样取消没收到松开的拖拽手势
+         * @param event 焦点事件
+         * @details 失活不一定伴随 WindowDeactivate（同窗内切焦点等），两条路都要堵住；
+         *          否则失焦后的无按键移动仍会继续改缩放/裁剪框，回车还会把旧框当成有效裁剪提交。
+         */
+        void focusOutEvent(QFocusEvent *event) override;
+
+        /**
          * @brief 按下：在手柄上起拖缩放，否则开始移动
          * @param event 鼠标事件
          */
@@ -955,6 +972,13 @@ namespace GyanisScribe::Gui
 
         /// 收裁剪：commit 为真时把框里的像素留下，为假时原样退出（两路都恢复进裁剪前的旋转与翻转）
         void finishCropping(bool commit);
+
+        /**
+         * @brief 取消进行中的拖拽（缩放把手、整窗拖动、裁剪框）
+         * @details 失焦或无按键移动时调用：清掉拖拽句柄、拖动标记与裁剪框端点，
+         *          已完成的缩放/位置/裁剪模式与像素不动；裁剪框清空后回车不会再按旧框提交。
+         */
+        void cancelInterruptedDrag();
 
         /**
          * @brief 裁剪框（窗口坐标）

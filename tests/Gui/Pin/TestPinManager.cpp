@@ -6,6 +6,7 @@
 
 #include "Base/Paths.h"
 #include "Base/Text.h"
+#include "Core/Settings/ISettingsStore.h"
 #include "PinTestAssets.h"
 #include "Core/Pin/PinLayout.h"
 #include "Gui/Pin/PinManager.h"
@@ -41,9 +42,11 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace GyanisScribe
 {
@@ -171,6 +174,110 @@ namespace GyanisScribe
             }
             return nullptr;
         }
+        /// 把 std::string_view 键名转成配置接口用的 QString
+        [[nodiscard]] QString keyText(const std::string_view key)
+        {
+            return QString::fromUtf8(key.data(), static_cast<qsizetype>(key.size()));
+        }
+
+        /// 一张单色小图：缓存保存/恢复测试只认颜色，尺寸只要够小图读得回
+        [[nodiscard]] QImage makeSolidImage(const QColor &color)
+        {
+            QImage image{8, 8, QImage::Format_ARGB32};
+            image.fill(color);
+            return image;
+        }
+
+        /// 读一个文件的原始字节：判断旧缓存有没有被改过一个字节
+        [[nodiscard]] std::string readFileBytes(const std::filesystem::path &path)
+        {
+            std::ifstream file(path, std::ios::binary);
+            if (!file)
+            {
+                return {};
+            }
+            return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        }
+
+        /// 缓存目录里没清干净的保存临时名/备份名（只认本功能点名的两种中缀，别的文件不算）
+        [[nodiscard]] std::vector<std::string> pinCacheLeftovers()
+        {
+            std::vector<std::string> leftovers;
+            std::error_code          ignored;
+            const auto               directory = Base::Paths::cacheDirectory() / "Pins";
+            for (const auto &entry: std::filesystem::directory_iterator(directory, std::filesystem::directory_options::skip_permission_denied, ignored))
+            {
+                const QString name = QString::fromStdString(entry.path().filename().string());
+                if (name.contains(QStringLiteral(".staging.")) || name.contains(QStringLiteral(".backup.")))
+                {
+                    leftovers.push_back(name.toStdString());
+                }
+            }
+            return leftovers;
+        }
+
+        /// 包一层真实配置，只让点名的那一项 setValue 失败：钉住配置写到一半报错时文件与已写项都要退回去
+        class FailingKeySettings final : public Core::ISettingsStore
+        {
+        public:
+            explicit FailingKeySettings(Core::ISettingsStore &inner) : m_inner(inner)
+            {
+            }
+
+            [[nodiscard]] QString stringValue(const std::string_view key, const QString &defaultValue) const override
+            {
+                return m_inner.stringValue(key, defaultValue);
+            }
+
+            [[nodiscard]] int intValue(const std::string_view key, const int defaultValue) const override
+            {
+                return m_inner.intValue(key, defaultValue);
+            }
+
+            [[nodiscard]] bool boolValue(const std::string_view key, const bool defaultValue) const override
+            {
+                return m_inner.boolValue(key, defaultValue);
+            }
+
+            [[nodiscard]] QStringList stringListValue(const std::string_view key, const QStringList &defaultValue) const override
+            {
+                return m_inner.stringListValue(key, defaultValue);
+            }
+
+            [[nodiscard]] Base::Expected<void> setValue(const std::string_view key, const QVariant &value) override
+            {
+                if (!failKey.isEmpty() && keyText(key) == failKey)
+                {
+                    return std::unexpected(Base::Error{Base::ErrorCode::FileWriteFailed, "替身：故意让这一项配置写失败"});
+                }
+                return m_inner.setValue(key, value);
+            }
+
+            [[nodiscard]] Base::Expected<void> sync() override
+            {
+                return m_inner.sync();
+            }
+
+            [[nodiscard]] QStringList allKeys() const override
+            {
+                return m_inner.allKeys();
+            }
+
+            [[nodiscard]] Base::Expected<void> exportToFile(const std::filesystem::path &filePath) const override
+            {
+                return m_inner.exportToFile(filePath);
+            }
+
+            [[nodiscard]] Base::Expected<int> importFromFile(const std::filesystem::path &filePath) override
+            {
+                return m_inner.importFromFile(filePath);
+            }
+
+            QString failKey; ///< 点名的失败键；空表示整层直通
+
+        private:
+            Core::ISettingsStore &m_inner; ///< 真实配置：失败项之外的读写都走它
+        };
     } // namespace
 
     /**
@@ -1601,5 +1708,187 @@ namespace GyanisScribe
                     static_cast<double>(growth) / (1024.0 * 1024.0) / kCount, "\n");
         EXPECT_GE(growth, static_cast<std::size_t>(kCount) * kImageBytes / 2)
                 << "贴了 20 张 4K 图，工作集只涨了 " << growth << " 字节（不到像素量的一半）：贴图像素没有各自留在内存里";
+    }
+
+    /**
+     * @brief 钉住缓存保存的原子性：第 k 张贴图写不出来时，旧 PNG、旧配置与重启恢复出来的旧像素都不变
+     * @details 旧实现先把缓存目录清空再逐张写，第 k 张失败会让整桌旧缓存消失、恢复时一张都读不回。
+     *          这里注入第二张（下标 1）写失败，核对正式缓存逐字节未动、四项配置未动、没有半截临时文件留下，
+     *          再用真实配置重建管理器恢复，读到的仍是旧像素与旧分组/收起状态。
+     */
+    TEST_F(PinManagerFixture, FailedCacheWriteKeepsOldPngsAndConfigAndRestoresOldPixels)
+    {
+        const QColor oldRed{210, 40, 40};
+        const QColor oldGreen{40, 190, 70};
+        const QColor newBlue{40, 70, 220};
+        const QColor newYellow{230, 200, 40};
+        {
+            auto &pins = makeManager();
+            pins.addPin(makeSolidImage(oldRed), QPoint(20, 20));
+            pins.addPin(makeSolidImage(oldGreen), QPoint(200, 40));
+            ASSERT_TRUE(pins.movePinToGroup(1, 2).has_value());
+            ASSERT_TRUE(pins.renameGroup(2, QStringLiteral("参照对比")).has_value());
+            ASSERT_TRUE(pins.switchToNextGroup().has_value());
+            ASSERT_EQ(pins.activeGroup(), 2);
+            ASSERT_EQ(pins.setAllPinsConcealed(true), 1) << "活动组里原本露着的只有一张，收起只改这一张";
+            ASSERT_TRUE(pins.saveLayout().has_value()) << "旧布局没能先落盘";
+        }
+        const auto cacheDir = Base::Paths::cacheDirectory() / "Pins";
+        const auto oldPng0  = readFileBytes(cacheDir / "pin-0.png");
+        const auto oldPng1  = readFileBytes(cacheDir / "pin-1.png");
+        ASSERT_FALSE(oldPng0.empty()) << "旧布局的 pin-0.png 没写出来";
+        ASSERT_FALSE(oldPng1.empty()) << "旧布局的 pin-1.png 没写出来";
+        const QString oldLayout = settings().stringValue(Core::kPinLayout, QString());
+        const int     oldActiveGroup = settings().intValue(Core::kPinActiveGroup, Core::kFirstPinGroup);
+        const QString oldGroupNames = settings().stringValue(Core::kPinGroupNames, QString());
+        const bool    oldConcealed = settings().boolValue(Core::kPinAllConcealed, false);
+        ASSERT_EQ(oldActiveGroup, 2);
+        ASSERT_TRUE(oldConcealed);
+
+        {
+            auto &pins = makeManager();
+            ASSERT_EQ(pins.restoreLayout(), 2);
+            ASSERT_TRUE(pins.replacePinContent(0, makeSolidImage(newBlue)).has_value());
+            ASSERT_TRUE(pins.replacePinContent(1, makeSolidImage(newYellow)).has_value());
+            ASSERT_TRUE(pins.switchToNextGroup().has_value());
+            ASSERT_EQ(pins.activeGroup(), 1);
+            pins.setAllPinsConcealed(false);
+            pins.failNextPinSaveAtForTesting(1);
+            const auto saved = pins.saveLayout();
+            ASSERT_FALSE(saved.has_value()) << "注入了第二张写失败，保存不该成功";
+            EXPECT_EQ(saved.error().code, Base::ErrorCode::FileWriteFailed);
+        }
+
+        EXPECT_EQ(readFileBytes(cacheDir / "pin-0.png"), oldPng0) << "第 k 张失败时第一张旧缓存被改了：整桌旧贴图已经丢了";
+        EXPECT_EQ(readFileBytes(cacheDir / "pin-1.png"), oldPng1) << "第 k 张失败时旧缓存被覆盖了";
+        EXPECT_EQ(settings().stringValue(Core::kPinLayout, QString()), oldLayout) << "失败时布局配置被写动了";
+        EXPECT_EQ(settings().intValue(Core::kPinActiveGroup, Core::kFirstPinGroup), oldActiveGroup) << "失败时活动组被写动了";
+        EXPECT_EQ(settings().stringValue(Core::kPinGroupNames, QString()), oldGroupNames) << "失败时组名表被写动了";
+        EXPECT_EQ(settings().boolValue(Core::kPinAllConcealed, false), oldConcealed) << "失败时收起状态被写动了";
+        EXPECT_TRUE(pinCacheLeftovers().empty()) << "失败后还留着临时文件：" << ::testing::PrintToString(pinCacheLeftovers());
+
+        {
+            auto &pins = makeManager();
+            ASSERT_EQ(pins.restoreLayout(), 2) << "重建后旧布局没能恢复：缓存被失败的那次保存弄丢了";
+            ASSERT_NE(pins.pinAt(0), nullptr);
+            ASSERT_NE(pins.pinAt(1), nullptr);
+            EXPECT_EQ(static_cast<const Gui::PinWindow &>(*pins.pinAt(0)).image().pixelColor(1, 1), oldRed) << "第一张恢复出来的不是旧像素";
+            EXPECT_EQ(static_cast<const Gui::PinWindow &>(*pins.pinAt(1)).image().pixelColor(1, 1), oldGreen) << "第二张恢复出来的不是旧像素";
+            EXPECT_EQ(pins.activeGroup(), 2);
+            EXPECT_FALSE(isOnDesk(pins.pinAt(0))) << "全局收起状态没恢复，旧贴图该是收着的";
+            EXPECT_EQ(pins.groupName(2), QStringLiteral("参照对比"));
+        }
+    }
+
+    /**
+     * @brief 钉住文件切换后配置写失败的整批回退：已写进去的前几项配置与已换上正式名的新 PNG 都要退回旧值
+     * @details 只回退 PNG 不回退配置，重启后布局仍指向新几何；只回退配置不回退文件，重启后会读出半新半旧的像素。
+     *          这里点名 kPinActiveGroup 失败（它排在 kPinLayout 之后），同时核对后两项从未被写动。
+     */
+    TEST_F(PinManagerFixture, ConfigWriteFailureRollsBackCacheFilesAndEarlierConfigWrites)
+    {
+        const QColor oldRed{210, 40, 40};
+        const QColor oldGreen{40, 190, 70};
+        const QColor newBlue{40, 70, 220};
+        const QColor newYellow{230, 200, 40};
+        {
+            auto &pins = makeManager();
+            pins.addPin(makeSolidImage(oldRed), QPoint(20, 20));
+            pins.addPin(makeSolidImage(oldGreen), QPoint(200, 40));
+            ASSERT_TRUE(pins.movePinToGroup(1, 2).has_value());
+            ASSERT_TRUE(pins.renameGroup(2, QStringLiteral("参照对比")).has_value());
+            ASSERT_TRUE(pins.switchToNextGroup().has_value());
+            ASSERT_EQ(pins.setAllPinsConcealed(true), 1) << "活动组里原本露着的只有一张，收起只改这一张";
+            ASSERT_TRUE(pins.saveLayout().has_value());
+        }
+        const auto cacheDir = Base::Paths::cacheDirectory() / "Pins";
+        const auto oldPng0  = readFileBytes(cacheDir / "pin-0.png");
+        const auto oldPng1  = readFileBytes(cacheDir / "pin-1.png");
+        ASSERT_FALSE(oldPng0.empty());
+        ASSERT_FALSE(oldPng1.empty());
+        const QString oldLayout = settings().stringValue(Core::kPinLayout, QString());
+        const QString oldGroupNames = settings().stringValue(Core::kPinGroupNames, QString());
+        ASSERT_EQ(settings().intValue(Core::kPinActiveGroup, Core::kFirstPinGroup), 2);
+        ASSERT_TRUE(settings().boolValue(Core::kPinAllConcealed, false));
+
+        {
+            FailingKeySettings failing{settings()};
+            failing.failKey = keyText(Core::kPinActiveGroup);
+            Gui::PinManager pins{failing, integration()};
+            ASSERT_EQ(pins.restoreLayout(), 2);
+            ASSERT_TRUE(pins.replacePinContent(0, makeSolidImage(newBlue)).has_value());
+            ASSERT_TRUE(pins.replacePinContent(1, makeSolidImage(newYellow)).has_value());
+            ASSERT_TRUE(pins.switchToNextGroup().has_value());
+            ASSERT_EQ(pins.activeGroup(), 1);
+            pins.setAllPinsConcealed(false);
+            const auto saved = pins.saveLayout();
+            ASSERT_FALSE(saved.has_value()) << "活动组写不进去，保存不该报成功";
+            EXPECT_EQ(saved.error().code, Base::ErrorCode::FileWriteFailed);
+            // 失败已经吃过，后面析构与核对都按真实配置走
+            failing.failKey.clear();
+        }
+
+        EXPECT_EQ(settings().stringValue(Core::kPinLayout, QString()), oldLayout) << "先写进去的布局项没退回旧值";
+        EXPECT_EQ(settings().intValue(Core::kPinActiveGroup, Core::kFirstPinGroup), 2) << "活动组没保持旧值";
+        EXPECT_EQ(settings().stringValue(Core::kPinGroupNames, QString()), oldGroupNames) << "组名表被改动了";
+        EXPECT_TRUE(settings().boolValue(Core::kPinAllConcealed, false)) << "收起状态被改动了";
+        EXPECT_EQ(readFileBytes(cacheDir / "pin-0.png"), oldPng0) << "配置失败后第一张旧缓存没退回来";
+        EXPECT_EQ(readFileBytes(cacheDir / "pin-1.png"), oldPng1) << "配置失败后第二张旧缓存没退回来";
+        EXPECT_TRUE(pinCacheLeftovers().empty()) << "配置失败后还留着临时文件：" << ::testing::PrintToString(pinCacheLeftovers());
+
+        {
+            auto &pins = makeManager();
+            ASSERT_EQ(pins.restoreLayout(), 2);
+            EXPECT_EQ(static_cast<const Gui::PinWindow &>(*pins.pinAt(0)).image().pixelColor(1, 1), oldRed);
+            EXPECT_EQ(static_cast<const Gui::PinWindow &>(*pins.pinAt(1)).image().pixelColor(1, 1), oldGreen);
+            EXPECT_EQ(pins.activeGroup(), 2);
+            EXPECT_FALSE(isOnDesk(pins.pinAt(0)));
+            EXPECT_EQ(pins.groupName(2), QStringLiteral("参照对比"));
+        }
+    }
+
+    /**
+     * @brief 钉住成功路径：新 PNG 换掉同序号的旧缓存、张数变少后的旧缓存被清掉，且不留临时名/备份名
+     * @details 只写不替换会让重启后读出上一桌的像素；张数从三张减到两张时 pin-2.png 不清会一直占盘。
+     */
+    TEST_F(PinManagerFixture, SuccessfulSaveReplacesPinnedCacheAndDropsStaleEntries)
+    {
+        const QColor firstA{210, 40, 40};
+        const QColor firstB{40, 190, 70};
+        const QColor firstC{40, 70, 220};
+        {
+            auto &pins = makeManager();
+            pins.addPin(makeSolidImage(firstA), QPoint(20, 20));
+            pins.addPin(makeSolidImage(firstB), QPoint(200, 40));
+            pins.addPin(makeSolidImage(firstC), QPoint(380, 60));
+            ASSERT_TRUE(pins.saveLayout().has_value());
+        }
+        const auto cacheDir = Base::Paths::cacheDirectory() / "Pins";
+        const auto oldPng0  = readFileBytes(cacheDir / "pin-0.png");
+        const auto oldPng1  = readFileBytes(cacheDir / "pin-1.png");
+        ASSERT_FALSE(oldPng0.empty());
+        ASSERT_FALSE(oldPng1.empty());
+        ASSERT_TRUE(std::filesystem::exists(cacheDir / "pin-2.png"));
+
+        const QColor secondA{230, 200, 40};
+        const QColor secondB{40, 200, 210};
+        {
+            auto &pins = makeManager();
+            pins.addPin(makeSolidImage(secondA), QPoint(20, 20));
+            pins.addPin(makeSolidImage(secondB), QPoint(200, 40));
+            ASSERT_TRUE(pins.saveLayout().has_value()) << "成功路径的保存不该失败";
+        }
+
+        EXPECT_NE(readFileBytes(cacheDir / "pin-0.png"), oldPng0) << "同序号旧缓存没被新图替换";
+        EXPECT_NE(readFileBytes(cacheDir / "pin-1.png"), oldPng1) << "同序号旧缓存没被新图替换";
+        EXPECT_FALSE(std::filesystem::exists(cacheDir / "pin-2.png")) << "张数从三张减到两张后，旧缓存 pin-2.png 还在";
+        EXPECT_TRUE(pinCacheLeftovers().empty()) << "成功后还留着临时文件：" << ::testing::PrintToString(pinCacheLeftovers());
+
+        {
+            auto &pins = makeManager();
+            ASSERT_EQ(pins.restoreLayout(), 2);
+            EXPECT_EQ(static_cast<const Gui::PinWindow &>(*pins.pinAt(0)).image().pixelColor(1, 1), secondA) << "重启后第一张读到的不是新缓存";
+            EXPECT_EQ(static_cast<const Gui::PinWindow &>(*pins.pinAt(1)).image().pixelColor(1, 1), secondB) << "重启后第二张读到的不是新缓存";
+        }
     }
 } // namespace GyanisScribe

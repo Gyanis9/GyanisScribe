@@ -11,6 +11,7 @@
 
 #include "Core/Capture/ScreenUtils.h"
 #include "Core/Record/RecorderConfig.h"
+#include "Core/Rewind/FrameChangeDetector.h"
 
 #include <QImage>
 #include <QPoint>
@@ -40,6 +41,9 @@ namespace GyanisScribe::Gui
 
     /// 实时取景的刷新间隔，毫秒：与截图那边的实时取景同档，再快就只是白烧 CPU
     inline constexpr int kRegionPreviewIntervalMs = 33;
+
+    /// 实时取景连续抓帧失败到这个次数就停表：屏幕锁住或捕获失效时，33ms 一跳只是白烧
+    inline constexpr int kRegionPreviewFailureLimit = 3;
 
     /**
      * @brief 一块屏幕上的录屏区域选择遮罩
@@ -91,6 +95,15 @@ namespace GyanisScribe::Gui
         /// 实时取景此刻在不在跑
         [[nodiscard]] bool isLivePreviewRunningForTesting() const noexcept;
 
+        /// 立即走一次实时取景这一跳：用例不靠等 33ms，直接钉住计数与停表状态
+        void refreshLivePreviewForTesting();
+
+        /// 当前底图：用例拿它钉住「未变帧不替换、失败保留上一帧」
+        [[nodiscard]] const QImage &backdropForTesting() const noexcept;
+
+        /// 底图被新帧替换过几次：用例据此断言未变帧没有触发整窗重绘
+        [[nodiscard]] quint64 adoptedFrameCountForTesting() const noexcept;
+
     signals:
         /// 选区变了（拖新块、拉把手、平移都会走这里）
         void regionChanged(const QRect &region);
@@ -129,6 +142,17 @@ namespace GyanisScribe::Gui
          */
         void mouseReleaseEvent(QMouseEvent *event) override;
         /**
+         * @brief 窗口失活时取消进行中的拖拽
+         * @details 重写 QWidget::changeEvent()：失活收不到松手，不取消的话鼠标再路过也会接着改选区。
+         * @param event 窗口事件，只认 WindowDeactivate
+         */
+        void changeEvent(QEvent *event) override;
+        /**
+         * @brief 键盘焦点离开时同样取消进行中的拖拽
+         * @param event 焦点事件
+         */
+        void focusOutEvent(QFocusEvent *event) override;
+        /**
          * @brief 只认 Esc：取消这一轮
          * @details 重写 QWidget::keyPressEvent()：不绑 Enter——录制器里有别的默认按钮，抢过去会误触开始录制；
          * 其余按键一律交回基类。
@@ -157,7 +181,10 @@ namespace GyanisScribe::Gui
         /// 改选区：真变了才重画并报出去，逐帧移动不至于把同一块区域报几十遍
         void setRegion(const QRect &region);
 
-        /// 定时器每一跳：非阻塞取一帧换底图；取不到就留着上一张，不因此退避也不计数
+        /// 清掉起块与拉把手状态，保留当前选区；失活、丢松手、无键移动共用这一处
+        void cancelInterruptedDrag();
+
+        /// 定时器每一跳：非阻塞取一帧，指纹相同就不重画；连续失败到上限就停表
         void refreshLivePreview();
 
         /// 把一帧收作底图，顺带按它的缩放因子标好，绘制时才能按逻辑坐标贴回原位
@@ -179,6 +206,9 @@ namespace GyanisScribe::Gui
 
         bool m_previewProbed = false;                              ///< 排不排除得了自己这件事只问一次
         bool m_liveAllowed   = false;                              ///< 这一轮允许实时取景
+        Core::FrameFingerprint m_lastFingerprint;                  ///< 上一张实时帧的指纹，用来跳过未变帧
+        int  m_previewFailures = 0;                                ///< 连续抓帧失败次数，成功即清零
+        quint64 m_adoptedFrameCount = 0;                           ///< 底图被替换的次数，只供用例计数
 
         bool                m_boxing = false;                      ///< 正在拖一块新的
         Core::SelectionGrip m_grip   = Core::SelectionGrip::None;  ///< 正在拖的是哪一处把手

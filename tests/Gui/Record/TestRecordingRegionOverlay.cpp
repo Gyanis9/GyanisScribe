@@ -11,6 +11,7 @@
 #include <QApplication>
 #include <QColor>
 #include <QEvent>
+#include <QFocusEvent>
 #include <QImage>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -52,6 +53,8 @@ namespace
         bool        nonBlockingSupported = true; ///< 这个来源会不会真非阻塞取帧
         mutable int nonBlockingCalls     = 0;     ///< 非阻塞抓帧被调了几次
         mutable int blockingCalls        = 0;     ///< 阻塞抓帧被调了几次
+        QColor      frameColor{32, 32, 32};        ///< 当前这几拍抓到的画面是什么颜色
+        mutable int failNonBlockingRemaining = 0; ///< 接下来几拍非阻塞抓帧要报失败
 
         [[nodiscard]] Expected<CapturedImage> grabScreen(const QString &screenName) const override
         {
@@ -73,14 +76,19 @@ namespace
         [[nodiscard]] Expected<CapturedImage> tryGrabScreenNonBlocking(const QString &screenName) const override
         {
             ++nonBlockingCalls;
+            if (failNonBlockingRemaining > 0)
+            {
+                --failNonBlockingRemaining;
+                return std::unexpected(Error{ErrorCode::ScreenUnavailable, "替身：这一拍取不到帧"});
+            }
             return frame(screenName);
         }
 
     private:
-        [[nodiscard]] static CapturedImage frame(const QString &screenName)
+        [[nodiscard]] CapturedImage frame(const QString &screenName) const
         {
             QImage image{200, 120, QImage::Format_ARGB32_Premultiplied};
-            image.fill(QColor{32, 32, 32});
+            image.fill(frameColor);
             return CapturedImage{image, QSize{200, 120}, 1.0, screenName};
         }
     };
@@ -211,6 +219,13 @@ namespace
         {
             QMouseEvent release{QEvent::MouseButtonRelease, QPointF{point}, QPointF{point}, Qt::LeftButton, Qt::NoButton, Qt::KeyboardModifiers{}};
             QApplication::sendEvent(&overlay, &release);
+        }
+
+        /// 报一次不带任何按键的移动：只有悬停，不该再改选区
+        static void hoverWithoutButtons(QWidget &overlay, const QPoint &point)
+        {
+            QMouseEvent move{QEvent::MouseMove, QPointF{point}, QPointF{point}, Qt::NoButton, Qt::NoButton, Qt::KeyboardModifiers{}};
+            QApplication::sendEvent(&overlay, &move);
         }
     };
 
@@ -414,5 +429,129 @@ namespace
         EXPECT_FALSE(overlay->isLivePreviewRunningForTesting()) << "取帧源只能阻塞抓屏，却还是开了 33ms 实时取景";
         EXPECT_EQ(source.nonBlockingCalls, 0) << "明知会退化成阻塞抓屏，还去调了非阻塞抓帧";
         EXPECT_EQ(source.blockingCalls, 1) << "放弃实时取景时没取那张唯一的静帧，底图是一片纯黑";
+    }
+
+    /**
+     * @brief 画面没变就不换底图；变了才换
+     * @details 33ms 一跳整窗重画在静止桌面上纯属白烧；判同靠指纹，改了颜色必须认出来。
+     */
+    TEST_F(RecordingRegionOverlayFixture, UnchangedFramesSkipBackdropReplacementUntilTheDesktopChanges)
+    {
+        OverlayScreenSource source;
+        OverlayPlatform     platform{true};
+        const auto          overlay = makeOverlay(source, platform);
+
+        overlay->show();
+        QCoreApplication::processEvents();
+        overlay->refreshLivePreviewForTesting();
+        const quint64 adoptedAfterFirst = overlay->adoptedFrameCountForTesting();
+        const int     callsAfterFirst  = source.nonBlockingCalls;
+
+        for (int i = 0; i < 3; ++i)
+            overlay->refreshLivePreviewForTesting();
+        EXPECT_EQ(source.nonBlockingCalls, callsAfterFirst + 3) << "指纹判同之前没去抓帧，变的画面会漏掉";
+        EXPECT_EQ(overlay->adoptedFrameCountForTesting(), adoptedAfterFirst) << "画面没变仍然每跳替换底图并重绘";
+
+        source.frameColor = QColor{200, 60, 60};
+        overlay->refreshLivePreviewForTesting();
+        EXPECT_EQ(overlay->adoptedFrameCountForTesting(), adoptedAfterFirst + 1) << "画面变了却没换上新的一帧";
+        ASSERT_FALSE(overlay->backdropForTesting().isNull());
+        EXPECT_EQ(overlay->backdropForTesting().pixelColor(0, 0), (QColor{200, 60, 60})) << "换了指纹却没把新画面铺到底图上";
+    }
+
+    /**
+     * @brief 连续抓帧失败到上限就停表；重新显示要恢复取景
+     * @details 捕获失效时 33ms 空转白烧；但屏幕回来后不能一停到死。
+     */
+    TEST_F(RecordingRegionOverlayFixture, ConsecutiveGrabFailuresStopTheTimerAndShowingAgainRecovers)
+    {
+        OverlayScreenSource source;
+        OverlayPlatform     platform{true};
+        const auto          overlay = makeOverlay(source, platform);
+
+        overlay->show();
+        QCoreApplication::processEvents();
+        overlay->refreshLivePreviewForTesting();
+        const quint64 adoptedBeforeFailures = overlay->adoptedFrameCountForTesting();
+        const QImage  lastGoodBackdrop      = overlay->backdropForTesting();
+
+        source.failNonBlockingRemaining = GyanisScribe::Gui::kRegionPreviewFailureLimit;
+        for (int i = 0; i < GyanisScribe::Gui::kRegionPreviewFailureLimit; ++i)
+        {
+            overlay->refreshLivePreviewForTesting();
+            if (i + 1 < GyanisScribe::Gui::kRegionPreviewFailureLimit)
+                EXPECT_TRUE(overlay->isLivePreviewRunningForTesting()) << "还没到失败上限就提前停表了";
+        }
+        EXPECT_FALSE(overlay->isLivePreviewRunningForTesting()) << "连续抓帧失败到上限仍每 33ms 空转";
+        EXPECT_EQ(overlay->adoptedFrameCountForTesting(), adoptedBeforeFailures) << "失败帧不该覆盖上一张底图";
+        EXPECT_EQ(overlay->backdropForTesting(), lastGoodBackdrop) << "失败期间底图被动了";
+
+        overlay->hide();
+        source.frameColor = QColor{60, 200, 60};
+        overlay->show();
+        QCoreApplication::processEvents();
+        EXPECT_TRUE(overlay->isLivePreviewRunningForTesting()) << "重新显示没有恢复实时取景";
+        overlay->refreshLivePreviewForTesting();
+        EXPECT_EQ(overlay->adoptedFrameCountForTesting(), adoptedBeforeFailures + 1) << "恢复之后第一张新画面没被采纳";
+        EXPECT_EQ(overlay->backdropForTesting().pixelColor(0, 0), (QColor{60, 200, 60}));
+    }
+
+    /**
+     * @brief 起新块途中窗口失活，之后的悬停移动不能接着改选区
+     * @details 失活收不到松手；不取消的话鼠标一飘过就按旧锚点接着拉。
+     */
+    TEST_F(RecordingRegionOverlayFixture, WindowDeactivateStopsAnInProgressBoxDrag)
+    {
+        OverlayScreenSource source;
+        OverlayPlatform     platform{true};
+        const auto          overlay = makeOverlay(source, platform);
+
+        pressAt(*overlay, QPoint{20, 20});
+        moveWhileHolding(*overlay, QPoint{120, 80});
+        const QRect duringDrag = overlay->selectedRegion();
+        ASSERT_FALSE(duringDrag.isEmpty());
+
+        QEvent deactivate{QEvent::WindowDeactivate};
+        QApplication::sendEvent(overlay.get(), &deactivate);
+        hoverWithoutButtons(*overlay, QPoint{300, 200});
+        EXPECT_EQ(overlay->selectedRegion(), duringDrag) << "失活后无按键移动仍按旧锚点改选区";
+    }
+
+    /**
+     * @brief 拉把手途中焦点离开，之后的悬停移动不能接着改选区，已拉到的位置保留
+     */
+    TEST_F(RecordingRegionOverlayFixture, FocusOutStopsAnInProgressGripDrag)
+    {
+        OverlayScreenSource source;
+        OverlayPlatform     platform{true};
+        const auto          overlay = makeOverlay(source, platform);
+
+        overlay->setInitialRegion(QRect{20, 20, 100, 60});
+        const QPoint corner = overlay->selectedRegion().bottomRight();
+        pressAt(*overlay, corner);
+        moveWhileHolding(*overlay, corner + QPoint{10, 10});
+        const QRect duringDrag = overlay->selectedRegion();
+
+        QFocusEvent focusOut{QEvent::FocusOut};
+        QApplication::sendEvent(overlay.get(), &focusOut);
+        hoverWithoutButtons(*overlay, corner + QPoint{40, 40});
+        EXPECT_EQ(overlay->selectedRegion(), duringDrag) << "焦点离开后无按键移动仍按旧起点改选区";
+    }
+
+    /**
+     * @brief 没收到松手就来了无按键移动，同样只当悬停
+     */
+    TEST_F(RecordingRegionOverlayFixture, NoButtonMoveAloneCancelsAnInProgressDrag)
+    {
+        OverlayScreenSource source;
+        OverlayPlatform     platform{true};
+        const auto          overlay = makeOverlay(source, platform);
+
+        pressAt(*overlay, QPoint{20, 20});
+        moveWhileHolding(*overlay, QPoint{120, 80});
+        const QRect duringDrag = overlay->selectedRegion();
+
+        hoverWithoutButtons(*overlay, QPoint{300, 200});
+        EXPECT_EQ(overlay->selectedRegion(), duringDrag) << "无按键移动被当成了拖拽";
     }
 } // namespace

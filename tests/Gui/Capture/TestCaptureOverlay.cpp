@@ -11,6 +11,8 @@
 #include "Gui/Controls/AppShortcuts.h"
 
 #include <QApplication>
+#include <QEvent>
+#include <QFocusEvent>
 #include <QClipboard>
 #include <QFont>
 #include <QGuiApplication>
@@ -105,10 +107,32 @@ namespace
         return QPointF{kScreenGeometry.topLeft() + local};
     }
 
+    /// 悬停移动：没有键按着（光标划过）。正在拖框时这一下意味着抬起事件丢了，按取消中断处理
     void moveOver(CaptureOverlay &overlay, const QPoint &local)
     {
         QMouseEvent event{QEvent::MouseMove, QPointF{local}, globalOf(local), Qt::NoButton, Qt::NoButton, Qt::KeyboardModifiers{}};
         QApplication::sendEvent(&overlay, &event);
+    }
+
+    /// 按住左键拖动：选中期间真正带着左键的移动，松手前选区跟着它走
+    void dragMoveOver(CaptureOverlay &overlay, const QPoint &local, const Qt::KeyboardModifiers modifiers = Qt::KeyboardModifiers{})
+    {
+        QMouseEvent event{QEvent::MouseMove, QPointF{local}, globalOf(local), Qt::NoButton, Qt::LeftButton, modifiers};
+        QApplication::sendEvent(&overlay, &event);
+    }
+
+    /// 投一条窗口失活或焦点移走的事件：模拟抬起事件丢失时系统发来的那一条
+    void sendWindowState(CaptureOverlay &overlay, const QEvent::Type type)
+    {
+        if (type == QEvent::FocusOut)
+        {
+            QFocusEvent event{QEvent::FocusOut, Qt::ActiveWindowFocusReason};
+            QApplication::sendEvent(&overlay, &event);
+        } else
+        {
+            QEvent event{type};
+            QApplication::sendEvent(&overlay, &event);
+        }
     }
 
     void buttonAt(CaptureOverlay &overlay, const QEvent::Type type, const QPoint &local)
@@ -157,7 +181,7 @@ TEST_F(CaptureOverlayFixture, RepeatedMovesMeasureEachHintLineOnce)
 
     // 换一块新选区：读数文案跟着变，必须重算——吃旧结果会把提示裁成上一块的宽度
     buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{10, 10});
-    moveOver(*overlay, QPoint{210, 210});
+    dragMoveOver(*overlay, QPoint{210, 210});
     EXPECT_GT(overlay->hintTextMeasureCountForTesting(), afterFirst) << "读数换了文案还在用旧尺寸";
 }
 
@@ -313,7 +337,7 @@ TEST_F(CaptureOverlayFixture, TinyJitterAfterPressStillAdoptsTheHoveredWindow)
 
     moveOver(*overlay, QPoint{200, 160});
     buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{200, 160});
-    moveOver(*overlay, QPoint{202, 162});
+    dragMoveOver(*overlay, QPoint{202, 162});
     buttonAt(*overlay, QEvent::MouseButtonRelease, QPoint{202, 162});
 
     ASSERT_EQ(emitted, 1) << "松手没有交出选区";
@@ -343,7 +367,7 @@ TEST_F(CaptureOverlayFixture, ThinDragIsNotAnInPlaceClick)
     moveOver(*overlay, QPoint{200, 160});
     ASSERT_TRUE(overlay->hoveredRegion().has_value()) << "先得有悬停候选，后面的判据才验得到「被吞掉」";
     buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{200, 160});
-    moveOver(*overlay, QPoint{399, 162});
+    dragMoveOver(*overlay, QPoint{399, 162});
     buttonAt(*overlay, QEvent::MouseButtonRelease, QPoint{399, 162});
 
     ASSERT_EQ(emitted, 1) << "松手没有交出选区";
@@ -360,7 +384,7 @@ TEST_F(CaptureOverlayFixture, DraggedRegionStillWinsOverHover)
 
     moveOver(*overlay, QPoint{110, 160});
     buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{400, 300});
-    moveOver(*overlay, QPoint{460, 360});
+    dragMoveOver(*overlay, QPoint{460, 360});
     buttonAt(*overlay, QEvent::MouseButtonRelease, QPoint{460, 360});
 
     EXPECT_EQ(overlay->selectedRegion(), QRect(400, 300, 61, 61)) << "拖出来的选区被悬停顶掉了";
@@ -434,7 +458,7 @@ TEST_F(CaptureOverlayFixture, MagnifierTravelsWithTheCursorBeyondDragging)
 
     // 拖出一块再松开：选区落定、抓点摆出来之后它仍该跟着光标
     buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{100, 150});
-    moveOver(*overlay, QPoint{200, 230});
+    dragMoveOver(*overlay, QPoint{200, 230});
     buttonAt(*overlay, QEvent::MouseButtonRelease, QPoint{200, 230});
     EXPECT_TRUE(overlay->isMagnifierVisible()) << "选区落定之后放大镜就没了：拉手柄对齐边线时没有读数";
 }
@@ -664,7 +688,7 @@ void pressKeyAutoRepeat(CaptureOverlay &overlay, const Qt::Key key, const Qt::Ke
 void dragOut(CaptureOverlay &overlay, const QPoint &anchor, const QPoint &current)
 {
     buttonAt(overlay, QEvent::MouseButtonPress, anchor);
-    moveOver(overlay, current);
+    dragMoveOver(overlay, current);
     buttonAt(overlay, QEvent::MouseButtonRelease, current);
 }
 
@@ -815,7 +839,7 @@ TEST_F(CaptureOverlayFixture, DraggingABottomRightGripReshapesTheSameSelection)
     ASSERT_EQ(settled, QRect(100, 100, 41, 21));
 
     buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{140, 120});
-    moveOver(*overlay, QPoint{160, 130});
+    dragMoveOver(*overlay, QPoint{160, 130});
     buttonAt(*overlay, QEvent::MouseButtonRelease, QPoint{160, 130});
 
     EXPECT_EQ(overlay->selectedRegion(), QRect(100, 100, 61, 31)) << "拖右下角没把这块改大";
@@ -830,7 +854,7 @@ TEST_F(CaptureOverlayFixture, DraggingInsideMovesTheSelectionWithoutResizing)
     dragOut(*overlay, QPoint{100, 100}, QPoint{140, 120});
 
     buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{120, 110});
-    moveOver(*overlay, QPoint{140, 115});
+    dragMoveOver(*overlay, QPoint{140, 115});
     buttonAt(*overlay, QEvent::MouseButtonRelease, QPoint{140, 115});
 
     EXPECT_EQ(overlay->selectedRegion(), QRect(120, 105, 41, 21)) << "拖内部没挪位置，或顺手改了大小";
@@ -846,7 +870,7 @@ TEST_F(CaptureOverlayFixture, PressingFarAwayStartsAFreshSelection)
     dragOut(*overlay, QPoint{100, 100}, QPoint{140, 120});
 
     buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{400, 400});
-    moveOver(*overlay, QPoint{500, 450});
+    dragMoveOver(*overlay, QPoint{500, 450});
     buttonAt(*overlay, QEvent::MouseButtonRelease, QPoint{500, 450});
 
     EXPECT_EQ(overlay->selectedRegion(), QRect(400, 400, 101, 51)) << "远处按下没开出新的一块";
@@ -993,7 +1017,7 @@ TEST_F(CaptureOverlayFixture, RegionHistoryKeysCycleThroughRecentSelections)
 
     // 自己重新框一块之后：位次从头起，而不是接着上一轮
     buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{200, 200});
-    moveOver(*overlay, QPoint{260, 250});
+    dragMoveOver(*overlay, QPoint{260, 250});
     buttonAt(*overlay, QEvent::MouseButtonRelease, QPoint{260, 250});
     EXPECT_EQ(overlay->selectedRegion(), QRect(200, 200, 61, 51)) << "手框的这一块没落定，后面的判据无从谈起";
     pressKey(*overlay, Qt::Key_R);
@@ -1452,7 +1476,7 @@ TEST_F(CaptureOverlayFixture, ConfirmHintRidesUnderTheSizeReadout)
 {
     auto overlay = makeOverlay();
     buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{200, 200});
-    moveOver(*overlay, QPoint{500, 450});
+    dragMoveOver(*overlay, QPoint{500, 450});
     buttonAt(*overlay, QEvent::MouseButtonRelease, QPoint{500, 450});
 
     const auto shot = overlay->grab().toImage();
@@ -1601,7 +1625,7 @@ TEST_F(CaptureOverlayFixture, MouseReleaseConfirmsTheDrawnRegion)
                      });
 
     buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{100, 120});
-    moveOver(*overlay, QPoint{400, 300});
+    dragMoveOver(*overlay, QPoint{400, 300});
     buttonAt(*overlay, QEvent::MouseButtonRelease, QPoint{400, 300});
 
     EXPECT_EQ(emitted, 1) << "松手没有交出选区";
@@ -1623,7 +1647,7 @@ TEST_F(CaptureOverlayFixture, ReleasingAGripAdjustmentDoesNotConfirm)
     ASSERT_FALSE(overlay->selectedRegion().isNull());
 
     buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{799, 599});
-    moveOver(*overlay, QPoint{700, 500});
+    dragMoveOver(*overlay, QPoint{700, 500});
     buttonAt(*overlay, QEvent::MouseButtonRelease, QPoint{700, 500});
 
     EXPECT_EQ(emitted, 0) << "拖抓点松手被当成了确认";
@@ -1669,4 +1693,101 @@ TEST_F(CaptureOverlayFixture, HoverFallsBackToTheContainingAncestorWhenTheCursor
     ASSERT_TRUE(overlay->hoveredRegion().has_value());
     EXPECT_EQ(*overlay->hoveredRegion(), QRect(100, 100, 300, 200)) << "没有元素包含光标时没有退回整窗";
     EXPECT_TRUE(overlay->hoveredRegion()->contains(QPoint{390, 250})) << "悬停矩形没包含当前光标";
+}
+
+/// 框选进行中窗口失活或焦点移走：收掉手势态、端点在取消那一刻定格，后续无按键移动不再改选区
+TEST_F(CaptureOverlayFixture, WindowDeactivateCancelsAnInProgressSelectionDrag)
+{
+    auto overlay = makeOverlay();
+    int  emitted = 0;
+    QRect confirmed;
+    QObject::connect(overlay.get(), &CaptureOverlay::regionSelected, overlay.get(), [&](const QRect &region) {
+        ++emitted;
+        confirmed = region;
+    });
+
+    buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{100, 100});
+    dragMoveOver(*overlay, QPoint{220, 180});
+    const auto before = overlay->selectedRegion();
+    ASSERT_EQ(before, QRect(100, 100, 121, 81)) << "带左键拖动时框选没跟着走";
+
+    sendWindowState(*overlay, QEvent::WindowDeactivate);
+    moveOver(*overlay, QPoint{400, 350});
+    EXPECT_EQ(overlay->selectedRegion(), before) << "窗口失活后无按键移动仍把框选拉长：抬起丢了也没有收手";
+    EXPECT_EQ(emitted, 0) << "失活取消不是松手确认，不该交出半截选区";
+
+    // 再把左键按下→拖动应能重新起一段，不被前一次的残留卡死
+    buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{300, 300});
+    dragMoveOver(*overlay, QPoint{340, 330});
+    EXPECT_EQ(overlay->selectedRegion(), QRect(300, 300, 41, 31)) << "失活后重新框选没起来，手势态没收干净";
+}
+
+TEST_F(CaptureOverlayFixture, FocusOutCancelsAnInProgressSelectionDragAndKeepsTheSettledSelection)
+{
+    auto overlay = makeOverlay();
+    dragOut(*overlay, QPoint{100, 100}, QPoint{200, 180});
+    const auto settled = overlay->selectedRegion();
+    ASSERT_EQ(settled, QRect(100, 100, 101, 81));
+
+    // 已落定的选区上再按一次另起新框，拖到一半键盘焦点走了
+    int emitted = 0;
+    QObject::connect(overlay.get(), &CaptureOverlay::regionSelected, overlay.get(), [&](const QRect &) { ++emitted; });
+    buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{400, 400});
+    dragMoveOver(*overlay, QPoint{500, 460});
+    const auto mid = overlay->selectedRegion();
+    ASSERT_EQ(mid, QRect(400, 400, 101, 61));
+
+    sendWindowState(*overlay, QEvent::FocusOut);
+    moveOver(*overlay, QPoint{600, 560});
+    EXPECT_EQ(overlay->selectedRegion(), mid) << "失焦后无按键移动还在改半截新框";
+    EXPECT_EQ(emitted, 0) << "失焦不该确认选区";
+
+    // 已完成为止的选区保留，重新开始框选时仍能正常落定
+    dragOut(*overlay, QPoint{40, 50}, QPoint{140, 110});
+    EXPECT_EQ(overlay->selectedRegion(), QRect(40, 50, 101, 61)) << "失焦后重新拖出的框没接上";
+    EXPECT_EQ(emitted, 1);
+}
+
+TEST_F(CaptureOverlayFixture, WindowDeactivateStopsAGripDragWithoutLosingTheReshapedSelection)
+{
+    auto overlay = makeOverlay();
+    dragOut(*overlay, QPoint{100, 100}, QPoint{140, 120});
+    ASSERT_EQ(overlay->selectedRegion(), QRect(100, 100, 41, 21));
+
+    // 抓右下角，带左键把选区改大一段
+    buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{140, 120});
+    dragMoveOver(*overlay, QPoint{200, 160});
+    const auto reshaped = overlay->selectedRegion();
+    ASSERT_EQ(reshaped, QRect(100, 100, 101, 61));
+
+    sendWindowState(*overlay, QEvent::WindowDeactivate);
+    moveOver(*overlay, QPoint{300, 260});
+    EXPECT_EQ(overlay->selectedRegion(), reshaped) << "失活后无按键移动还在用抓点改选区";
+    EXPECT_EQ(overlay->selectedRegion(), QRect(100, 100, 101, 61)) << "取消抓点拖拽把已改好的大小丢了";
+
+    // 抓点拖拽被取消后：光标回到选区内部按下，仍是新起一块或移动，不残留旧的调整档
+    dragOut(*overlay, QPoint{500, 400}, QPoint{560, 440});
+    EXPECT_EQ(overlay->selectedRegion(), QRect(500, 400, 61, 41)) << "抓点拖拽被取消后重新框选没起来";
+}
+
+TEST_F(CaptureOverlayFixture, NoButtonMoveAloneCancelsAGripDragAndTheNextDragWorks)
+{
+    auto overlay = makeOverlay();
+    dragOut(*overlay, QPoint{100, 100}, QPoint{140, 120});
+    ASSERT_EQ(overlay->selectedRegion(), QRect(100, 100, 41, 21));
+
+    buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{120, 110});
+    dragMoveOver(*overlay, QPoint{160, 125});
+    const auto moved = overlay->selectedRegion();
+    ASSERT_EQ(moved, (QRect{140, 115, 41, 21}));
+
+    // 抬起事件丢了：接下来的移动只带 NoButton，选区必须停在原地
+    moveOver(*overlay, QPoint{260, 200});
+    EXPECT_EQ(overlay->selectedRegion(), moved) << "没有按键的移动还把移动中的选区拖着走";
+
+    // 取消后再一次正常按、拖、松：能把选区改大，说明没有卡在移动档
+    buttonAt(*overlay, QEvent::MouseButtonPress, QPoint{180, 135});
+    dragMoveOver(*overlay, QPoint{220, 155});
+    buttonAt(*overlay, QEvent::MouseButtonRelease, QPoint{220, 155});
+    EXPECT_EQ(overlay->selectedRegion(), (QRect{140, 115, 81, 41})) << "无按键移动取消后抓点拖拽失灵";
 }

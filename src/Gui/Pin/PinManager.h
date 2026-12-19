@@ -355,6 +355,14 @@ namespace GyanisScribe::Gui
          */
         [[nodiscard]] PinBatchSaveReport saveSelectedPins(PinWindow &source);
 
+        /**
+         * @brief 让下一次 saveLayout 在第 index 张贴图写缓存时交回失败（测试注入）
+         * @param index 0 起的张序；负值表示取消注入
+         * @details 落盘失败只能靠环境凑出来，靠注入才能稳定钉住「第 k 张失败仍保留旧文件与旧配置」；
+         *          注入只生效一次，之后的保存照常走。
+         */
+        void failNextPinSaveAtForTesting(int index) noexcept;
+
     signals:
         /**
          * @brief 贴图张数变了
@@ -490,6 +498,7 @@ namespace GyanisScribe::Gui
         PinWindow                              *m_solo         = nullptr;              ///< 「只看这一张」的主角；空表示没开
         std::deque<ClosedPin>                   m_closedPins;                          ///< 最近关掉的贴图（新的在前），上限 kClosedPinHistorySize
         QMap<int, QString>                      m_groupNames;                          ///< 各组名字，没起过名字的组不在表里；与配置里那一格同内容
+        int                                     m_failSaveAtIndexForTesting = -1;      ///< 测试注入：下一次保存写到这一张时交回失败；负数表示不注入
     };
 
 } // namespace GyanisScribe::Gui

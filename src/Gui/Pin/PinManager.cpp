@@ -12,11 +12,14 @@
 #include <QImage>
 #include <QMimeData>
 #include <QPoint>
+#include <QUuid>
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <format>
 #include <iterator>
+#include <utility>
 
 namespace
 {
@@ -32,8 +35,88 @@ namespace
         return QStringLiteral("pin-%1.png").arg(index);
     }
 
+    /// 同目录临时文件名：整批写完后才换成正式名，写一半失败时旧缓存一张都不动
+    QString pinCacheStagingFileName(const int index, const QString &token)
+    {
+        return QStringLiteral("pin-%1.%2.staging.png").arg(index).arg(token);
+    }
+
+    /// 旧的正式缓存让位时的同目录备份名：新文件全部落定后清掉，中途失败要拿它换回旧图
+    QString pinCacheBackupFileName(const int index, const QString &token)
+    {
+        return QStringLiteral("pin-%1.%2.backup.png").arg(index).arg(token);
+    }
+
+    /// 只有 pin-<数字>.png 算本功能写下的正式缓存；临时名与备份名不归它管
+    std::optional<int> pinCacheIndexFromFileName(const std::filesystem::path &file)
+    {
+        const QString name   = QString::fromStdString(file.filename().string());
+        const QString prefix = QStringLiteral("pin-");
+        const QString suffix = QStringLiteral(".png");
+        if (!name.startsWith(prefix) || !name.endsWith(suffix) || name.size() <= prefix.size() + suffix.size())
+        {
+            return std::nullopt;
+        }
+        const QString digits = name.mid(prefix.size(), name.size() - prefix.size() - suffix.size());
+        if (!std::ranges::all_of(digits, [](const QChar ch) { return ch >= QChar{u'0'} && ch <= QChar{u'9'}; }))
+        {
+            return std::nullopt;
+        }
+        bool      ok    = false;
+        const int index = digits.toInt(&ok);
+        return ok ? std::optional<int>{index} : std::nullopt;
+    }
+
     /// 「另贴一张」的落点相对源贴图左上角的偏移，逻辑像素：完全叠住会让人以为没贴出来
     constexpr int kPinAgainOffset = 24;
+
+    /// 一次整批保存里，一张贴图的新缓存与它替换旧缓存要用的位置
+    struct PinCacheSlot
+    {
+        std::filesystem::path finalPath;   ///< 正式缓存路径，布局里记的就是它
+        std::filesystem::path stagingPath; ///< 新写好的临时文件
+        std::filesystem::path backupPath;  ///< 旧正式文件让位后的备份
+        bool                  hasBackup = false; ///< 旧文件已经挪到备份位
+        bool                  installed = false; ///< 新文件已经换到正式位
+    };
+
+    /// 缓存写失败的对外说法与贴图自己保存失败那一句一致，调用方只按 ErrorCode 分派
+    std::unexpected<GyanisScribe::Base::Error> pinCacheSaveFailure(const std::filesystem::path &path)
+    {
+        return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::FileWriteFailed,
+                                                        GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("贴图保存失败：{}。请检查输出目录是否可写，或先将该贴图复制到剪贴板。"),
+                                                                                     GyanisScribe::Base::Paths::toDisplayText(path).toStdString())});
+    }
+
+    /// 保存中途失败要把做过的事倒回去：新装的撤掉、备份换回正式位、临时文件清掉；每步失败只记日志，能退多少退多少
+    void rollbackPinCacheSlots(std::vector<PinCacheSlot> &cacheSlots)
+    {
+        for (auto it = cacheSlots.rbegin(); it != cacheSlots.rend(); ++it)
+        {
+            std::error_code ignored;
+            if (it->installed)
+            {
+                std::filesystem::remove(it->finalPath, ignored);
+                if (ignored)
+                {
+                    GyanisScribe::Base::Logger::warning(std::format("贴图缓存回滚没撤掉新文件：{}（{}）", GyanisScribe::Base::Paths::toDisplayText(it->finalPath).toStdString(), ignored.message()));
+                }
+                it->installed = false;
+            }
+            if (it->hasBackup)
+            {
+                std::filesystem::rename(it->backupPath, it->finalPath, ignored);
+                if (ignored)
+                {
+                    GyanisScribe::Base::Logger::warning(std::format("贴图缓存回滚没换回旧文件：{}（{}）", GyanisScribe::Base::Paths::toDisplayText(it->backupPath).toStdString(), ignored.message()));
+                } else
+                {
+                    it->hasBackup = false;
+                }
+            }
+            std::filesystem::remove(it->stagingPath, ignored);
+        }
+    }
 
 } // namespace
 
@@ -250,58 +333,188 @@ namespace GyanisScribe::Gui
         return m_pins[static_cast<std::size_t>(index)].get();
     }
 
+    void PinManager::failNextPinSaveAtForTesting(const int index) noexcept
+    {
+        m_failSaveAtIndexForTesting = index;
+    }
+
     Base::Expected<void> PinManager::saveLayout()
     {
         const auto directory = pinCacheDirectory();
-
-        // 先把这个专用目录里上一次留下的清掉：目录只装本功能写下的图，
-        // 张数变少时旧的那几张若不清，就成了布局指不到的残留
-        std::error_code cleared;
-        if (const auto ensured = Base::Paths::ensureDirectory(directory); ensured)
+        if (const auto ensured = Base::Paths::ensureDirectory(directory); !ensured)
         {
-            for (const auto &entry: std::filesystem::directory_iterator(directory, std::filesystem::directory_options::skip_permission_denied, cleared))
-            {
-                std::filesystem::remove(entry.path(), cleared);
-            }
+            return std::unexpected(ensured.error());
         }
 
+        // 失败注入只生效一次：下一次保存照常走
+        const int failAtIndex = std::exchange(m_failSaveAtIndexForTesting, -1);
+        const QString token = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        std::vector<PinCacheSlot> cacheSlots;
+        cacheSlots.reserve(static_cast<std::size_t>(count()));
         QVector<Core::PinState> states;
-        states.reserve(static_cast<int>(m_pins.size()));
+        states.reserve(count());
+
+        // 先把每张新图写成同目录临时文件：旧缓存一张都不动，写第 k 张失败时旧桌面原样留着
         for (int index = 0; index < count(); ++index)
         {
             auto *pin = pinAt(index);
+            if (pin == nullptr)
+            {
+                rollbackPinCacheSlots(cacheSlots);
+                return std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("贴图登记册里有一格是空的")});
+            }
+            const QString stagingName = pinCacheStagingFileName(index, token);
+            PinCacheSlot slot{directory / Base::Paths::fromDisplayText(pinCacheFileName(index)), directory / Base::Paths::fromDisplayText(stagingName),
+                              directory / Base::Paths::fromDisplayText(pinCacheBackupFileName(index, token))};
+            if (index == failAtIndex)
+            {
+                rollbackPinCacheSlots(cacheSlots);
+                return pinCacheSaveFailure(slot.finalPath);
+            }
             // 恢复用的那一份永远是 PNG 且交给 Qt 默认质量：设置里的格式只管「用户按保存」那一路，
             // 拿有损档存恢复数据会让桌面每次重启都糊一点，而没人要求过这种事
-            const auto saved = pin->saveToFile(directory, pinCacheFileName(index), -1);
+            const auto saved = pin->saveToFile(directory, stagingName, -1);
             if (!saved)
             {
-                // 一张写不下去就整批不存：存半份布局会还原出一个与用户留下的桌面不一致的样子
+                // 这一张可能已经留下半截临时文件，一并交给回滚清掉；正式缓存与配置都还没碰过
+                cacheSlots.push_back(slot);
+                rollbackPinCacheSlots(cacheSlots);
                 return std::unexpected(saved.error());
             }
-
-            auto state      = pin->state();
-            state.imageFile = *saved;
+            auto state = pin->state();
+            state.imageFile = Base::Paths::toDisplayText(slot.finalPath);
             states.push_back(state);
+            cacheSlots.push_back(slot);
         }
 
+        // 新文件全部写成了才换正式名：旧的先让到同目录备份位，换到一半出错就拿备份换回来
+        for (auto &slot: cacheSlots)
+        {
+            std::error_code error;
+            const bool finalExists = std::filesystem::exists(slot.finalPath, error);
+            if (error)
+            {
+                rollbackPinCacheSlots(cacheSlots);
+                return pinCacheSaveFailure(slot.finalPath);
+            }
+            if (finalExists)
+            {
+                std::filesystem::rename(slot.finalPath, slot.backupPath, error);
+                if (error)
+                {
+                    rollbackPinCacheSlots(cacheSlots);
+                    return pinCacheSaveFailure(slot.finalPath);
+                }
+                slot.hasBackup = true;
+            }
+            std::filesystem::rename(slot.stagingPath, slot.finalPath, error);
+            if (error)
+            {
+                rollbackPinCacheSlots(cacheSlots);
+                return pinCacheSaveFailure(slot.finalPath);
+            }
+            slot.installed = true;
+        }
+
+        // 配置这四项是一桌桌面的凭据：写之前先抄旧值，任何一项写不进去都连文件带配置一起退回去
+        constexpr std::array<std::string_view, 4> configKeys{Core::kPinLayout, Core::kPinActiveGroup, Core::kPinGroupNames, Core::kPinAllConcealed};
+        const QStringList existingKeys = m_settings.allKeys();
+        std::array<bool, configKeys.size()> hadPrevious{};
+        std::array<QVariant, configKeys.size()> previousValues{};
+        for (std::size_t i = 0; i < configKeys.size(); ++i)
+        {
+            const std::string_view key = configKeys[i];
+            hadPrevious[i] = existingKeys.contains(QString::fromUtf8(key.data(), static_cast<qsizetype>(key.size())));
+            if (!hadPrevious[i])
+            {
+                continue;
+            }
+            switch (i)
+            {
+            case 0: previousValues[i] = m_settings.stringValue(key, QString()); break;
+            case 1: previousValues[i] = m_settings.intValue(key, Core::kFirstPinGroup); break;
+            case 2: previousValues[i] = m_settings.stringValue(key, QString()); break;
+            default: previousValues[i] = m_settings.boolValue(key, false); break;
+            }
+        }
+
+        std::size_t writtenConfigs = 0;
+        const auto failConfig = [&](const Base::Error &error) -> Base::Expected<void>
+        {
+            // 只写回已经动过的项：还没写的项仍是旧值
+            for (std::size_t i = writtenConfigs; i-- > 0;)
+            {
+                const std::string_view key = configKeys[i];
+                const auto restored = hadPrevious[i] ? m_settings.setValue(key, previousValues[i]) : m_settings.setValue(key, QVariant{});
+                if (!restored)
+                {
+                    Base::Logger::warning(std::format("贴图布局回滚没写回配置项 {}：{}", std::string(key), restored.error().message));
+                }
+            }
+            rollbackPinCacheSlots(cacheSlots);
+            return std::unexpected(error);
+        };
         if (const auto written = Core::saveLayout(m_settings, states); !written)
         {
-            return written;
+            return failConfig(written.error());
         }
+        ++writtenConfigs;
         // 活动组跟着布局一起记：不记的话重启后停在第一组，别的组里的贴图就像丢了
         if (const auto grouped = m_settings.setValue(Core::kPinActiveGroup, m_activeGroup); !grouped)
         {
-            return grouped;
+            return failConfig(grouped.error());
         }
+        ++writtenConfigs;
         // 名字表也在这一步落盘：某一组清空时被挤掉的那些名字要跟着一起留下，
         // 否则下次启动会读回一堆挂在空壳组上的标签
         if (const auto named = Core::saveGroupNames(m_settings, m_groupNames); !named)
         {
-            return named;
+            return failConfig(named.error());
         }
+        ++writtenConfigs;
         // 「收起全部」那一档也记：退出时收着一整桌，回来还是收着（托盘那句「摆回全部贴图」是出口）
-        return m_settings.setValue(Core::kPinAllConcealed, m_allConcealed);
+        if (const auto concealed = m_settings.setValue(Core::kPinAllConcealed, m_allConcealed); !concealed)
+        {
+            return failConfig(concealed.error());
+        }
+
+        // 到这里新布局才算落定：清掉让过位的备份，再清张数变少后布局指不到的旧缓存
+        for (const auto &slot: cacheSlots)
+        {
+            if (!slot.hasBackup)
+            {
+                continue;
+            }
+            std::error_code ignored;
+            std::filesystem::remove(slot.backupPath, ignored);
+            if (ignored)
+            {
+                Base::Logger::warning(std::format("贴图缓存备份没清掉：{}（{}）", Base::Paths::toDisplayText(slot.backupPath).toStdString(), ignored.message()));
+            }
+        }
+        const int kept = count();
+        std::error_code iterated;
+        for (const auto &entry: std::filesystem::directory_iterator(directory, std::filesystem::directory_options::skip_permission_denied, iterated))
+        {
+            const auto staleIndex = pinCacheIndexFromFileName(entry.path());
+            if (!staleIndex || *staleIndex < kept)
+            {
+                continue;
+            }
+            std::error_code ignored;
+            std::filesystem::remove(entry.path(), ignored);
+            if (ignored)
+            {
+                Base::Logger::warning(std::format("贴图旧缓存没清掉：{}（{}）", Base::Paths::toDisplayText(entry.path()).toStdString(), ignored.message()));
+            }
+        }
+        if (iterated)
+        {
+            Base::Logger::warning(std::format("贴图缓存目录没扫完：{}（{}）", Base::Paths::toDisplayText(directory).toStdString(), iterated.message()));
+        }
+        return {};
     }
+
 
     Base::Expected<int> PinManager::restoreLayout()
     {

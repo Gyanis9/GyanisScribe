@@ -9,8 +9,10 @@
 
 #include "Gui/Record/RecordingRegionOverlay.h"
 
+#include "Base/Logger.h"
 #include "Core/Capture/IScreenCaptureSource.h"
 #include "Core/Capture/ScreenUtils.h"
+#include "Core/Rewind/FrameChangeDetector.h"
 #include "Gui/Annotation/StageFrameRenderer.h"
 #include "Gui/Theme/DesignTokens.h"
 #include "Platform/IPlatformIntegration.h"
@@ -18,6 +20,7 @@
 
 #include <QFont>
 #include <QFontMetrics>
+#include <QFocusEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPaintEvent>
@@ -27,6 +30,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <format>
 
 namespace GyanisScribe::Gui
 {
@@ -86,6 +90,21 @@ namespace GyanisScribe::Gui
         return m_timer->isActive();
     }
 
+    void RecordingRegionOverlay::refreshLivePreviewForTesting()
+    {
+        refreshLivePreview();
+    }
+
+    const QImage &RecordingRegionOverlay::backdropForTesting() const noexcept
+    {
+        return m_backdrop;
+    }
+
+    quint64 RecordingRegionOverlay::adoptedFrameCountForTesting() const noexcept
+    {
+        return m_adoptedFrameCount;
+    }
+
     QRect RecordingRegionOverlay::limit() const
     {
         return QRect{QPoint{0, 0}, size()};
@@ -108,6 +127,7 @@ namespace GyanisScribe::Gui
         // 按这一帧自己的缩放因子标好，逻辑坐标贴回去才不会错位或糊
         const qreal ratio = frame.devicePixelRatio > 0.0 ? frame.devicePixelRatio : m_devicePixelRatio;
         m_backdrop.setDevicePixelRatio(ratio);
+        ++m_adoptedFrameCount;
         update();
     }
 
@@ -121,10 +141,25 @@ namespace GyanisScribe::Gui
 
     void RecordingRegionOverlay::refreshLivePreview()
     {
-        // 取不到就留着上一张，不逐次计数也不退避：下一跳再试，开销只是这一帧
         const auto frame = m_source.tryGrabScreenNonBlocking(m_screenName);
         if (!frame)
+        {
+            // 取不到就留着上一张；连续失败到上限说明捕获已失效（锁屏、源断开），别再每 33ms 空转
+            ++m_previewFailures;
+            if (m_previewFailures >= kRegionPreviewFailureLimit)
+            {
+                m_timer->stop();
+                Base::Logger::warning(std::format("录屏区域实时取景连续 {} 次抓帧失败，停在最后一帧并停止取景：{}", m_previewFailures,
+                                                  frame.error().message));
+            }
             return;
+        }
+        m_previewFailures = 0;
+        // 只比 64×36 灰度指纹：画面没变就不换底图不重绘，静止桌面下每一跳都整窗重画纯属白烧
+        const Core::FrameFingerprint fingerprint = Core::makeFrameFingerprint(frame->image, QString{});
+        if (Core::isSameFrame(m_lastFingerprint, fingerprint))
+            return;
+        m_lastFingerprint = fingerprint;
         adoptBackdrop(*frame);
     }
 
@@ -146,7 +181,13 @@ namespace GyanisScribe::Gui
         }
 
         if (m_liveAllowed)
+        {
+            // 重新显示时给实时取景一次新的机会：上次可能因连续失败停表，隐藏期间屏幕已经回来了
+            m_previewFailures = 0;
+            // 隐藏期间画面可能变了，旧指纹不能拿来跳过重新显示后的第一帧
+            m_lastFingerprint = Core::FrameFingerprint{};
             m_timer->start(kRegionPreviewIntervalMs);
+        }
     }
 
     void RecordingRegionOverlay::hideEvent(QHideEvent *event)
@@ -256,6 +297,14 @@ namespace GyanisScribe::Gui
         const QPoint point = event->position().toPoint();
         const QRect  bounds = limit();
 
+        // 松手事件可能落在别处（失活、切窗、弹出系统界面）：没按着左键的移动只能是悬停，不能接着改选区
+        if (!event->buttons().testFlag(Qt::LeftButton))
+        {
+            cancelInterruptedDrag();
+            setCursor(Core::cursorForGrip(Core::gripAt(m_region, point)));
+            return;
+        }
+
         if (m_boxing)
         {
             const QPoint current{std::clamp(point.x(), bounds.left(), bounds.right()),
@@ -283,6 +332,27 @@ namespace GyanisScribe::Gui
 
         m_boxing = false;
         m_grip = Core::SelectionGrip::None;
+    }
+
+    void RecordingRegionOverlay::cancelInterruptedDrag()
+    {
+        // 只收起进行中的手势：已完成（或拖到一半）的选区留在原处，用户不用重框
+        m_boxing = false;
+        m_grip = Core::SelectionGrip::None;
+    }
+
+    void RecordingRegionOverlay::changeEvent(QEvent *event)
+    {
+        // 失活后收不到松手；不取消的话鼠标再路过会按旧锚点/旧起点继续改选区
+        if (event->type() == QEvent::WindowDeactivate)
+            cancelInterruptedDrag();
+        QWidget::changeEvent(event);
+    }
+
+    void RecordingRegionOverlay::focusOutEvent(QFocusEvent *event)
+    {
+        cancelInterruptedDrag();
+        QWidget::focusOutEvent(event);
     }
 
     void RecordingRegionOverlay::keyPressEvent(QKeyEvent *event)
