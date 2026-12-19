@@ -26,6 +26,9 @@ namespace GyanisScribe::Core
     /// 认作吸顶头或吸底尾所需的最小行数：比这更短的稳定横带更可能是内容恰好相同
     inline constexpr int kMinimumStickyRows = 8;
 
+    /// 拼图缓冲的默认物理字节上限：按像素字节算，不按逻辑高度算，高 DPI 下不会多占几倍内存
+    inline constexpr qint64 kMaximumStitchBufferBytes = qint64{1536} * 1024 * 1024;
+
     /**
      * @brief 接缝判定的放宽口径：允许滚动过程中小面积变化不算断缝
      * @details 动图、光标闪烁或半透明浮层会让相邻两帧的同一块像素略有出入；
@@ -75,7 +78,7 @@ namespace GyanisScribe::Core
 
     /**
      * @brief 长图累加器：首帧定下宽度与缩放，之后每帧只把新露出的那几行写进缓冲
-     * @details 缓冲按倍数扩容，收尾由 snapshot() 深拷贝一次；接 n 帧的总成本与已接高度成正比，
+     * @details 缓冲按 1.5 倍扩容并按物理字节预算封顶，收尾由 snapshot() 深拷贝一次；接 n 帧的总成本与已接高度成正比，
      *          而不是每帧都把整张长图重抄两遍。首帧顶部与底部各留一条参考带：高度不少于
      *          kMinimumOverlapRows 的后续帧里，认出吸顶标题栏或吸底输入框之后就不再把它接进长图；
      *          整帧接不上又没有稳定头尾时报错收摊。
@@ -87,16 +90,19 @@ namespace GyanisScribe::Core
         /**
          * @brief 用首帧开一个累加器
          * @param first 第一帧；内部转成 ARGB32 抄进自有缓冲，此后与入参不再共享像素
+         * @param maximumBufferBytes 缓冲可占用的物理字节上限；默认 kMaximumStitchBufferBytes。
+         *        按字节而非逻辑行数封顶，同宽屏幕在高 DPI 下每行更宽，能装的行数相应更少
          * @details 首帧非空但缓冲开不出来时只记下这一笔：append() 会直接报内存不够，
          *          而不是拿空缓冲去接缝或逐行抄。顶部与底部的最多四分之一行高会另存为参考带。
          */
-        explicit FrameStitcher(const QImage &first);
+        explicit FrameStitcher(const QImage &first, qint64 maximumBufferBytes = kMaximumStitchBufferBytes);
 
         /**
          * @brief 把新一帧接到缓冲末尾
          * @param next 刚抓到的新一帧，宽度必须与首帧一致
          * @return 接上了返回空；空图、宽度不同或高度够却找不到可信接缝时返回中文原因；缓冲开不出来时返回内部故障
-         * @details 只写 next 里没与已接部分重合的那几行；装不下时按倍数扩容，旧内容逐行搬过去。
+         * @details 只写 next 里没与已接部分重合的那几行；装不下时按 1.5 倍扩容，旧内容逐行搬过去。
+         *          超过物理字节预算时不扩容、保留原缓冲（append 返回内存不够，调用方仍可 snapshot 收好已有内容）。
          *          底边把整条参考带都对上时分不清输入框与恰好没动的内容：不裁尾，无新内容就原样通过、有新内容则报错。
          *          矮于 kMinimumOverlapRows 的帧整帧接上；其余帧找不到这么长的重叠就报错，不整帧硬接。
          *          只有高度不少于 kMinimumOverlapRows、整帧接不上、而首尾横带与首帧稳定一致时才按粘性头尾跳过它们再接。
@@ -149,11 +155,13 @@ namespace GyanisScribe::Core
         /**
          * @brief 保证缓冲装得下 rows 行
          * @param rows 需要的总行数
-         * @details 装得下就原地不动；装不下按「所需行数」与「现有容量两倍」中较大的那个重分配，
-         *          连续追加 n 行只触发 O(log n) 次分配。
+         * @details 装得下就原地不动；装不下按 1.5 倍逐次放大到够用（并夹在物理字节预算算出的行数内），
+         *          连续追加 n 行只触发 O(log n) 次分配，扩容峰值比翻倍小。所需行数超出预算或分配失败时
+         *          保留原缓冲，由 append() 报内存不够。
          */
         void ensureCapacity(int rows);
 
+        qint64 m_maximumBufferBytes = kMaximumStitchBufferBytes; ///< 缓冲物理字节预算，构造时定下
         QImage m_referenceTop;             ///< 首帧顶部参考带：吸顶标题栏每次回来都要与它比对
         QImage m_referenceBottom;          ///< 首帧底部参考带：吸底输入框每次回来都要与它比对
         int    m_stickyTopRows    = 0;     ///< 已认出的吸顶标题栏行数，之后高度不少于 kMinimumOverlapRows 的帧从顶部跳过

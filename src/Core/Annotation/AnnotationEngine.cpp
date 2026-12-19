@@ -22,6 +22,7 @@
 #include <QUndoCommand>
 
 #include <algorithm>
+#include <bit>
 #include <format>
 #include <utility>
 
@@ -424,8 +425,9 @@ namespace GyanisScribe::Core
         QObject::connect(&m_undoStack, &QUndoStack::indexChanged, this,
                          [this]
                          {
-                             // 增删、撤销与重做都会改图形集合：层序表下一次用时重建
+                             // 增删、撤销与重做都会改图形集合：层序表下一次用时重建，放大镜的下层背景也跟着过期
                              m_zCacheDirty = true;
+                             m_backdropDirty = true;
                              emit canvasChanged();
                          });
     }
@@ -444,6 +446,7 @@ namespace GyanisScribe::Core
         m_pasteSeries = 0;
         // 图形被直接清空，撤销栈此刻多半已是空的：层序表必须自己置脏，不能只靠索引变更信号
         m_zCacheDirty = true;
+        m_backdropDirty = true;
         // 剪贴板不清：复制的是一条标注的副本，粘到下一张图上接着用正是它存在的意义
         for (const auto &tool: m_tools)
         {
@@ -460,6 +463,8 @@ namespace GyanisScribe::Core
         // 只换底图这一份：图形、选中、层序、编号与撤销历史全部原地留着。
         // 取底图像素的工具（马赛克、模糊、放大镜）下一次绘制时自然读到新底图
         m_canvas = std::move(image);
+        // 放大镜的下层背景缓存是按底图烘出来的，换帧必须作废
+        m_backdropDirty = true;
         emit canvasChanged();
     }
 
@@ -480,6 +485,7 @@ namespace GyanisScribe::Core
         m_undoStack.clear();
         // 图形被整体平移而层叠号不变：这里仍统一标脏，让下一次绘制从当前图形集合重取一份
         m_zCacheDirty = true;
+        m_backdropDirty = true;
         emit canvasChanged();
     }
 
@@ -508,12 +514,10 @@ namespace GyanisScribe::Core
         for (std::size_t order = 0; order < entries.size(); ++order)
         {
             const auto &entry = entries[order];
-            QImage      lowerBackdrop;
             const QImage *backdrop = nullptr;
             if (entry.tool->kind() == ToolKind::Magnifier)
             {
-                lowerBackdrop = backdropBelow(entries, order, pixelScale);
-                backdrop = &lowerBackdrop;
+                backdrop = backdropBelow(entries, order, pixelScale);
             }
             const PaintContext bakeContext{m_canvas.image, pixelScale, backdrop};
             entry.tool->paintShapeAt(entry.index, painter, bakeContext);
@@ -1012,12 +1016,10 @@ namespace GyanisScribe::Core
         for (std::size_t order = 0; order < entries.size(); ++order)
         {
             const auto &entry = entries[order];
-            QImage      lowerBackdrop;
             const QImage *backdrop = nullptr;
             if (entry.tool->kind() == ToolKind::Magnifier)
             {
-                lowerBackdrop = backdropBelow(entries, order, pixelScale);
-                backdrop = &lowerBackdrop;
+                backdrop = backdropBelow(entries, order, pixelScale);
             }
             const PaintContext context{m_canvas.image, pixelScale, backdrop};
             entry.tool->paintShapeAt(entry.index, painter, context);
@@ -1029,24 +1031,69 @@ namespace GyanisScribe::Core
         }
     }
 
-    QImage AnnotationEngine::backdropBelow(const std::vector<ZEntry> &entries, const std::size_t order, const qreal pixelScale) const
+    int AnnotationEngine::backdropBuildCountForTesting() const noexcept
     {
-        QImage target = m_canvas.image.copy();
+        return m_backdropBuilds;
+    }
+
+    std::optional<AnnotationShape> AnnotationEngine::shapeForTesting(const AnnotationSelection &selection) const
+    {
+        const auto *tool = toolFor(selection.tool);
+        if (tool == nullptr || selection.shapeIndex < 0 || selection.shapeIndex >= tool->shapeCount())
+        {
+            return std::nullopt;
+        }
+        return tool->shapeAt(selection.shapeIndex);
+    }
+
+    const QImage *AnnotationEngine::backdropBelow(const std::vector<ZEntry> &entries, const std::size_t order, const qreal pixelScale) const
+    {
+        // 屏显每帧都会为放大镜要一份「底图 + 更底层图形」。整图拷贝加逐层重画若每帧都做，
+        // 一张 4K 屏的每帧成本是几十兆字节；按底图身份、倍比与层序位置缓存，改图形/换帧/重裁才重烘。
+        // 同一趟里有多面放大镜时，靠后的那面只需从前一面的背景接着画它下方多出来的几层。
         if (pixelScale <= 0.0)
         {
-            return target;
+            m_backdropCache = m_canvas.image.copy();
+            m_backdropCanvasKey = m_canvas.image.cacheKey();
+            m_backdropScaleBits = 0;
+            m_backdropOrder = 0;
+            m_backdropDirty = true;
+            return &m_backdropCache;
+        }
+        const quint64 scaleBits = std::bit_cast<quint64>(static_cast<double>(pixelScale));
+        const bool surfaceMatches = !m_backdropDirty && !m_backdropCache.isNull() && m_backdropCanvasKey == m_canvas.image.cacheKey() &&
+                                    m_backdropScaleBits == scaleBits && m_backdropOrder <= order;
+        if (surfaceMatches && m_backdropOrder == order)
+        {
+            return &m_backdropCache;
+        }
+        QImage      target;
+        std::size_t firstLower = 0;
+        if (surfaceMatches)
+        {
+            target = m_backdropCache; // 隐式共享：真正落笔时才分离，缓存本身等画完再换
+            firstLower = m_backdropOrder;
+        } else
+        {
+            target = m_canvas.image.copy();
         }
         {
             QPainter lowerPainter(&target);
             lowerPainter.scale(pixelScale, pixelScale);
             lowerPainter.setRenderHint(QPainter::Antialiasing, true);
             const PaintContext lowerContext{m_canvas.image, pixelScale, nullptr};
-            for (std::size_t lower = 0; lower < order; ++lower)
+            for (std::size_t lower = firstLower; lower < order; ++lower)
             {
                 entries[lower].tool->paintShapeAt(entries[lower].index, lowerPainter, lowerContext);
             }
         }
-        return target;
+        m_backdropCache = target;
+        m_backdropCanvasKey = m_canvas.image.cacheKey();
+        m_backdropScaleBits = scaleBits;
+        m_backdropOrder = order;
+        m_backdropDirty = false;
+        ++m_backdropBuilds;
+        return &m_backdropCache;
     }
 
     const std::vector<AnnotationEngine::ZEntry> &AnnotationEngine::zOrderedEntries() const
@@ -1068,6 +1115,8 @@ namespace GyanisScribe::Core
         // 稳定排序：层叠号本该互不相同；真撞上了（老数据、手工构造）也保持工具登记顺序，不随机打乱
         std::stable_sort(m_zCache.begin(), m_zCache.end(), [](const ZEntry &left, const ZEntry &right) { return left.zOrder < right.zOrder; });
         m_zCacheDirty = false;
+        // 图形集合或次序变了：放大镜的下层背景不再代表「下面那一层」
+        m_backdropDirty = true;
         ++m_zRebuilds;
         return m_zCache;
     }

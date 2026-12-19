@@ -202,7 +202,7 @@ TEST(FrameStitch, LongestSeamWinsWhenThePageRepeats)
 
 /**
  * @brief 钉住缓冲装得下时追加是原地写的
- * @details 首帧 100 行先开 100 行缓冲，第一次追加就翻倍到 200 行；此后九帧都装得下，
+ * @details 首帧 100 行先开 100 行缓冲，第一次追加就按 1.5 倍长到 150 行；此后九帧都装得下，
  *          地址必须一动不动——每帧都重分配并把已接的行搬一遍，等于把「只写新行」的成本还回去了。
  */
 TEST(FrameStitch, InPlaceAppendKeepsTheBufferWhileItFits)
@@ -233,11 +233,12 @@ TEST(FrameStitch, InPlaceAppendKeepsTheBufferWhileItFits)
 }
 
 /**
- * @brief 钉住容量按倍数长，而且扩容搬行之后内容不错位
- * @details 首帧 100 行、再逐行追加 100 条，容量只该在装不下时翻倍；每帧都按精确行数重分配
- *          虽然结果也对，但接整屏滚动就是每帧搬一遍整张长图。
+ * @brief 钉住容量按 1.5 倍长，而且扩容搬行之后内容不错位
+ * @details 首帧 100 行、再逐行追加 100 条：容量只在装不下时按 1.5 倍长，100 → 150 → 225。
+ *          每帧都按精确行数重分配虽然结果也对，但接整屏滚动就是每帧搬一遍整张长图；
+ *          按 2 倍翻则扩容瞬间要同时持有旧、新两份缓冲，峰值比 1.5 倍更高。
  */
-TEST(FrameStitch, CapacityGrowsByDoublingNotByEveryAppend)
+TEST(FrameStitch, CapacityGrowsByHalfAgainNotByEveryAppend)
 {
     const auto page  = makeTallPage(20, 300);
     const auto first = page.copy(0, 0, 20, 100);
@@ -249,21 +250,27 @@ TEST(FrameStitch, CapacityGrowsByDoublingNotByEveryAppend)
         ASSERT_TRUE(appended.has_value()) << appended.error().message;
         if (row == 100)
         {
-            // 第一次追加就装不下：容量要从 100 翻到 200。按精确行数重分配时分配器可能复用地址，
+            // 第一次追加就装不下：容量要从 100 长到 150。按精确行数重分配时分配器可能复用地址，
             // 只看地址与最终内容都发现不了，只能盯容量
-            EXPECT_EQ(stitcher.allocatedPixelHeightForTesting(), 200) << "第一次追加后的容量不是 200：扩容按精确行数在走，不是在翻倍";
+            EXPECT_EQ(stitcher.allocatedPixelHeightForTesting(), 150) << "第一次追加后的容量不是 150：扩容不是按 1.5 倍在走";
+        }
+        if (row == 150)
+        {
+            // 用到第 151 行才触发第二次扩容：150 → 225
+            EXPECT_EQ(stitcher.allocatedPixelHeightForTesting(), 225) << "第二次扩容没有从 150 长到 225";
         }
     }
 
     EXPECT_EQ(stitcher.pixelHeight(), 200);
-    EXPECT_LE(stitcher.allocatedPixelHeightForTesting(), 2 * stitcher.pixelHeight()) << "容量没有按倍数长，每帧都在重分配";
+    EXPECT_EQ(stitcher.allocatedPixelHeightForTesting(), 225) << "容量最后该停在 225，不是按需精确到 200";
+    EXPECT_LE(stitcher.allocatedPixelHeightForTesting(), 1.5 * stitcher.pixelHeight()) << "容量超过已用高度的 1.5 倍：扩容不是在按 1.5 倍长";
     EXPECT_TRUE(stitcher.snapshot() == page.copy(0, 0, 20, 200)) << "扩容搬行之后内容错位了";
 }
 
 /**
  * @brief 钉住接缝只在缓冲里「已经写好」的那些行中找，不拿扩容留的空行凑数
- * @details 首帧 100 行、缓冲 100 行；接一帧 100 行（真实重叠 40）后已用 160 行、容量长到 200 行，
- *          后 40 行是扩容留下的、从没写过的空行。再接 page 的 100..199 行时，真实重叠是 60 行、
+ * @details 首帧 100 行、缓冲 100 行；接一帧 100 行（真实重叠 40）后已用 160 行、容量长到 225 行，
+ *          后 65 行是扩容留下的、从没写过的空行。再接 page 的 100..199 行时，真实重叠是 60 行、
  *          只该新写 40 行、成品停在 200 行；把整块 200 行缓冲交给接缝判定，那 40 个空行会让重叠
  *          落空，成品接成 260 行并多出一段重复的内容。
  */
@@ -277,7 +284,7 @@ TEST(FrameStitch, SeamIsSearchedOnlyInTheUsedRows)
     ASSERT_TRUE(firstAppended.has_value()) << firstAppended.error().message;
     ASSERT_EQ(stitcher.pixelHeight(), 160) << "第一段接完该是 100 + 100 - 40";
     // 没有这段空行，下面的断言在两个实现下都会绿，等于没钉住
-    ASSERT_EQ(stitcher.allocatedPixelHeightForTesting(), 200) << "这一条要靠扩容留下的空行才能证伪";
+    ASSERT_EQ(stitcher.allocatedPixelHeightForTesting(), 225) << "这一条要靠扩容留下的空行才能证伪";
 
     const auto appended = stitcher.append(page.copy(0, 100, 20, 100));
     ASSERT_TRUE(appended.has_value()) << appended.error().message;
@@ -586,4 +593,126 @@ TEST(FrameStitch, CustomMaximumOverlapRowsStopsTheSearch)
     const auto second = page.copy(0, 20, 20, 300);
     EXPECT_EQ(overlapRowCount(first, second), 280);
     EXPECT_EQ(overlapRowCount(first, second, StitchOptions{.maximumOverlapRows = 100}), 0) << "重叠超过给定上限时按没有重叠处理";
+}
+
+/**
+ * @brief 钉住物理字节预算封顶：需要更多行时报内存不够，已接好的行原样保留
+ * @details 20 像素宽的 ARGB32 每行 80 字节，预算 120 行 = 9600 字节。首帧 100 行，逐行追加到 120 行时
+ *          容量从 100 夹在预算上；再追加一行放不下，必须明确失败而不是悄悄超过预算。
+ *          失败不能动已接内容：紧接着的 snapshot 仍是前 120 行，再追加一次仍然失败。
+ */
+TEST(FrameStitch, StopsGrowingAtTheByteBudgetAndKeepsTheStitchedRows)
+{
+    const auto page   = makeTallPage(20, 200);
+    const auto first  = page.copy(0, 0, 20, 100);
+    const qint64 bytesPerRow = first.bytesPerLine();
+    ASSERT_EQ(bytesPerRow, 80) << "ARGB32 20 像素的行宽应为 80 字节，预算按它折算行数";
+    const qint64 budget = bytesPerRow * 120;
+
+    FrameStitcher stitcher{first, budget};
+    ASSERT_EQ(stitcher.pixelHeight(), 100);
+    ASSERT_LE(stitcher.allocatedPixelHeightForTesting() * bytesPerRow, budget) << "首帧分配的缓冲已经超过字节预算";
+
+    for (auto row = 100; row < 120; ++row)
+    {
+        const auto appended = stitcher.append(page.copy(0, row, 20, 1));
+        ASSERT_TRUE(appended.has_value()) << "第 " << row << " 行（预算内）不该失败：" << appended.error().message;
+        ASSERT_LE(stitcher.allocatedPixelHeightForTesting() * bytesPerRow, budget) << "追加到第 " << row << " 行时缓冲超过了字节预算";
+    }
+    EXPECT_EQ(stitcher.pixelHeight(), 120);
+    EXPECT_LE(stitcher.allocatedPixelHeightForTesting(), 120) << "缓冲容量越过了预算对应的行数";
+
+    const auto overflowed = stitcher.append(page.copy(0, 120, 20, 1));
+    ASSERT_FALSE(overflowed.has_value()) << "预算之外还接上了第 121 行";
+    EXPECT_EQ(overflowed.error().code, ErrorCode::InternalError);
+    EXPECT_EQ(overflowed.error().message, GyanisScribe::Core::stitchOutOfMemoryError().message);
+    EXPECT_EQ(stitcher.pixelHeight(), 120) << "预算不足时不该动已接好的高度";
+    EXPECT_LE(stitcher.allocatedPixelHeightForTesting() * bytesPerRow, budget) << "失败路径偷偷扩了缓冲";
+    EXPECT_TRUE(stitcher.snapshot() == page.copy(0, 0, 20, 120)) << "预算不足时已接好的内容被破坏";
+
+    const auto repeated = stitcher.append(page.copy(0, 120, 20, 1));
+    EXPECT_FALSE(repeated.has_value()) << "同一帧再次追加竟然成功：失败后预算状态丢了";
+    EXPECT_EQ(stitcher.pixelHeight(), 120);
+}
+
+/**
+ * @brief 钉住物理字节预算：预算按每行物理字节折算行数，不按逻辑高度
+ * @details 像素宽 20、设备像素比 2 的图逻辑宽 10、物理宽 20；物理宽 40、dpr 1 的图每行字节是它两倍。
+ *          预算 9600 字节：前者能装 120 行，80 行首帧正常开缓冲；后者只够 60 行，80 行首帧已放不下，
+ *          必须干净失败。宽图只给 60 行首帧时刚好能开到预算上限，再多一行就报内存不够。
+ */
+TEST(FrameStitch, ByteBudgetCountsPhysicalWidthNotLogicalHeight)
+{
+    auto narrow = makeTallPage(20, 80);
+    narrow.setDevicePixelRatio(2.0);
+    const auto wide = makeTallPage(40, 80);
+
+    ASSERT_EQ(narrow.bytesPerLine(), 80);
+    ASSERT_EQ(wide.bytesPerLine(), 160);
+    const qint64 budget = narrow.bytesPerLine() * 120;
+
+    FrameStitcher narrowStitcher{narrow, budget};
+    EXPECT_EQ(narrowStitcher.pixelHeight(), 80);
+    EXPECT_EQ(narrowStitcher.allocatedPixelHeightForTesting(), 80);
+    EXPECT_DOUBLE_EQ(narrowStitcher.snapshot().devicePixelRatio(), 2.0) << "按预算开缓冲时该保留首帧的缩放比";
+
+    FrameStitcher wideStitcher{wide, budget};
+    EXPECT_EQ(wideStitcher.allocatedPixelHeightForTesting(), 0) << "宽图每行两倍字节，同样的 80 行已经放不进预算";
+    const auto rejected = wideStitcher.append(wide.copy(0, 70, 40, 1));
+    ASSERT_FALSE(rejected.has_value());
+    EXPECT_EQ(rejected.error().code, ErrorCode::InternalError);
+    EXPECT_EQ(rejected.error().message, GyanisScribe::Core::stitchOutOfMemoryError().message);
+    EXPECT_EQ(wideStitcher.pixelHeight(), 0);
+
+    const auto widePage  = makeTallPage(40, 120);
+    const auto wideShort = widePage.copy(0, 0, 40, 60);
+    FrameStitcher wideFits{wideShort, budget};
+    ASSERT_EQ(wideFits.pixelHeight(), 60);
+    ASSERT_EQ(wideFits.allocatedPixelHeightForTesting(), 60) << "预算够 60 行宽图，首帧该正好放下";
+    const auto grew = wideFits.append(widePage.copy(0, 60, 40, 1));
+    ASSERT_FALSE(grew.has_value()) << "宽图第 61 行放不下预算却追加成功";
+    EXPECT_EQ(grew.error().code, ErrorCode::InternalError);
+    EXPECT_EQ(wideFits.pixelHeight(), 60);
+    EXPECT_LE(static_cast<qint64>(wideFits.allocatedPixelHeightForTesting()) * wide.bytesPerLine(), budget);
+}
+
+/**
+ * @brief 钉住首帧本身放不进预算时干净失败，不分配越界缓冲
+ * @details 预算只够 10 行，首帧就有 20 行；构造时不能按 64 行下限硬开缓冲，
+ *          之后任何 append 都该按内存不够拒绝，也不会读到越界或未分配的行。
+ */
+TEST(FrameStitch, FirstFrameLargerThanTheByteBudgetFailsCleanly)
+{
+    const auto page  = makeTallPage(20, 40);
+    const auto first = page.copy(0, 0, 20, 20);
+    const qint64 budget = static_cast<qint64>(first.bytesPerLine()) * 10;
+
+    FrameStitcher stitcher{first, budget};
+    EXPECT_EQ(stitcher.allocatedPixelHeightForTesting(), 0) << "首帧已超预算却仍开了缓冲";
+    const auto appended = stitcher.append(page.copy(0, 15, 20, 20));
+    ASSERT_FALSE(appended.has_value());
+    EXPECT_EQ(appended.error().code, ErrorCode::InternalError);
+    EXPECT_EQ(appended.error().message, GyanisScribe::Core::stitchOutOfMemoryError().message);
+    EXPECT_EQ(stitcher.pixelHeight(), 0);
+    EXPECT_TRUE(stitcher.snapshot().isNull()) << "首帧没开成缓冲不该给出半张图";
+}
+
+/**
+ * @brief 钉住扩容后设备像素比保留：快照仍按逻辑高度对得上调用方
+ */
+TEST(FrameStitch, GrowingKeepsTheDevicePixelRatio)
+{
+    const auto page  = makeTallPage(20, 300);
+    auto first = page.copy(0, 0, 20, 100);
+    first.setDevicePixelRatio(2.0);
+
+    FrameStitcher stitcher{first};
+    ASSERT_EQ(stitcher.allocatedPixelHeightForTesting(), 100);
+    // 新帧从第 70 行起头：与首帧留出 30 行重叠才够 kMinimumOverlapRows，100..150 是新内容
+    const auto appended = stitcher.append(page.copy(0, 70, 20, 80));
+    ASSERT_TRUE(appended.has_value()) << appended.error().message;
+    EXPECT_EQ(stitcher.pixelHeight(), 150);
+    EXPECT_EQ(stitcher.allocatedPixelHeightForTesting(), 150);
+    EXPECT_DOUBLE_EQ(stitcher.snapshot().devicePixelRatio(), 2.0) << "扩容后丢了设备像素比，逻辑高度会错";
+    EXPECT_TRUE(stitcher.snapshot() == page.copy(0, 0, 20, 150)) << "扩容后内容或 dpr 变了";
 }

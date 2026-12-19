@@ -39,16 +39,23 @@ namespace GyanisScribe::Core
         const QRect insetRect = magnifierInsetRectFor(shape.rect, canvasLogicalSize);
 
         // 逻辑框换成物理框：源图是物理像素，取错了地方放大出来就是隔壁那块内容
-        QRect physical(qRound(shape.rect.x() * context.pixelScale), qRound(shape.rect.y() * context.pixelScale), qMax(1, qRound(shape.rect.width() * context.pixelScale)),
-                       qMax(1, qRound(shape.rect.height() * context.pixelScale)));
-        physical = physical.intersected(source.rect());
+        const QRect fullPhysical(qRound(shape.rect.x() * context.pixelScale), qRound(shape.rect.y() * context.pixelScale), qMax(1, qRound(shape.rect.width() * context.pixelScale)),
+                                 qMax(1, qRound(shape.rect.height() * context.pixelScale)));
+        const QRect physical = fullPhysical.intersected(source.rect());
         if (!physical.isEmpty())
         {
+            // 插图框永远是整框的 2 倍；源框探出画布时只把可见的那一段按同一倍率画进插图对应子矩形。
+            // 直接放大裁过的块再塞满整个插图，边上的放大倍率和位置都会错
+            const QRectF inset{insetRect};
+            const qreal  ratioW = inset.width() / fullPhysical.width();
+            const qreal  ratioH = inset.height() / fullPhysical.height();
+            const QRectF target{inset.x() + (physical.x() - fullPhysical.x()) * ratioW, inset.y() + (physical.y() - fullPhysical.y()) * ratioH, physical.width() * ratioW,
+                                physical.height() * ratioH};
             // 放大用平滑插值：镜子的用处是让人看清，最近邻会把斜边与文字掰成阶梯
             const QImage enlarged =
-                    source.copy(physical).scaled(QSize{qMax(1, qRound(insetRect.width() * context.pixelScale)), qMax(1, qRound(insetRect.height() * context.pixelScale))},
+                    source.copy(physical).scaled(QSize{qMax(1, qRound(target.width() * context.pixelScale)), qMax(1, qRound(target.height() * context.pixelScale))},
                                                  Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-            painter.drawImage(insetRect, enlarged);
+            painter.drawImage(target, enlarged);
         }
 
         // 插图边框：用图形自己的那支笔（颜色、线宽、线型都跟着用户调的走）

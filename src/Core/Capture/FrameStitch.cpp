@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <expected>
+#include <limits>
 
 namespace
 {
@@ -187,14 +188,26 @@ namespace GyanisScribe::Core
         return 0;
     }
 
-    FrameStitcher::FrameStitcher(const QImage &first)
+    FrameStitcher::FrameStitcher(const QImage &first, const qint64 maximumBufferBytes)
+        : m_maximumBufferBytes(std::max<qint64>(0, maximumBufferBytes))
     {
         const auto source = asArgb(first);
         if (source.isNull())
         {
             return;
         }
-        m_buffer = QImage{QSize{source.width(), std::max(source.height(), kMinimumBufferRows)}, QImage::Format_ARGB32};
+        // 预算按物理字节算：行宽已经含高 DPI 的像素密度与对齐填充，同宽屏在高 DPI 下每行更宽、能装的行更少
+        const auto bytesPerRow = static_cast<qint64>(source.bytesPerLine());
+        const auto budgetRows  = bytesPerRow > 0 ? m_maximumBufferBytes / bytesPerRow : 0;
+        if (source.height() > budgetRows)
+        {
+            // 连首帧都放不进预算：不硬开，记成内存不够让调用方按已有错误路径收摊
+            m_allocationFailed = true;
+            return;
+        }
+        const auto wantedRows = std::max(source.height(), kMinimumBufferRows);
+        const auto initialRows = static_cast<int>(std::min<qint64>(wantedRows, budgetRows));
+        m_buffer = QImage{QSize{source.width(), initialRows}, QImage::Format_ARGB32};
         m_buffer.setDevicePixelRatio(first.devicePixelRatio());
         if (m_buffer.isNull())
         {
@@ -371,14 +384,32 @@ namespace GyanisScribe::Core
 
     void FrameStitcher::ensureCapacity(const int rows)
     {
-        if (rows <= m_buffer.height())
+        if (rows <= m_buffer.height() || m_buffer.isNull() || m_buffer.bytesPerLine() <= 0)
         {
             return;
         }
 
-        // 按倍数长：每追加一帧都精确重分配的话，接 n 帧要搬 n^2/2 行，等于回到逐帧重抄的老路
-        const auto newCapacity = std::max(rows, m_buffer.height() * 2);
-        QImage     grown{QSize{m_buffer.width(), newCapacity}, QImage::Format_ARGB32};
+        // 预算按物理字节算：高 DPI 下同一逻辑高度占的字节更多，只看行数会让峰值翻几倍
+        const auto maxRows = m_maximumBufferBytes / static_cast<qint64>(m_buffer.bytesPerLine());
+        if (rows > maxRows)
+        {
+            // 超预算不扩容，留着原缓冲：append() 会报内存不够，调用方还能把已接好的部分 snapshot 出去
+            return;
+        }
+
+        // 按 1.5 倍逐次放大：每追加一帧都精确重分配的话，接 n 帧要搬 n^2/2 行，等于回到逐帧重抄的老路；
+        // 翻倍则在扩容瞬间要同时持有旧缓冲与新缓冲两倍大小的空间，峰值更高。循环次数是 O(log n)
+        auto newCapacity = static_cast<qint64>(m_buffer.height());
+        while (newCapacity < rows)
+        {
+            newCapacity += std::max<qint64>(1, newCapacity / 2);
+        }
+        newCapacity = std::min<qint64>({newCapacity, maxRows, static_cast<qint64>(std::numeric_limits<int>::max())});
+        if (newCapacity <= m_buffer.height())
+        {
+            return;
+        }
+        QImage grown{QSize{m_buffer.width(), static_cast<int>(newCapacity)}, QImage::Format_ARGB32};
         if (grown.isNull())
         {
             // 分配失败就留着原缓冲：换成空图会把已经接好的行连地址一起丢掉，append() 那边也还能报错

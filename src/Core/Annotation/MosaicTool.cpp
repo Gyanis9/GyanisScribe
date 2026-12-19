@@ -79,13 +79,16 @@ namespace GyanisScribe::Core
         }
 
         // 逻辑框换成物理框：源图是物理像素，取错了地方就打到了隔壁那块内容
-        QRect physical(qRound(shape.rect.x() * context.pixelScale), qRound(shape.rect.y() * context.pixelScale), qMax(1, qRound(shape.rect.width() * context.pixelScale)),
-                       qMax(1, qRound(shape.rect.height() * context.pixelScale)));
-        physical = physical.intersected(source.rect());
+        const QRect fullPhysical(qRound(shape.rect.x() * context.pixelScale), qRound(shape.rect.y() * context.pixelScale), qMax(1, qRound(shape.rect.width() * context.pixelScale)),
+                                 qMax(1, qRound(shape.rect.height() * context.pixelScale)));
+        const QRect physical = fullPhysical.intersected(source.rect());
         if (physical.isEmpty())
         {
             return;
         }
+        // 探出画布时成品只剩裁过的那一块，贴回逻辑坐标按它的相对偏移算，不能按原 shape.rect 拉宽
+        const qreal  scale = context.pixelScale;
+        const QRectF visibleTarget{physical.x() / scale, physical.y() / scale, physical.width() / scale, physical.height() / scale};
 
         // 静止重绘几何没变：上一笔成品原样贴回去，不必再跑一遍两段缩放
         const std::uint64_t cacheKey = mosaicCacheKey(shape, context);
@@ -107,7 +110,7 @@ namespace GyanisScribe::Core
         if (!shape.elliptical)
         {
             m_lastImage  = upscaled;
-            m_lastTarget = shape.rect;
+            m_lastTarget = visibleTarget;
             m_lastKey    = cacheKey;
             ++m_cacheBuilds;
             painter.drawImage(m_lastTarget, m_lastImage);
@@ -124,7 +127,8 @@ namespace GyanisScribe::Core
             maskPainter.setRenderHint(QPainter::Antialiasing, true);
             maskPainter.setPen(Qt::NoPen);
             maskPainter.setBrush(Qt::black);
-            maskPainter.drawEllipse(QRectF(mask.rect()));
+            // 椭圆按整框在裁剪块里的残段画：不探出画布时正好等于 mask.rect()
+            maskPainter.drawEllipse(QRectF(fullPhysical.translated(-physical.topLeft())));
         }
         {
             QPainter maskedPainter(&masked);
@@ -133,7 +137,7 @@ namespace GyanisScribe::Core
         }
 
         m_lastImage  = masked;
-        m_lastTarget = shape.rect;
+        m_lastTarget = visibleTarget;
         m_lastKey    = cacheKey;
         ++m_cacheBuilds;
         painter.drawImage(m_lastTarget, m_lastImage);

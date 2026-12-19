@@ -367,6 +367,19 @@ namespace GyanisScribe::Core
          */
         [[nodiscard]] int zOrderRebuildCountForTesting() const noexcept;
 
+        /**
+         * @brief 放大镜下层背景重建了几次
+         * @return 重建次数，用于确认屏显重复绘制命中背景缓存
+         */
+        [[nodiscard]] int backdropBuildCountForTesting() const noexcept;
+
+        /**
+         * @brief 读回选中项指向的那条图形原样，供测试构造同参数参照
+         * @param selection 选中项
+         * @return 图形副本；索引失效时为空
+         */
+        [[nodiscard]] std::optional<AnnotationShape> shapeForTesting(const AnnotationSelection &selection) const;
+
     private:
         /// 全局层叠表里的一条：哪个工具的哪一条图形、压在第几层
         struct ZEntry
@@ -420,10 +433,12 @@ namespace GyanisScribe::Core
          * @param entries 全局层叠表
          * @param order 放大镜在表里的位置
          * @param pixelScale 物理/逻辑倍比
-         * @return 物理像素的底图副本；仅放大镜需要
-         * @details 放大镜要照「眼睛看到的那一层」，直接从底图采样会绕过下方已有的马赛克/模糊
+         * @return 物理像素的底图缓存；仅放大镜需要
+         * @details 放大镜要照「眼睛看到的那一层」，直接从底图采样会绕过下方已有的马赛克/模糊。
+         *          按底图身份、倍比与放大镜的层序位置缓存，同一趟里更靠后的放大镜在同一份缓存上续画；
+         *          指针指向引擎成员，仅在本趟绘制内有效
          */
-        [[nodiscard]] QImage backdropBelow(const std::vector<ZEntry> &entries, std::size_t order, qreal pixelScale) const;
+        [[nodiscard]] const QImage *backdropBelow(const std::vector<ZEntry> &entries, std::size_t order, qreal pixelScale) const;
 
         /// 每个工具当前的图形数：撤销/重做前后各取一次，用来判断索引会不会整体错位
         [[nodiscard]] std::vector<int> shapeCounts() const;
@@ -465,6 +480,12 @@ namespace GyanisScribe::Core
         mutable std::vector<ZEntry>                       m_zCache;                        ///< 层序表缓存：图形集合不变时重复绘制不再重建并排序
         mutable bool                                      m_zCacheDirty = true;            ///< 缓存是否过期：撤销栈索引变化、换画布与重裁时置位
         mutable int                                       m_zRebuilds   = 0;               ///< 缓存重建次数，用例据此确认重复绘制命中缓存
+        mutable QImage                                    m_backdropCache;                 ///< 放大镜下层背景缓存：底图叠上该放大镜下方全部图形
+        mutable bool                                      m_backdropDirty = true;          ///< 背景缓存是否过期：层序重建、换底图与重裁时置位
+        mutable int                                       m_backdropBuilds = 0;            ///< 背景缓存重建次数，用例据此确认重复绘制命中缓存
+        mutable qint64                                    m_backdropCanvasKey = 0;         ///< 缓存对应的底图身份
+        mutable quint64                                   m_backdropScaleBits = 0;         ///< 缓存对应的倍比位模式
+        mutable std::size_t                               m_backdropOrder      = 0;        ///< 缓存对应的放大镜层序位置
     };
 
 } // namespace GyanisScribe::Core

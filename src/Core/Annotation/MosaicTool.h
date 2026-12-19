@@ -12,6 +12,7 @@
 #include "Core/Annotation/AnnotationTool.h"
 
 #include <QImage>
+#include <QRectF>
 
 #include <cstdint>
 
@@ -57,7 +58,7 @@ namespace GyanisScribe::Core
 
     private:
         mutable QImage        m_lastImage;       ///< 上一笔的成品：命中缓存时直接贴它
-        mutable QRect         m_lastTarget;      ///< 上一笔成品的逻辑目标矩形
+        mutable QRectF        m_lastTarget;      ///< 上一笔成品可见区的逻辑目标矩形（探出画布时是裁过的那一块）
         mutable std::uint64_t m_lastKey     = 0; ///< 上一笔的缓存键：源图、倍比与几何一起混出来
         mutable int           m_cacheBuilds = 0; ///< 重算次数，缓存键不匹配时才递增
     };

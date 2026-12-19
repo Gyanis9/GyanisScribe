@@ -1,4 +1,7 @@
 #include "Core/Annotation/AnnotationEngine.h"
+#include "Core/Annotation/AnnotationShape.h"
+#include "Core/Annotation/BlurTool.h"
+#include "Core/Annotation/ImageBlur.h"
 #include "Core/Annotation/PenParameters.h"
 
 #include <QApplication>
@@ -9,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,6 +21,7 @@ using GyanisScribe::Base::CapturedImage;
 using GyanisScribe::Base::ErrorCode;
 using GyanisScribe::Core::AnnotationEngine;
 using GyanisScribe::Core::AnnotationSelection;
+using GyanisScribe::Core::AnnotationShape;
 using GyanisScribe::Core::kAnnotationUndoLimit;
 using GyanisScribe::Core::PenParameters;
 using GyanisScribe::Core::RedactionRequest;
@@ -1717,3 +1722,419 @@ TEST_F(EngineFixture, UndoHistoryKeepsTheLatestHundredSteps)
     const QPoint lastCenter{2 + 14 * 13 + 4, 2 + 6 * 13 + 4};
     EXPECT_FALSE(m_engine.selectionAt(lastCenter).has_value()) << "最后画的那些没被撤销掉";
 }
+
+// ---- W6: 探出画布的图形、放大镜背景缓存、模糊倒数乘法 ----
+#include "OverhangReference.h"
+
+#include <QPainter>
+#include <QPen>
+
+#include <utility>
+
+namespace
+{
+    namespace overhangRef = gyanis_w6_overhang_ref;
+
+    CapturedImage canvasAround(const QImage &image)
+    {
+        CapturedImage canvas;
+        canvas.image            = image;
+        canvas.devicePixelRatio = 1.0;
+        canvas.logicalSize      = image.size();
+        canvas.screenName       = QStringLiteral("FakeScreen-1");
+        return canvas;
+    }
+
+    QImage paintedThroughEngine(const AnnotationEngine &engine, const QImage &base)
+    {
+        QImage surface = base.copy();
+        {
+            QPainter painter(&surface);
+            // 视图在调 paintShapes 前就开了抗锯齿(AnnotationView::paintEngineContent)，导出也一样；
+            // 这里不设的话虚线/椭圆边缘会比真实屏显与导出少一层平滑，对拍照样会差一圈边
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            engine.paintShapes(painter);
+        }
+        return surface;
+    }
+
+    /// 清空继承下来的长方形/椭圆档位：整套画笔参数传满，避免默认值里受之前状态影响
+    void usePen(AnnotationEngine &engine, const bool elliptical, const QColor &color = QColor(255, 0, 0))
+    {
+        ASSERT_TRUE(engine.setPenParameters(PenParameters{.color = color, .lineWidth = 3, .fontSize = 16, .fillStyle = 2, .elliptical = elliptical}).has_value());
+    }
+} // namespace
+
+/**
+ * @brief 钉住引擎里从画布外起笔的模糊/马赛克：导出的可见区像素等于按整图同一坐标算出的参照
+ * @details 200×100 底图，从 (-20,10) 拖到 (59,49) 得到 rect=(-20,10,80,40)。旧实现把
+ *          physical 裁出的 60×40 块画进整框位置，可见区被拉宽、右移 20 像素；这里对矩形
+ *          与椭圆两档都拿整图参照逐像素对拍，并核对框外像素没被动。
+ */
+TEST_F(EngineFixture, NegativeOriginStrokeMatchesWholeImageReference)
+{
+    const QImage source = overhangRef::colorful(200, 100);
+    for (const ToolKind kind: {ToolKind::Blur, ToolKind::Mosaic})
+    {
+        for (const bool elliptical: {false, true})
+        {
+            m_engine.loadCanvas(canvasAround(source));
+            usePen(m_engine, elliptical);
+            ASSERT_TRUE(m_engine.setActiveTool(kind).has_value());
+            m_engine.beginStroke(QPoint(-20, 10));
+            m_engine.moveStroke(QPoint(59, 49));
+            const auto committed = m_engine.endStroke();
+            ASSERT_TRUE(committed.has_value());
+            ASSERT_TRUE(m_engine.select(committed.value()).has_value());
+            const auto bounds = m_engine.selectionBounds();
+            ASSERT_TRUE(bounds.has_value());
+            ASSERT_EQ(*bounds, QRect(-20, 10, 80, 40)) << "前提没成立：起笔终点与预期的探出框不符";
+            AnnotationShape shape;
+            shape.rect = *bounds;
+            shape.elliptical = elliptical;
+
+            const QImage actual = m_engine.exportImage();
+            const QImage layer = kind == ToolKind::Blur ? overhangRef::expectedBlur(source, shape, 1.0) : overhangRef::expectedMosaic(source, shape, 1.0);
+            const QImage expected = overhangRef::over(source, layer);
+            EXPECT_EQ(actual, expected) << (kind == ToolKind::Blur ? "Blur" : "Mosaic") << (elliptical ? " 椭圆档" : " 矩形档")
+                                         << "：从画布外起笔后成品与整图同坐标参照不一致";
+            EXPECT_EQ(actual.pixelColor(70, 30), source.pixelColor(70, 30)) << "探出画布后右边框外被多画了内容";
+            EXPECT_EQ(actual.pixelColor(10, 5), source.pixelColor(10, 5)) << "探出画布后上边框外被多画了内容";
+        }
+    }
+}
+
+/**
+ * @brief 钉住放大镜从画布外起笔：可见段按同倍率落在插图对应子矩形，不是把可见块拉满整个插图
+ * @details rect=(-20,10,80,40)、画布 200×100 时插图 160×80：右侧放不下、左侧也放不下，按布局夹到
+ *          x=0（与源框重叠，插图边框与源框虚线压进插图内）。可见段只占插图右侧 3/4，左侧 1/4 不应被写内容；
+ *          内容区避开边框/虚线后与按可见段独立算出的 2× 放大图逐像素对拍。
+ */
+TEST_F(EngineFixture, NegativeOriginMagnifierMapsVisibleSourceIntoInsetSubRect)
+{
+    const QImage source = overhangRef::colorful(200, 100);
+    m_engine.loadCanvas(canvasAround(source));
+    ASSERT_TRUE(m_engine.setActiveTool(ToolKind::Magnifier).has_value());
+    m_engine.beginStroke(QPoint(-20, 10));
+    m_engine.moveStroke(QPoint(59, 49));
+    const auto committed = m_engine.endStroke();
+    ASSERT_TRUE(committed.has_value());
+    ASSERT_TRUE(m_engine.select(committed.value()).has_value());
+    const auto bounds = m_engine.selectionBounds();
+    ASSERT_TRUE(bounds.has_value());
+    AnnotationShape shape;
+    shape.rect = *bounds;
+    ASSERT_EQ(shape.rect, QRect(-20, 10, 80, 40));
+
+    const QRect  full   = overhangRef::fullPhysicalFor(shape, 1.0);
+    const QRect  visible = full.intersected(source.rect());
+    const QRectF target = overhangRef::magnifierTargetFor(source, shape, 1.0);
+    const QRect  inset  = GyanisScribe::Core::magnifierInsetRectFor(shape.rect, source.size());
+    ASSERT_EQ(inset, QRect(0, 10, 160, 80)) << "前提没成立：200 宽时插图被夹在画布左缘";
+    ASSERT_EQ(visible, QRect(0, 10, 60, 40));
+    EXPECT_NEAR(target.left(), inset.left() + 40.0, 0.01) << "可见段没从插图 1/4 处开始画（整块被拉满插图）";
+    EXPECT_NEAR(target.width(), 120.0, 0.01);
+    EXPECT_NEAR(target.top(), inset.top(), 0.01);
+    EXPECT_NEAR(target.height(), 80.0, 0.01);
+
+    const QImage actual = m_engine.exportImage();
+    const QImage expected = overhangRef::over(source, overhangRef::expectedMagnifier(source, shape, 1.0));
+    // 工具还在源框(左边 x=-20 在画外、右边 x≈59、上边 y≈10)画了虚线，虚线会压在插图左缘上；
+    // 对拍放大内容取插图内缩 4 像素、避开源框右边虚线的区域
+    // 插图边框(线宽 3)与源框虚线(右边 x≈59、下边 y≈49)都压进插图内部：对拍放大内容取插图内缩 6 像素、
+    // 并跳过源框右边虚线所在的竖条；下方空白区检查只取源框底边以上的区域
+    const int firstSafeX = std::max(static_cast<int>(std::ceil(target.left())) + 6, shape.rect.right() + 5);
+    for (int y = inset.top() + 6; y <= inset.bottom() - 5; ++y)
+    {
+        for (int x = firstSafeX; x <= inset.right() - 5; ++x)
+        {
+            ASSERT_EQ(actual.pixelColor(x, y), expected.pixelColor(x, y)) << "放大内容在 (" << x << "," << y << ") 与按可见段算出的参照不一致";
+        }
+    }
+    // 插图左侧空白区(避开插图边框与源框底边虚线)：只有原始底图，没有把可见块从 x=0 拉过来的内容
+    int insetTouchedPixels = 0;
+    for (int y = inset.top() + 6; y <= inset.top() + 34; y += 3)
+    {
+        for (int x = inset.left() + 8; x <= inset.left() + 32; x += 3)
+        {
+            if (actual.pixelColor(x, y) != source.pixelColor(x, y))
+            {
+                ++insetTouchedPixels;
+            }
+        }
+    }
+    EXPECT_EQ(insetTouchedPixels, 0) << "源框探出画布后，插图左侧空白区被拉宽的可见块占了";
+}
+
+/**
+ * @brief 钉住手柄拉大、再整体平移出画布后，Blur/Mosaic 的可见像素仍等于整图同坐标参照
+ * @details 先在画布内画 (20,30)-(100,70)，用右边手柄拉到 x=400（右侧探出画布），再整体平移
+ *          (-40,0) 使左边也探出（rect 从 -20 到 360）。每一步都拿当前图形按整图参照重算并
+ *          逐像素对拍；矩形与椭圆两档、两种工具都覆盖。
+ */
+TEST_F(EngineFixture, ResizedThenMovedOverhangMatchesWholeImageReference)
+{
+    const QImage source = overhangRef::colorful(200, 100);
+    for (const ToolKind kind: {ToolKind::Blur, ToolKind::Mosaic})
+    {
+        for (const bool elliptical: {false, true})
+        {
+            m_engine.loadCanvas(canvasAround(source));
+            usePen(m_engine, elliptical);
+            ASSERT_TRUE(m_engine.setActiveTool(kind).has_value());
+            m_engine.beginStroke(QPoint(20, 30));
+            m_engine.moveStroke(QPoint(100, 70));
+            const auto committed = m_engine.endStroke();
+            ASSERT_TRUE(committed.has_value());
+
+            // 右边手柄拉着走：右侧探出画布。当前图形只从选择的公开接口读回外接框
+            ASSERT_TRUE(m_engine.select(committed.value()).has_value()) << "endStroke 之后还没选中，手柄拖不动";
+            ASSERT_TRUE(m_engine.beginSelectionDrag(SelectionHandle::Right, QPoint(100, 50)).has_value());
+            ASSERT_TRUE(m_engine.updateSelectionDrag(QPoint(400, 50), {}).has_value());
+            m_engine.endSelectionDrag();
+            ASSERT_TRUE(m_engine.select(committed.value()).has_value());
+            // 从引擎读回整条图形：削框只改 rect，还把 points/mosaicBlockSize 等算进外接框，
+            // 只拿 selectionBounds() 拼个默认 shape 当参照会与真正落笔的图形不是同一条
+            auto currentShape = [&]() {
+                const auto shape = m_engine.shapeForTesting(committed.value());
+                EXPECT_TRUE(shape.has_value()) << "选中项查不到图形";
+                return shape.value_or(AnnotationShape{});
+            };
+            const AnnotationShape widenedShape = currentShape();
+            const QRect widened = widenedShape.rect;
+            ASSERT_GT(widened.right(), 199) << "前提没成立：手柄拉大后右边仍在画布内";
+            ASSERT_LE(widened.left(), 20);
+            {
+                const QImage actual = m_engine.exportImage();
+                const QImage layer = kind == ToolKind::Blur ? overhangRef::expectedBlur(source, widenedShape, 1.0) : overhangRef::expectedMosaic(source, widenedShape, 1.0);
+                EXPECT_EQ(actual, overhangRef::over(source, layer)) << (kind == ToolKind::Blur ? "Blur" : "Mosaic") << (elliptical ? " 椭圆档" : " 矩形档")
+                                                                << "：手柄拉大到右侧探出画布后，可见像素与整图参照不一致";
+            }
+
+            // 整体平移到左边也探出画布
+            ASSERT_TRUE(m_engine.moveSelectionBy(QPoint(-40, 0)).has_value());
+            const AnnotationShape movedShape = currentShape();
+            const QRect moved = movedShape.rect;
+            ASSERT_LT(moved.left(), 0) << "前提没成立：平移后左边仍未探出画布";
+            ASSERT_EQ(moved.width(), widened.width());
+            {
+                const QImage actual = m_engine.exportImage();
+                const QImage layer = kind == ToolKind::Blur ? overhangRef::expectedBlur(source, movedShape, 1.0) : overhangRef::expectedMosaic(source, movedShape, 1.0);
+                const QImage expected = overhangRef::over(source, layer);
+                EXPECT_EQ(actual, expected) << (kind == ToolKind::Blur ? "Blur" : "Mosaic") << (elliptical ? " 椭圆档" : " 矩形档")
+                                             << "：手柄拉大再平移出左边界后，可见像素与整图参照不一致";
+            }
+
+            // 撤销一步回到未平移；再撤一步回到未拉大：缓存失效之外，像素也得回到原样
+            ASSERT_TRUE(m_engine.undo().has_value());
+            ASSERT_TRUE(m_engine.undo().has_value());
+            ASSERT_TRUE(m_engine.select(committed.value()).has_value());
+            EXPECT_EQ(currentShape().rect, QRect(20, 30, 81, 41)) << "撤销没回到最初画下的框";
+            {
+                const QImage actual = m_engine.exportImage();
+                const AnnotationShape shape = currentShape();
+                const QImage layer = kind == ToolKind::Blur ? overhangRef::expectedBlur(source, shape, 1.0) : overhangRef::expectedMosaic(source, shape, 1.0);
+                EXPECT_EQ(actual, overhangRef::over(source, layer)) << "撤销回画布内后，成品与整图同坐标参照不一致";
+            }
+        }
+    }
+}
+
+/**
+ * @brief 钉住放大镜下层背景缓存：重复重绘命中不再重烘；手柄缩放/撤销/位移/改样式(含合并步)/重做/层序变化都失效
+ * @details 每次内容变化后导出一次，背景重建计数必须恰好加一；像素读数核对插图中心照出的确实是
+ *          当前下层（红色实心块→蓝色→置底后只剩底图→再置顶回到蓝）。若失效条件漏掉哪一处，
+ *          计数不涨或插图照出旧图层都会在这里露出来。
+ */
+TEST_F(EngineFixture, MagnifierBackdropCacheReusesAndInvalidatesOnEveryChange)
+{
+    loadColorfulCanvas();
+    ASSERT_TRUE(m_engine.setPenParameters(PenParameters{.color = QColor(255, 0, 0), .lineWidth = 3, .fontSize = 16, .fillStyle = 2}).has_value());
+    const AnnotationSelection block = drawRectangle(QPoint(100, 20), QPoint(140, 60));
+    ASSERT_TRUE(m_engine.setActiveTool(ToolKind::Magnifier).has_value());
+    m_engine.beginStroke(QPoint(100, 20));
+    m_engine.moveStroke(QPoint(140, 60));
+    const auto magnifier = m_engine.endStroke();
+    ASSERT_TRUE(magnifier.has_value());
+    ASSERT_TRUE(m_engine.select(*magnifier).has_value());
+    auto magnifierRect = [&]() {
+        const auto bounds = m_engine.selectionBounds();
+        EXPECT_TRUE(bounds.has_value()) << "放大镜选中项查不到外接框";
+        return bounds.value_or(QRect());
+    };
+    const QRect sourceRect = magnifierRect();
+    const QRect inset = GyanisScribe::Core::magnifierInsetRectFor(sourceRect, QSize(200, 100));
+
+    int builds = 0;
+    const QImage first = m_engine.exportImage();
+    builds = m_engine.backdropBuildCountForTesting();
+    ASSERT_EQ(builds, 1) << "首次绘制放大镜没有烘出下层背景";
+    EXPECT_EQ(first.pixelColor(inset.center()), QColor(255, 0, 0)) << "插图中心没照出下方的红色实心块";
+
+    EXPECT_EQ(m_engine.exportImage(), first) << "静止重绘导出结果变了";
+    EXPECT_EQ(m_engine.backdropBuildCountForTesting(), builds) << "静止重绘又重烘了一遍下层背景，缓存没命中";
+    const QImage throughPainter = paintedThroughEngine(m_engine, m_canvasImage);
+    EXPECT_EQ(throughPainter, first) << "paintShapes 与 exportImage 画出的不是同一张";
+    EXPECT_EQ(m_engine.backdropBuildCountForTesting(), builds) << "paintShapes 路径没有复用背景缓存";
+
+    // 手柄拉大：右侧探出画布，背景需重烘；插图中心仍应照出红色块
+    ASSERT_TRUE(m_engine.select(*magnifier).has_value());
+    ASSERT_TRUE(m_engine.beginSelectionDrag(SelectionHandle::Right, QPoint(140, 50)).has_value());
+    ASSERT_TRUE(m_engine.updateSelectionDrag(QPoint(160, 50), {}).has_value());
+    m_engine.endSelectionDrag();
+    {
+        const QImage resized = m_engine.exportImage();
+        EXPECT_EQ(m_engine.backdropBuildCountForTesting(), ++builds) << "手柄拉大后背景缓存没失效";
+        ASSERT_TRUE(m_engine.select(*magnifier).has_value());
+        const QRect newInset = GyanisScribe::Core::magnifierInsetRectFor(magnifierRect(), QSize(200, 100));
+        EXPECT_EQ(resized.pixelColor(newInset.center()), QColor(255, 0, 0)) << "拉大后插图中心没照出下方的红色块";
+    }
+    ASSERT_TRUE(m_engine.undo().has_value());
+    {
+        const QImage restored = m_engine.exportImage();
+        EXPECT_EQ(m_engine.backdropBuildCountForTesting(), ++builds) << "撤销缩放后背景缓存没失效";
+        EXPECT_EQ(restored.pixelColor(inset.center()), QColor(255, 0, 0));
+    }
+
+    // 整体位移：放大镜跟着移动，背景需重烘
+    ASSERT_TRUE(m_engine.select(*magnifier).has_value());
+    m_engine.beginMoveGesture();
+    ASSERT_TRUE(m_engine.moveSelectionBy(QPoint(-6, 4)).has_value());
+    m_engine.endMoveGesture();
+    const QRect movedRect = magnifierRect();
+    ASSERT_EQ(movedRect, QRect(94, 24, 41, 41));
+    const QRect movedInset = GyanisScribe::Core::magnifierInsetRectFor(movedRect, QSize(200, 100));
+    {
+        const QImage moved = m_engine.exportImage();
+        EXPECT_EQ(m_engine.backdropBuildCountForTesting(), ++builds) << "移动图形后背景缓存没失效";
+        EXPECT_EQ(moved.pixelColor(movedInset.center()), QColor(255, 0, 0)) << "位移后插图中心没照出红色块";
+    }
+
+    // 改下层色块样式：同一趟手势连发两次改样式（并成一步撤销），每次都换外观都应重烘
+    ASSERT_TRUE(m_engine.select(block).has_value());
+    ASSERT_TRUE(m_engine.setPenParameters(PenParameters{.color = QColor(0, 0, 255), .lineWidth = 3, .fontSize = 16, .fillStyle = 2}).has_value());
+    {
+        const QImage blue = m_engine.exportImage();
+        EXPECT_EQ(m_engine.backdropBuildCountForTesting(), ++builds) << "改下层颜色后背景缓存没失效";
+        EXPECT_EQ(blue.pixelColor(movedInset.center()), QColor(0, 0, 255)) << "改下层颜色后插图仍照出旧色";
+    }
+    ASSERT_TRUE(m_engine.setPenParameters(PenParameters{.color = QColor(0, 0, 255), .lineWidth = 8, .fontSize = 16, .fillStyle = 2}).has_value());
+    {
+        const QImage wider = m_engine.exportImage();
+        EXPECT_EQ(m_engine.backdropBuildCountForTesting(), ++builds) << "连续改样式(撤销栈里合并为一步)后背景缓存没失效";
+        EXPECT_EQ(wider.pixelColor(movedInset.center()), QColor(0, 0, 255));
+    }
+    ASSERT_TRUE(m_engine.undo().has_value());
+    {
+        const QImage backToRed = m_engine.exportImage();
+        EXPECT_EQ(m_engine.backdropBuildCountForTesting(), ++builds) << "撤销改样式后背景缓存没失效";
+        EXPECT_EQ(backToRed.pixelColor(movedInset.center()), QColor(255, 0, 0)) << "撤销后插图没退回红色";
+    }
+    ASSERT_TRUE(m_engine.redo().has_value());
+    {
+        const QImage againBlue = m_engine.exportImage();
+        EXPECT_EQ(m_engine.backdropBuildCountForTesting(), ++builds) << "重做改样式后背景缓存没失效";
+        EXPECT_EQ(againBlue.pixelColor(movedInset.center()), QColor(0, 0, 255)) << "重做后插图没变回蓝色";
+    }
+
+    // 层序：把放大镜下移一层，它下面只剩底图，插图中心应照出底图在该处的原色
+    ASSERT_TRUE(m_engine.select(*magnifier).has_value());
+    ASSERT_TRUE(m_engine.lowerSelection().has_value());
+    const QImage rawAtSource = m_canvasImage.copy(movedRect).scaled(QSize{qMax(1, qRound(82.0)), qMax(1, qRound(82.0))}, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    {
+        const QImage lowered = m_engine.exportImage();
+        EXPECT_EQ(m_engine.backdropBuildCountForTesting(), ++builds) << "下移层序后背景缓存没失效";
+        const QPoint localCenter = movedInset.center() - movedInset.topLeft();
+        EXPECT_EQ(lowered.pixelColor(movedInset.center()), rawAtSource.pixelColor(localCenter)) << "放大镜被压到红/蓝色块下面后，插图仍照出了已经不归它的上层";
+    }
+    ASSERT_TRUE(m_engine.raiseSelection().has_value());
+    {
+        const QImage raisedAgain = m_engine.exportImage();
+        EXPECT_EQ(m_engine.backdropBuildCountForTesting(), ++builds) << "上移层序后背景缓存没失效";
+        EXPECT_EQ(raisedAgain.pixelColor(movedInset.center()), QColor(0, 0, 255)) << "重新置顶后插图没照出蓝色块";
+    }
+    EXPECT_EQ(m_engine.exportImage().pixelColor(movedInset.center()), QColor(0, 0, 255));
+    EXPECT_EQ(m_engine.backdropBuildCountForTesting(), builds) << "最后一次静止重绘又多烘了一次背景";
+}
+
+/**
+ * @brief 钉住换帧与重裁后放大镜背景必须按新底图重烘，不能留着旧帧的缓存；loadCanvas 清空后再画要能重新建立
+ * @details 只有放大镜时背景就是底图本身：第一帧、refreshCanvas、recropCanvas 之后，插图中心
+ *          应依次照出对应帧在该处的像素；每次换帧都恰好多烘一次。重裁同时换了逻辑尺寸，
+ *          插图位置会按新画布重夹，因此重裁后按新尺寸算取样点。
+ */
+TEST_F(EngineFixture, MagnifierBackdropRebuildsAfterRefreshRecropAndReload)
+{
+    const QImage firstFrame = overhangRef::colorful(200, 100);
+    m_engine.loadCanvas(canvasAround(firstFrame));
+    ASSERT_TRUE(m_engine.setActiveTool(ToolKind::Magnifier).has_value());
+    m_engine.beginStroke(QPoint(100, 20));
+    m_engine.moveStroke(QPoint(140, 60));
+    const auto magnifier = m_engine.endStroke();
+    ASSERT_TRUE(magnifier.has_value());
+    auto magnifierRect = [&]() {
+        EXPECT_TRUE(m_engine.select(*magnifier).has_value()) << "放大镜已不在册";
+        const auto bounds = m_engine.selectionBounds();
+        EXPECT_TRUE(bounds.has_value()) << "放大镜选中项查不到外接框";
+        return bounds.value_or(QRect());
+    };
+    const QRect sourceRect = magnifierRect();
+    const QRect inset = GyanisScribe::Core::magnifierInsetRectFor(sourceRect, QSize(200, 100));
+    const QPoint localCenter = inset.center() - inset.topLeft();
+    auto expectedCenterPixel = [&](const QImage &frame) {
+        return frame.copy(sourceRect).scaled(inset.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation).pixelColor(localCenter);
+    };
+
+    int builds = 0;
+    {
+        const QImage exported = m_engine.exportImage();
+        builds = m_engine.backdropBuildCountForTesting();
+        ASSERT_EQ(builds, 1);
+        EXPECT_EQ(exported.pixelColor(inset.center()), expectedCenterPixel(firstFrame)) << "第一帧的放大内容不对";
+    }
+
+    QImage secondFrame = overhangRef::colorful(200, 100);
+    secondFrame.invertPixels();
+    m_engine.refreshCanvas(canvasAround(secondFrame));
+    {
+        const QImage exported = m_engine.exportImage();
+        EXPECT_EQ(m_engine.backdropBuildCountForTesting(), ++builds) << "refreshCanvas 换帧后背景缓存没失效";
+        EXPECT_EQ(exported.pixelColor(inset.center()), expectedCenterPixel(secondFrame)) << "换帧后插图仍照出旧帧内容";
+    }
+    EXPECT_NE(expectedCenterPixel(firstFrame), expectedCenterPixel(secondFrame)) << "前提没成立：两帧在源框处颜色相同，看不出缓存新旧";
+
+    ASSERT_TRUE(m_engine.setActiveTool(ToolKind::Select).has_value());
+    m_engine.clearSelection();
+    QImage thirdFrame = overhangRef::colorful(220, 120);
+    thirdFrame.invertPixels();
+    m_engine.recropCanvas(canvasAround(thirdFrame), QPoint(0, 0));
+    {
+        const QImage exported = m_engine.exportImage();
+        EXPECT_EQ(m_engine.backdropBuildCountForTesting(), ++builds) << "recropCanvas 重裁后背景缓存没失效";
+        EXPECT_EQ(magnifierRect(), sourceRect) << "重裁(偏移 0)不应挪动图形";
+        // 重裁把画布从 200×100 换成 220×120：插图按布局会重新夹进新画布(y 从 18 变 20)，
+        // 所以取样点必须用新画布算出的插图中心，不能沿用旧坐标
+        const QRect  recropInset = GyanisScribe::Core::magnifierInsetRectFor(sourceRect, QSize(220, 120));
+        ASSERT_NE(recropInset.center(), inset.center()) << "前提没成立：重裁后插图位置没变，钉不住按新画布重画";
+        const QPoint recropLocalCenter = recropInset.center() - recropInset.topLeft();
+        const QImage recropExpected   = thirdFrame.copy(sourceRect).scaled(recropInset.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        EXPECT_EQ(exported.pixelColor(recropInset.center()), recropExpected.pixelColor(recropLocalCenter)) << "重裁后插图仍照出旧画布内容";
+        EXPECT_EQ(exported.pixelColor(recropInset.center()), expectedCenterPixel(thirdFrame)) << "重裁后插图内容不对";
+    }
+
+    m_engine.loadCanvas(canvasAround(firstFrame));
+    ASSERT_FALSE(m_engine.selectionBounds().has_value()) << "loadCanvas 没清掉旧图形/旧选择";
+    ASSERT_TRUE(m_engine.setActiveTool(ToolKind::Magnifier).has_value());
+    m_engine.beginStroke(QPoint(100, 20));
+    m_engine.moveStroke(QPoint(140, 60));
+    ASSERT_TRUE(m_engine.endStroke().has_value());
+    {
+        const QImage exported = m_engine.exportImage();
+        EXPECT_EQ(m_engine.backdropBuildCountForTesting(), ++builds) << "loadCanvas 清空重画后没有重新建立背景";
+        EXPECT_EQ(exported.pixelColor(inset.center()), expectedCenterPixel(firstFrame)) << "重载第一帧后插图内容不对";
+    }
+    EXPECT_EQ(m_engine.backdropBuildCountForTesting(), builds);
+    EXPECT_EQ(m_engine.exportImage().pixelColor(inset.center()), expectedCenterPixel(firstFrame));
+    EXPECT_EQ(m_engine.backdropBuildCountForTesting(), builds) << "重载后的静止重绘又多烘了一次背景";
+}
+

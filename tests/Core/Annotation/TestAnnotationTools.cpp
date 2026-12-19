@@ -7,6 +7,7 @@
 #include "Core/Annotation/HighlightTool.h"
 #include "Core/Annotation/ImageBlur.h"
 #include "Core/Annotation/MagnifierLayout.h"
+#include "Core/Annotation/MagnifierTool.h"
 #include "Core/Annotation/MosaicTool.h"
 #include "Core/Annotation/NumberTool.h"
 #include "Core/Annotation/PenTool.h"
@@ -30,6 +31,8 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <algorithm>
+#include <vector>
 
 using GyanisScribe::Base::CapturedImage;
 using GyanisScribe::Base::ErrorCode;
@@ -43,6 +46,7 @@ using GyanisScribe::Core::EraserTool;
 using GyanisScribe::Core::kBlurRadiusLogical;
 using GyanisScribe::Core::kMagnifierGap;
 using GyanisScribe::Core::kNumberGroupCount;
+using GyanisScribe::Core::MagnifierTool;
 using GyanisScribe::Core::magnifierInsetRectFor;
 using GyanisScribe::Core::MosaicTool;
 using GyanisScribe::Core::NumberTool;
@@ -2226,3 +2230,325 @@ TEST(PenToolRestyleTest, RestyleWritesOnlyTheStyleFields)
     EXPECT_EQ(tool.shapeCount(), 1) << "越界的那次多插了一条";
     EXPECT_EQ(tool.shapeAt(0).color, QColor(0, 0, 255)) << "越界的调用改到了已有图形";
 }
+
+// ---- W6: 放大镜/模糊/马赛克探出画布后的子矩形映射 ----
+#include "OverhangReference.h"
+
+/**
+ * @brief 钉住模糊框探出左/上边时只把可见段画到可见位置，不再把裁过的块拉满整框
+ * @details 200×100 底图、框 (-20,10,80,40)：旧实现拿 physical 的光栅贴进 shape.rect，
+ *          可见段被横向拉宽 100/60 倍、右移 20；整图同坐标参照对拍，矩形与椭圆两档都查。
+ */
+TEST_F(AnnotationFixture, BlurOverhangDrawsVisibleSubRectInPlace)
+{
+    const QImage source = gyanis_w6_overhang_ref::colorful(200, 100);
+    for (const bool elliptical: {false, true})
+    {
+        BlurTool tool;
+        AnnotationShape shape;
+        shape.rect = QRect(-20, 10, 80, 40);
+        shape.elliptical = elliptical;
+        tool.insertShape(0, shape);
+        const PaintContext context{source, 1.0};
+        const QImage actual = renderFirstShape(tool, context);
+        const QImage expected = gyanis_w6_overhang_ref::expectedBlur(source, shape, 1.0);
+        ASSERT_EQ(actual.format(), expected.format());
+        EXPECT_EQ(actual, expected) << (elliptical ? "椭圆档" : "矩形档") << "探出画布后成品与整图同坐标参照不一致";
+        for (int y = 0; y < source.height(); ++y)
+        {
+            for (int x = 0; x < source.width(); ++x)
+            {
+                if (x >= 60 || y < 10 || y >= 50)
+                {
+                    ASSERT_EQ(qAlpha(actual.pixel(x, y)), 0) << "框外或右边多画了像素 (" << x << "," << y << ")";
+                }
+            }
+        }
+    }
+}
+
+/**
+ * @brief 钉住马赛克框探出画布时同样按可见子矩形贴回，矩形与椭圆两档
+ * @details 与模糊同一条口径：可见段是物理区 [0,10,60,40]，马赛克块数按可见区大小算，
+ *          椭圆掩膜按整框在裁剪块里的剩余弧段画；旧实现把可见块拉宽并右移，逐像素对拍即可钉住。
+ */
+TEST_F(AnnotationFixture, MosaicOverhangDrawsVisibleSubRectInPlace)
+
+{
+    const QImage source = gyanis_w6_overhang_ref::colorful(200, 100);
+    for (const bool elliptical: {false, true})
+    {
+        MosaicTool tool;
+        AnnotationShape shape;
+        shape.rect = QRect(-20, 10, 80, 40);
+        shape.elliptical = elliptical;
+        tool.insertShape(0, shape);
+        const PaintContext context{source, 1.0};
+        const QImage actual = renderFirstShape(tool, context);
+        const QImage expected = gyanis_w6_overhang_ref::expectedMosaic(source, shape, 1.0);
+        ASSERT_EQ(actual.format(), expected.format());
+        EXPECT_EQ(actual, expected) << (elliptical ? "椭圆档" : "矩形档") << "探出画布后成品与整图同坐标参照不一致";
+        for (int y = 0; y < source.height(); ++y)
+        {
+            for (int x = 0; x < source.width(); ++x)
+            {
+                if (x >= 60 || y < 10 || y >= 50)
+                {
+                    ASSERT_EQ(qAlpha(actual.pixel(x, y)), 0) << "框外或右边多画了像素 (" << x << "," << y << ")";
+                }
+            }
+        }
+    }
+}
+
+/**
+ * @brief 钉住放大镜源框探出画布时只把可见段按同一倍率画进插图对应子矩形
+ * @details 整图参照：放大内容应落在插图里偏移后的子矩形中，放大的源像素恰是可见段 [0,10,60,40]；
+ *          旧实现把 60×40 的可见块直接放大后塞满整个 160×80 的插图，位置与倍率都错。
+ */
+TEST_F(AnnotationFixture, MagnifierOverhangMapsVisibleSourceIntoInsetSubRect)
+
+{
+    // 画布留得下插图：插图摆在源框右侧，不与源框重叠，免得源框虚线的描边落进对拍区域
+    const QImage source = gyanis_w6_overhang_ref::colorful(300, 100);
+    AnnotationShape shape;
+    shape.rect = QRect(-20, 10, 80, 40);
+    const QRectF target = gyanis_w6_overhang_ref::magnifierTargetFor(source, shape, 1.0);
+    const QRect inset = magnifierInsetRectFor(shape.rect, QSize(300, 100));
+    // 探出左边 20/80：放大内容只占插图靠右的 3/4 宽，左边 1/4 该露出底图
+    EXPECT_NEAR(target.left(), inset.left() + inset.width() * 0.25, 1.0);
+    EXPECT_NEAR(target.right(), inset.right(), 1.0);
+    EXPECT_NEAR(target.top(), inset.top(), 1.0);
+    EXPECT_NEAR(target.bottom(), inset.bottom(), 1.0);
+
+    MagnifierTool tool;
+    tool.insertShape(0, shape);
+    const PaintContext context{source, 1.0};
+    const QImage actual = renderFirstShape(tool, context);
+    const QImage expected = gyanis_w6_overhang_ref::expectedMagnifier(source, shape, 1.0);
+    // 工具还画了插图边框(线宽 3)与源框虚线，对拍只看放大内容所在的内缩区域
+    for (int y = static_cast<int>(std::floor(target.top())) + 3; y <= static_cast<int>(std::ceil(target.bottom())) - 3; ++y)
+    {
+        for (int x = static_cast<int>(std::floor(target.left())) + 3; x <= static_cast<int>(std::ceil(target.right())) - 3; ++x)
+        {
+            ASSERT_EQ(actual.pixelColor(x, y), expected.pixelColor(x, y)) << "放大内容在 (" << x << "," << y << ") 与整图同坐标参照不一致";
+        }
+    }
+    // 可见段之外的插图左缘应当仍是透明（只有底图，没有把可见块拉过去的内容）
+    for (int y = inset.top() + 5; y < inset.top() + 30; y += 3)
+    {
+        for (int x = inset.left() + 4; x < inset.left() + 30; x += 3)
+        {
+            ASSERT_EQ(qAlpha(actual.pixel(x, y)), 0) << "源框探出画布后，插图左侧空白区被可见块拉宽的内容占了 (" << x << "," << y << ")";
+        }
+    }
+}
+
+// ---- W6: 模糊平均值改定点倒数乘法后的像素等价 ----
+namespace
+{
+    /// 旧算法的直译：每像素每通道各做一次整型除法（行首行尾照旧夹取采样），只拿来当对拍参照
+    QImage naiveIntegerBoxBlur(const QImage &source, const int radius)
+    {
+        QImage image = source.convertToFormat(QImage::Format_ARGB32);
+        const int width = image.width();
+        const int height = image.height();
+        const qint64 span = 2 * static_cast<qint64>(radius) + 1;
+        for (int pass = 0; pass < GyanisScribe::Core::kBlurPasses; ++pass)
+        {
+            for (int y = 0; y < height; ++y)
+            {
+                auto *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+                std::vector<QRgb> blurredRow(static_cast<std::size_t>(width));
+                for (int x = 0; x < width; ++x)
+                {
+                    qint64 red = 0;
+                    qint64 green = 0;
+                    qint64 blue = 0;
+                    qint64 alpha = 0;
+                    for (int offset = -radius; offset <= radius; ++offset)
+                    {
+                        const QRgb pixel = line[std::clamp(x + offset, 0, width - 1)];
+                        red += qRed(pixel);
+                        green += qGreen(pixel);
+                        blue += qBlue(pixel);
+                        alpha += qAlpha(pixel);
+                    }
+                    blurredRow[static_cast<std::size_t>(x)] = qRgba(static_cast<int>(red / span), static_cast<int>(green / span), static_cast<int>(blue / span), static_cast<int>(alpha / span));
+                }
+                std::copy(blurredRow.begin(), blurredRow.end(), line);
+            }
+            for (int x = 0; x < width; ++x)
+            {
+                const auto pixelAt = [&image, x](const int y) { return reinterpret_cast<const QRgb *>(image.constScanLine(y))[x]; };
+                std::vector<QRgb> blurredColumn(static_cast<std::size_t>(height));
+                for (int y = 0; y < height; ++y)
+                {
+                    qint64 red = 0;
+                    qint64 green = 0;
+                    qint64 blue = 0;
+                    qint64 alpha = 0;
+                    for (int offset = -radius; offset <= radius; ++offset)
+                    {
+                        const QRgb pixel = pixelAt(std::clamp(y + offset, 0, height - 1));
+                        red += qRed(pixel);
+                        green += qGreen(pixel);
+                        blue += qBlue(pixel);
+                        alpha += qAlpha(pixel);
+                    }
+                    blurredColumn[static_cast<std::size_t>(y)] = qRgba(static_cast<int>(red / span), static_cast<int>(green / span), static_cast<int>(blue / span), static_cast<int>(alpha / span));
+                }
+                for (int y = 0; y < height; ++y)
+                {
+                    reinterpret_cast<QRgb *>(image.scanLine(y))[x] = blurredColumn[static_cast<std::size_t>(y)];
+                }
+            }
+        }
+        return image;
+    }
+
+    /// 超大半径的参照：不真的展开 2r+1 项，按夹取采样每个源样本被数到几次来加权求和，再做同口径整除
+    QImage weightedIntegerBoxBlur(const QImage &source, const int radius)
+    {
+        QImage image = source.convertToFormat(QImage::Format_ARGB32);
+        const int width = image.width();
+        const int height = image.height();
+        const qint64 r = radius;
+        const qint64 span = 2 * r + 1;
+        const auto weightAt = [r, span](const int index, const int center, const int length) -> qint64 {
+            if (length == 1)
+            {
+                return span;
+            }
+            if (index == 0)
+            {
+                const qint64 high = -static_cast<qint64>(center);
+                return high >= -r ? high + r + 1 : 0;
+            }
+            if (index == length - 1)
+            {
+                const qint64 low = length - 1 - static_cast<qint64>(center);
+                return low <= r ? r - low + 1 : 0;
+            }
+            const qint64 offset = index - static_cast<qint64>(center);
+            return offset >= -r && offset <= r ? 1 : 0;
+        };
+        for (int pass = 0; pass < GyanisScribe::Core::kBlurPasses; ++pass)
+        {
+            for (int y = 0; y < height; ++y)
+            {
+                auto *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+                std::vector<QRgb> blurredRow(static_cast<std::size_t>(width));
+                for (int x = 0; x < width; ++x)
+                {
+                    qint64 red = 0;
+                    qint64 green = 0;
+                    qint64 blue = 0;
+                    qint64 alpha = 0;
+                    qint64 total = 0;
+                    for (int index = 0; index < width; ++index)
+                    {
+                        const qint64 weight = weightAt(index, x, width);
+                        total += weight;
+                        red += weight * qRed(line[index]);
+                        green += weight * qGreen(line[index]);
+                        blue += weight * qBlue(line[index]);
+                        alpha += weight * qAlpha(line[index]);
+                    }
+                    EXPECT_EQ(total, span);
+                    blurredRow[static_cast<std::size_t>(x)] = qRgba(static_cast<int>(red / span), static_cast<int>(green / span), static_cast<int>(blue / span), static_cast<int>(alpha / span));
+                }
+                std::copy(blurredRow.begin(), blurredRow.end(), line);
+            }
+            for (int x = 0; x < width; ++x)
+            {
+                const auto pixelAt = [&image, x](const int y) { return reinterpret_cast<const QRgb *>(image.constScanLine(y))[x]; };
+                std::vector<QRgb> blurredColumn(static_cast<std::size_t>(height));
+                for (int y = 0; y < height; ++y)
+                {
+                    qint64 red = 0;
+                    qint64 green = 0;
+                    qint64 blue = 0;
+                    qint64 alpha = 0;
+                    qint64 total = 0;
+                    for (int index = 0; index < height; ++index)
+                    {
+                        const qint64 weight = weightAt(index, y, height);
+                        total += weight;
+                        const QRgb pixel = pixelAt(index);
+                        red += weight * qRed(pixel);
+                        green += weight * qGreen(pixel);
+                        blue += weight * qBlue(pixel);
+                        alpha += weight * qAlpha(pixel);
+                    }
+                    EXPECT_EQ(total, span);
+                    blurredColumn[static_cast<std::size_t>(y)] = qRgba(static_cast<int>(red / span), static_cast<int>(green / span), static_cast<int>(blue / span), static_cast<int>(alpha / span));
+                }
+                for (int y = 0; y < height; ++y)
+                {
+                    reinterpret_cast<QRgb *>(image.scanLine(y))[x] = blurredColumn[static_cast<std::size_t>(y)];
+                }
+            }
+        }
+        return image;
+    }
+} // namespace
+
+/**
+ * @brief 钉住模糊把逐像素整除换成定点倒数乘法后像素逐位不变（含边缘夹取与小图大半径）
+ * @details 对拍参照是旧算法的直译：每像素每通道各做一次整型除法。覆盖伪随机不透明图与带透明度的
+ *          ARGB32 图、半径从 1 到远大于图像尺寸；输出按位比较，不只抽查个别点。
+ */
+TEST(ImageBlurPixelEquivalence, MatchesNaiveIntegerDivisionAcrossRadii)
+{
+    const QImage opaque = gyanis_w6_overhang_ref::colorful(31, 19);
+    QImage translucent(23, 17, QImage::Format_ARGB32);
+    for (int y = 0; y < translucent.height(); ++y)
+    {
+        for (int x = 0; x < translucent.width(); ++x)
+        {
+            translucent.setPixel(x, y, qRgba((x * 29 + y * 7) % 256, (x * 11 + y * 43) % 256, (x * 53 + y * 3) % 256, (x * 17 + y * 31) % 256));
+        }
+    }
+    for (const QImage &source: {opaque, translucent})
+    {
+        for (const int radius: {1, 2, 3, 4, 5, 7, 13, 40, 200})
+        {
+            const QImage actual = GyanisScribe::Core::boxBlurred(source, radius);
+            const QImage expected = naiveIntegerBoxBlur(source, radius);
+            ASSERT_EQ(actual.format(), QImage::Format_ARGB32);
+            ASSERT_EQ(actual.size(), source.size());
+            EXPECT_EQ(actual, expected) << "半径 " << radius << "：倒数乘法结果与逐像素整除不一致";
+        }
+    }
+    EXPECT_TRUE(GyanisScribe::Core::boxBlurred(opaque, 0).isNull() || GyanisScribe::Core::boxBlurred(opaque, 0) == opaque) << "半径 0 应原样交回";
+}
+
+/**
+ * @brief 钉住窗口宽到超出定点倒数精确范围时退回整型除法，边界两侧都与同口径整数平均一致
+ * @details 窗口 span=2r+1：r=1999999 时 span=3999999 仍走倒数乘法，r=2000000 时 span=4000001 走整除。
+ *          用 1×3 / 2×2 小图配计数加权参照（不展开超大窗口），核对退回分支与边界值都不偏一位。
+ */
+TEST(ImageBlurPixelEquivalence, FallsBackToIntegerDivisionAtTheSpanBoundary)
+{
+    QImage threeByOne(3, 1, QImage::Format_ARGB32);
+    threeByOne.setPixel(0, 0, qRgba(255, 0, 0, 255));
+    threeByOne.setPixel(1, 0, qRgba(254, 127, 0, 200));
+    threeByOne.setPixel(2, 0, qRgba(0, 255, 253, 17));
+    QImage twoByTwo(2, 2, QImage::Format_ARGB32);
+    twoByTwo.setPixel(0, 0, qRgba(255, 254, 253, 255));
+    twoByTwo.setPixel(1, 0, qRgba(1, 2, 3, 0));
+    twoByTwo.setPixel(0, 1, qRgba(200, 100, 50, 128));
+    twoByTwo.setPixel(1, 1, qRgba(9, 250, 77, 201));
+    for (const QImage &source: {threeByOne, twoByTwo})
+    {
+        for (const int radius: {1, 2, 1999999, 2000000, 2500000})
+        {
+            const QImage actual = GyanisScribe::Core::boxBlurred(source, radius);
+            const QImage expected = weightedIntegerBoxBlur(source, radius);
+            EXPECT_EQ(actual, expected) << "半径 " << radius << "：超大窗口/边界上的整数平均与参照不一致";
+        }
+    }
+}
+
+
