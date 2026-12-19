@@ -108,7 +108,7 @@ namespace GyanisScribe::Plugins
             return false;
         }
 
-        /// 真正从 DXGI 取到过几帧（回落发生时它停在原处）
+        /// 真正从 DXGI 取到过几帧（只在 acquireFrame 把新画面拷入暂存纹理并映射成图后递增；缓存帧、仅指针更新与 Qt 回落都停在原处）
         [[nodiscard]] int framesFromDxgi() const noexcept
         {
             return m_dxgiFrames;
@@ -196,7 +196,6 @@ namespace GyanisScribe::Plugins
                 const auto frame = acquireFrame(*state, adapter, timeoutMs);
                 if (frame)
                 {
-                    ++m_dxgiFrames;
                     return frame;
                 }
                 if (frame.error().code != Base::ErrorCode::Busy)
@@ -443,13 +442,16 @@ namespace GyanisScribe::Plugins
                 return std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("DXGI 抓帧：读出来的是空图。请重试一次")});
             }
 
+            // 只有走到这里才是真正把一帧新画面从桌面重复拷进暂存纹理并映射成图：等待超时交回的缓存帧、
+            // 仅指针更新的帧、映射失败/空图与 Qt 回落抓到的帧都不该推进这个读数
+            ++m_dxgiFrames;
             state.lastFrame = image;
             return image;
         }
 
         std::vector<AdapterContext> m_adapters;       ///< 枚举出来的适配器，设备按需建
         std::vector<OutputState>    m_outputs;        ///< 每块屏一份状态，按桌面坐标认
-        int                         m_dxgiFrames = 0; ///< 真正从 DXGI 取到的帧数，供用例核对没有静默回落
+        int                         m_dxgiFrames = 0; ///< 真正从 DXGI 新帧成功 Map 成图的次数，供用例核对没有静默回落或把缓存当新帧
     };
 
     DxgiCaptureSource::DxgiCaptureSource() : m_duplicator(std::make_unique<DxgiScreenDuplicator>()), m_qtFallback(std::make_unique<QScreenCaptureSource>())

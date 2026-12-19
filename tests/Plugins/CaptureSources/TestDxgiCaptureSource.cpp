@@ -124,6 +124,124 @@ namespace
     private:
         QColor m_color;
     };
+
+    /**
+     * @brief 钉住帧计数的口径：只有把新画面拷进暂存纹理并映射成图才推进，缓存帧不推进
+     * @details grabScreenImpl 每次都把抓到的图 convertToFormat 成一份新 QImage，所以不能靠 constBits 指针
+     *          判断缓存命中，这里按像素内容比较。observe() 约定：图像内容与上一张相同——桌面静止、
+     *          等待超时或仅指针更新交回的都是上一张——读数必须原地不动；内容变了就是一次新帧，读数恰好 +1。
+     *          旧实现在 grab() 成功分支无条件 ++m_dxgiFrames，缓存命中也会推进，内容相同时的断言判红。
+     *          真机若在取样期间被别的进程刷新了桌面，内容变了按新帧记账（契约不看时间），不当作缓存。
+     *          Qt 回落帧不进这条计数：实时取景入口从不由 Qt 回落，另由 TryGrabScreenReturnsAFrame 核对读数 > 0。
+     */
+    TEST_F(DxgiCaptureSourceFixture, FramesFromDxgiCountsOnlyNewMappedFrames)
+    {
+        if (QGuiApplication::screens().isEmpty())
+        {
+            GTEST_SKIP() << "这个环境没有屏幕可抓";
+        }
+        const auto *screen = QGuiApplication::primaryScreen();
+        ASSERT_NE(screen, nullptr);
+        const DxgiCaptureSource source;
+        if (!source.isUsable())
+        {
+            GTEST_SKIP() << "本机建不起 DXGI 抓帧来源";
+        }
+
+        // 铺满整块屏的不透明窗有两个作用：给桌面制造一次真实变化，保证预热那一帧不会是全黑回落；
+        // 把背后可能一直在动的画面盖住，让取样期间桌面确实静止（动态壁纸之类的桌面靠 240×160 的小窗盖不住）
+        SolidWindow window{QColor(0, 255, 0)};
+        window.setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+        window.setGeometry(screen->geometry());
+        window.show();
+        window.raise();
+        QApplication::processEvents();
+        QThread::msleep(2000);
+        QApplication::processEvents();
+
+        // 桌面重复刚打开偶发首帧全黑：不回落 Qt 的实时取景入口会按约定拒收这种帧，这里沿用读数量法，
+        // 先用可回落的阻塞入口预热一次，再让后续取样全部走不回落 Qt 的实时取景入口
+        const auto warmup = source.tryGrabScreen(screen->name());
+        ASSERT_TRUE(warmup.has_value()) << "这块屏拿不到第一帧 DXGI 画面：" << warmup.error().message;
+        ASSERT_FALSE(warmup->image.isNull());
+        ASSERT_GT(source.framesFromDxgi(), 0) << "预热帧不是从 DXGI 新帧来的，计数测试无从量起";
+
+        // 预热若是全黑帧回落来的 Qt 画面，它和接下来第一张真正的 DXGI 新帧内容相同但还没被计数；
+        // 因此基线必须取一张已经走完新帧记账的实时取景画面，不能拿回落帧当基线
+        QImage baseline;
+        for (int attempt = 0; attempt < 30 && baseline.isNull(); ++attempt)
+        {
+            const auto first = source.tryGrabScreenNonBlocking(screen->name());
+            if (first)
+            {
+                baseline = first->image;
+                break;
+            }
+            QThread::msleep(50);
+            QApplication::processEvents();
+        }
+        ASSERT_FALSE(baseline.isNull()) << "预热的回落后 30 次实时取景取样都拿不到 DXGI 画面";
+        int expected = source.framesFromDxgi();
+        /// 和上一张比：内容没变不许推进读数；内容变了必须恰好推进一次。返回是否换了一张新画面
+        const auto observe = [&source, &baseline, &expected](const QImage &image)
+        {
+            const int count = source.framesFromDxgi();
+            if (image == baseline)
+            {
+                EXPECT_EQ(count, expected) << "缓存帧（或仅指针更新）推进了 framesFromDxgi()";
+                return false;
+            }
+            EXPECT_EQ(count, expected + 1) << "一次真正的新帧应当恰好推进一次计数";
+            baseline = image;
+            expected = count;
+            return true;
+        };
+
+        // 不赌宿主桌面静止（动态壁纸、光标闪烁或系统动画都会不断送出新帧）：每一轮先取走当前帧，
+        // 紧接着不做任何等待、也不让事件循环插进来再取一次。后一次离前一次只隔几条指令，桌面还没来得及出新画面，
+        // 等到的就是等待超时或仅指针更新的缓存路——交回同一张图，读数必须原地不动。
+        bool sawCachedSample = false;
+        for (int index = 0; index < 200 && !sawCachedSample; ++index)
+        {
+            const auto frame = source.tryGrabScreenNonBlocking(screen->name());
+            ASSERT_TRUE(frame.has_value()) << frame.error().message;
+            observe(frame->image);
+            const auto immediate = source.tryGrabScreenNonBlocking(screen->name());
+            ASSERT_TRUE(immediate.has_value()) << immediate.error().message;
+            sawCachedSample = !observe(immediate->image);
+        }
+        EXPECT_TRUE(sawCachedSample) << "连续背靠背取样 200 轮都没有拿回与上一张相同的画面，测不到缓存路径是否误计数";
+
+        // 换色强制一次新画面：读数恰好 +1，证明修完不是干脆不计数了
+        const QRect screenGeometry = screen->geometry();
+        const qreal dpr            = screen->devicePixelRatio();
+        window.setColor(QColor(255, 0, 0));
+        QApplication::processEvents();
+        const QPoint localCenter = window.mapToGlobal(window.rect().center()) - screenGeometry.topLeft();
+        const QPoint pixel{qRound(localCenter.x() * dpr), qRound(localCenter.y() * dpr)};
+        const auto isRed = [&pixel](const QImage &image)
+        {
+            return image.rect().contains(pixel) && image.pixelColor(pixel) == QColor(255, 0, 0);
+        };
+        bool sawNewFrame = false;
+        for (int attempt = 0; attempt < 40 && !sawNewFrame; ++attempt)
+        {
+            const auto frame = source.tryGrabScreenNonBlocking(screen->name());
+            ASSERT_TRUE(frame.has_value()) << frame.error().message;
+            const bool changed = observe(frame->image);
+            if (isRed(frame->image))
+            {
+                EXPECT_TRUE(changed) << "色块窗已经换成红色，读数却没把它当新帧推进";
+                sawNewFrame = true;
+                break;
+            }
+            QThread::msleep(50);
+            QApplication::processEvents();
+        }
+        EXPECT_TRUE(sawNewFrame) << "换色后 40 次取样都没拿到红色画面，测不到新帧计数";
+        window.hide();
+        QApplication::processEvents();
+    }
 } // namespace
 
 /**
