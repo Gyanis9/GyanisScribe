@@ -345,6 +345,22 @@ namespace GyanisScribe::Main
          */
         [[nodiscard]] int pinCountForTesting() const noexcept;
 
+        /**
+         * @brief 此刻还有哪些没结束的工作会挡住更新安装（仅供用例）
+         * @return 与安装前就绪检查、退出确认同一份判据给出的说明；没有未收尾的工作时为空
+         * @details 生产侧只经 MainWindow 的安装检查与 requestQuitForUpdate 两处消费；用例要逐类核对
+         *          「哪一类未保存工作会把安装拦下」而桌面控件链路太远，才在这里留一个读数口。
+         */
+        [[nodiscard]] QString updateReadinessReasonForTesting() const;
+
+        /**
+         * @brief 安装包请求常驻实例退出以替换文件
+         * @details 没有未收尾的活在跑时直接退出；录屏、步骤记录或复核、截图流程、回溯选择器或片段导出任一还在进行时
+         *          先弹确认框说明未保存的内容可能丢失，默认与 Esc 都落在「先回去保存」。确认后才 quit。
+         * @note 请求来自另一个进程的管道命令；没有未收尾的工作时退出前会由 aboutToQuit 保存贴图布局。
+         */
+        void requestQuitForUpdate();
+
     Q_SIGNALS:
         /**
          * @brief 命令行那一次截图交付完事
@@ -455,6 +471,14 @@ namespace GyanisScribe::Main
          *          回答交给协调器的 resolveConsent，并把开关与横幅摆回主窗口。
          */
         void showMemoryConsent();
+
+        /**
+         * @brief 此刻还有哪些没有收尾、会在安装替换时丢掉的工作
+         * @return 没有未结束的工作时为空；否则是一句给用户看的说明，列出还在进行的那几类工作
+         * @details 安装更新前的就绪检查与安装包发来的退出请求共用这一份判据，免得两处各列一遍条件、迟早漂移。
+         *          录屏（含倒计时与暂停）、步骤记录与审核窗、截图流程、回溯选择器、回溯片段导出，任一项还在就算没就绪。
+         */
+        [[nodiscard]] QString updateReadinessReason() const;
 
         std::unique_ptr<GyanisScribe::Core::SettingsStore>            m_settings;      ///< 配置存储
         std::unique_ptr<GyanisScribe::Platform::IPlatformIntegration> m_integration;   ///< 平台集成

@@ -54,17 +54,21 @@ namespace GyanisScribe::App
         bool acquire();
 
         /**
-         * @brief 通知已持锁的那一份把自己唤到前台
-         * @return true 表示对方收到了
-         * @details 「连上了」就是敲门，不写数据：写会撞上监听器刚把这条连接收走。
-         *          有界等待，连不上就返回 false，调用方按「没能唤起重启」那一支走，
+         * @brief 通知已持锁的那一份：不带命令就是敲门，带命令就把命令送过去
+         * @param command 要传给主实例的命令；空表示老样子的纯敲门，主实例据此把窗口唤出来
+         * @return true 表示连接已建立；false 表示没有实例在监听，或连接没能建立
+         * @details 不写命令时「连上了」就是敲门；写命令时把 UTF-8 字节发给主实例再断开，
+         *          主实例把 quit-for-update 认成退出请求，其余内容与空敲门一样按二次启动处理。
+         *          有界等待，连不上就返回 false，调用方按「没能传到」那一支走，
          *          而不是卡在一条没人接的管道上。
          */
-        bool notifyExisting();
+        bool notifyExisting(const QString &command = QString());
 
     signals:
         /// 第二个进程敲门了：把主窗口或托盘菜单唤出来
         void secondLaunchRequested();
+        /// 另一个进程传话 quit-for-update：安装包要替换文件，请主实例保存并退出
+        void quitForUpdateRequested();
 
     private:
         QLocalServer *m_server = nullptr; ///< 拿到锁后持有的监听器，未拿到时为空

@@ -201,6 +201,8 @@ namespace GyanisScribe::Main
         // 等窗口与信号都接好再开库，免得启动期的通知打在还没接线的页上
         m_memory     = std::make_unique<GyanisScribe::App::MemoryCoordinator>(*m_settings, *m_integration, std::move(memoryStoragePath));
         m_mainWindow = std::make_unique<MainWindow>(*m_settings, *m_theme, *m_icons, *m_historyStore, m_memory->index(), m_integration->capabilities(), *m_integration);
+        // 安装更新前的就绪检查与「退出以更新」共用同一条判据：问的是「现在退会不会丢东西」
+        m_mainWindow->setUpdateReadinessCheck([this] { return updateReadinessReason(); });
         // 历史这一族整族搬进了 HistoryCoordinator：清单本体仍由这里持有并与主窗口共享，
         // 协调器只拿引用；「清单变了要刷新窗口」由 changed() 回到这一层接——它不能自己去叫 Main，
         // 那会让 App 层反向依赖 Main，而 Main 本来就依赖 App
@@ -998,6 +1000,11 @@ namespace GyanisScribe::Main
         return m_pins->count();
     }
 
+    QString AppController::updateReadinessReasonForTesting() const
+    {
+        return updateReadinessReason();
+    }
+
     void AppController::refreshPinWithScreenUnder(const int index)
     {
         const auto target = m_pins->pinRefreshTarget(index);
@@ -1070,6 +1077,71 @@ namespace GyanisScribe::Main
         m_memory->resolveConsent(enabled);
         // 落盘失败时协调器不会真的开启：勾选与横幅照实际状态回显
         m_mainWindow->setMemoryEnabled(m_memory->isEnabled());
+    }
+
+    void AppController::requestQuitForUpdate()
+    {
+        if (!updateReadinessReason().isEmpty())
+        {
+            const bool confirmed = GyanisScribe::Gui::MessageDialog::confirm(
+                m_mainWindow.get(), {GyanisScribe::Base::uiText("现在退出以更新？"),
+                                     GyanisScribe::Base::uiText("还有未保存的录制、步骤或标注内容。现在退出它们可能丢失，更新完成后无法找回。建议先取消，把正在做的内容保存好再继续更新。"),
+                                     GyanisScribe::Base::uiText("仍然退出并安装"), GyanisScribe::Base::uiText("先回去保存"), true});
+            if (!confirmed)
+            {
+                GyanisScribe::Base::Logger::info("退出以更新的请求被取消：用户选择先保存未完成的内容");
+                return;
+            }
+        }
+        GyanisScribe::Base::Logger::info("准备退出以更新：交给 Qt 关闭事件循环");
+        QCoreApplication::quit();
+    }
+
+    QString AppController::updateReadinessReason() const
+    {
+        QStringList ongoing;
+        if (m_recording->isRecording())
+        {
+            ongoing << GyanisScribe::Base::uiText("正在录屏");
+        }
+        if (!m_recording->isRecording() && !m_recording->isIdle())
+        {
+            ongoing << GyanisScribe::Base::uiText("录屏正在生成输出文件");
+        }
+        if (m_capture->isDelayPending())
+        {
+            ongoing << GyanisScribe::Base::uiText("延时截图还没结束");
+        }
+        if (m_recordingRegion->isLayerActive())
+        {
+            ongoing << GyanisScribe::Base::uiText("录屏选区还没框好");
+        }
+        if (m_stepRecorder->isRecording())
+        {
+            ongoing << GyanisScribe::Base::uiText("正在记录步骤");
+        } else if (m_stepRecorder->isReviewOpen())
+        {
+            ongoing << GyanisScribe::Base::uiText("步骤审核窗还开着");
+        }
+        if (m_capture->isCaptureFlowActive())
+        {
+            ongoing << GyanisScribe::Base::uiText("截图或标注还没完成");
+        }
+        if (m_rewind->isPickerVisible())
+        {
+            ongoing << GyanisScribe::Base::uiText("回溯选择器还开着");
+        }
+        if (m_rewind->isClipExportingForTesting())
+        {
+            ongoing << GyanisScribe::Base::uiText("回溯片段正在导出");
+        }
+        if (ongoing.isEmpty())
+        {
+            return {};
+        }
+        return QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("还有未完成的{}。请先保存或结束它们，再继续更新。"),
+                                                                ongoing.join(GyanisScribe::Base::uiText("、")).toStdString())
+                                   .c_str());
     }
 
 } // namespace GyanisScribe::Main

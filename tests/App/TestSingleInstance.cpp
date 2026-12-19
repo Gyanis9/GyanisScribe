@@ -138,4 +138,58 @@ TEST_F(InstanceFixture, NotifyWithoutOwnerFailsFast)
 {
     SingleInstance lonely;
     EXPECT_FALSE(lonely.notifyExisting());
+    EXPECT_FALSE(lonely.notifyExisting(QStringLiteral("quit-for-update"))) << "带命令却没有实例可收，同样要立刻回报失败";
+}
+
+/**
+ * @brief 安装包的退出命令送到持锁者；它只算一次退出请求，不算第二次启动
+ * @details 0.1.3 的空敲门必须继续走向「唤出窗口」；新命令则只交给控制器判断是否退出，
+ *          两者混在一起会让更新时弹出一个主窗口，或普通二次启动把程序关掉。
+ */
+TEST_F(InstanceFixture, QuitForUpdateCommandReachesTheOwnerOnlyAsQuitRequest)
+{
+    SingleInstance primary;
+    ASSERT_TRUE(primary.acquire());
+
+    int quits  = 0;
+    int knocks = 0;
+    QObject::connect(&primary, &SingleInstance::quitForUpdateRequested, &primary, [&quits] { ++quits; });
+    QObject::connect(&primary, &SingleInstance::secondLaunchRequested, &primary, [&knocks] { ++knocks; });
+
+    // acquire 的探测与第二份的探测都会敲门：先把这部分收干净，再量真正要判的那一次通知
+    SingleInstance secondary;
+    EXPECT_FALSE(secondary.acquire());
+    pumpEventsFor(std::chrono::milliseconds{300});
+    knocks = 0;
+    quits  = 0;
+
+    EXPECT_TRUE(secondary.notifyExisting(QStringLiteral("quit-for-update")));
+    pumpEventsFor(std::chrono::milliseconds{800});
+    EXPECT_EQ(quits, 1) << "持锁者要恰好收到一次退出请求";
+    EXPECT_EQ(knocks, 0) << "退出请求不能再被当成第二次启动去开窗口";
+}
+
+/**
+ * @brief 旧式空敲门仍然只唤出窗口，不触发退出
+ * @details 0.1.3 的程序只连接不发数据；升级过程中新旧两份交错运行时，老的那份不能把新的常驻实例关掉。
+ */
+TEST_F(InstanceFixture, OldStyleKnockStillMeansSecondLaunchOnly)
+{
+    SingleInstance primary;
+    ASSERT_TRUE(primary.acquire());
+
+    int quits  = 0;
+    int knocks = 0;
+    QObject::connect(&primary, &SingleInstance::quitForUpdateRequested, &primary, [&quits] { ++quits; });
+    QObject::connect(&primary, &SingleInstance::secondLaunchRequested, &primary, [&knocks] { ++knocks; });
+
+    SingleInstance secondary;
+    pumpEventsFor(std::chrono::milliseconds{300});
+    knocks = 0;
+    quits  = 0;
+
+    EXPECT_TRUE(secondary.notifyExisting());
+    pumpEventsFor(std::chrono::milliseconds{800});
+    EXPECT_EQ(knocks, 1) << "空敲门要唤出主窗口";
+    EXPECT_EQ(quits, 0) << "空敲门绝不能触发退出";
 }

@@ -78,8 +78,9 @@ public:
     bool tryBecomePrimaryInstance();
 
     /**
-     * @brief 让已持锁的那一份把自己唤到前台
-     * @return true 表示对方收到了这句敲门
+     * @brief 给已持锁的那一份传话：普通启动是敲门唤到前台，--quit-for-update 是请它保存并退出
+     * @return true 表示连接已建立且命令已交出去
+     * @details 传什么由构造时收到的动作决定：只有 --quit-for-update 带命令，其余启动保持 0.1.3 的空敲门
      */
     bool wakePrimaryInstance();
 
@@ -87,7 +88,7 @@ public:
      * @brief 执行命令行要的那一个动作，并收场
      * @param request 解析好的请求（不含 Help/Version，那两条在 Main 里就打发了）
      * @return 进程退出码：自检只在日志就绪且固定与自定义热键全部登记上时给 0（按环境变量跳过热键登记的那一轮只看日志与装配）；
-     *         截图落盘成功 0、失败 1；贴图与取色是常驻动作，事件循环结束后按 0 交回
+     *         截图落盘成功 0、失败 1；--quit-for-update 传到了 0、没有在运行的实例（没传到）1；贴图与取色是常驻动作，事件循环结束后按 0 交回
      * @details 截图那条把落盘路径打到标准输出、失败原因打到标准错误：脚本按这两条接着干活
      */
     int executeCommandLine(const GyanisScribe::App::CommandLineRequest &request);
@@ -115,4 +116,5 @@ private:
     bool                                               m_isReady           = false; ///< 日志是否接管成功
     bool                                               m_hotkeyReportReceived = false; ///< 启动那一轮热键登记是否真的交回了报告；重登整体失败时自检不能算通过
     bool                                               m_selftestHotkeyCheckSkipped = false; ///< 自检这一轮按环境变量跳过了热键登记；退出码只看日志与装配
+    GyanisScribe::App::CommandLineAction               m_requestedAction = GyanisScribe::App::CommandLineAction::None; ///< 本次启动收到的动作；wakePrimaryInstance 靠它决定空敲门还是传退出命令
 };

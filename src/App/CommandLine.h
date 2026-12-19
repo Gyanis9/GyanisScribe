@@ -40,6 +40,7 @@ namespace GyanisScribe::App
         CaptureWindow,     ///< --capture window：截当前前台窗口，同样落盘后打路径退出
         PinFile,           ///< --pin <文件>：把盘上的图片贴到屏幕上（保持运行）
         ColorPick,         ///< --pick：进入屏幕取色（保持运行）
+        QuitForUpdate,     ///< --quit-for-update：请正在运行的实例退出，好让安装包替换文件
     };
 
     /**
@@ -93,7 +94,7 @@ namespace GyanisScribe::App
      * @param arguments 命令行参数（不含 argv[0]）
      * @return 请求或报错
      * @details 认这些：-h/--help、-v/--version、--selftest、--capture <full|region|window>、
-     *          --pin <文件>、--pick，以及只配 --capture 用的 --to <去处> 与 --exec <命令>。
+     *          --pin <文件>、--pick、--quit-for-update，以及只配 --capture 用的 --to <去处> 与 --exec <命令>。
      *          取值可以写成「--capture=full」或「--capture full」两种，两种都适用于 --to 与 --exec。
      *          一次只认一个动作：同时给两个就报错，不替用户挑一个执行。
      */
@@ -102,10 +103,12 @@ namespace GyanisScribe::App
     /**
      * @brief 这个动作是不是「跑一件事就走」的一次性启动
      * @param action 解析出的启动动作
-     * @return 自检、截图、贴图与取色为 true；常驻、帮助与版本为 false
+     * @return 自检、截图、贴图、取色与请常驻实例退出为 true；常驻、帮助与版本为 false
      * @details 一次性启动不锁单实例，脚本在托盘常驻时照样能用。截图、贴图与取色不碰全局热键；
      *          自检另外登记一次热键、把启动路径真的跑一遍，退出码据此给出：不归这一档时它会在
      *          非主实例那次启动里什么都不建，退出码也就无从判断。
+     *          --quit-for-update 虽然也归这一档（不锁单实例、不建控制器、不登记热键），但它要去找
+     *          已经在跑的那一份传话，所以 Application 另外只给它建单实例通信对象、不 acquire。
      */
     [[nodiscard]] bool isTransientCommandLineAction(CommandLineAction action);
 

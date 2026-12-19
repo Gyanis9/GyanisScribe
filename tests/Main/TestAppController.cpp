@@ -4620,4 +4620,244 @@ TEST_F(AppControllerFixture, PinRefreshUsesNonBlockingSourceWithoutBlockingFallb
     EXPECT_EQ(pinWindow->image(), before) << "非阻塞抓帧失败却把贴图换成了别的内容";
 }
 
+/**
+ * @brief 钉住没有未完成内容时「退出并更新」直接结束事件循环，不弹确认
+ */
+TEST_F(AppControllerFixture, IdleUpdateQuitEndsTheEventLoop)
+{
+    makeController();
+    ASSERT_TRUE(m_controller->updateReadinessReasonForTesting().isEmpty()) << "刚起好的空控制器不该报未完成项";
+
+    bool requested = false;
+    QTimer::singleShot(0, [this, &requested] {
+        requested = true;
+        m_controller->requestQuitForUpdate();
+    });
+    QTimer fallback;
+    fallback.setSingleShot(true);
+    QObject::connect(&fallback, &QTimer::timeout, [] { QCoreApplication::exit(88); });
+    fallback.start(5000);
+    const int rc = QCoreApplication::exec();
+    fallback.stop();
+
+    EXPECT_TRUE(requested);
+    EXPECT_EQ(rc, 0) << "空闲时没有直接退出，反而等到了兜底退出码";
+}
+
+/**
+ * @brief 钉住录屏进行中会先说清原因，用户选「先回去保存」后事件循环继续运行
+ */
+TEST_F(AppControllerFixture, UpdateQuitAsksBeforeLeavingWhileRecording)
+{
+    m_recordingDirectory = m_root / "videos";
+    m_recordingCountdown = 0;
+    makeController();
+    auto &recording = m_controller->recordingCoordinatorForTesting();
+    App::RecordingStartRequest request;
+    request.mode       = Core::RecordMode::FullScreen;
+    request.screenName = QString::fromLatin1(kGhostScreenName);
+    const auto started = recording.startRecording(request);
+    ASSERT_TRUE(started.has_value()) << started.error().message;
+    ASSERT_TRUE(recording.isRecording());
+    EXPECT_EQ(m_controller->updateReadinessReasonForTesting(), QStringLiteral("还有未完成的正在录屏。请先保存或结束它们，再继续更新。"));
+
+    bool dialogSeen = false;
+    bool cancelClicked = false;
+    QTimer driver;
+    driver.setInterval(1);
+    QObject::connect(&driver, &QTimer::timeout, &driver, [&] {
+        auto *dialog = qobject_cast<Gui::MessageDialog *>(QApplication::activeModalWidget());
+        if (dialog == nullptr)
+        {
+            return;
+        }
+        dialogSeen = true;
+        driver.stop();
+        auto *cancel = dialog->findChild<QPushButton *>(QStringLiteral("messageDialogCancel"));
+        EXPECT_NE(cancel, nullptr) << "退出确认框里没有「先回去保存」";
+        if (cancel != nullptr)
+        {
+            cancelClicked = true;
+            cancel->click();
+        }
+        // 用户选择回去保存，外层事件循环仍在跑：由用例自己收这个循环，退出码用 77 与 quit() 的 0 分开
+        QTimer::singleShot(50, [] { QCoreApplication::exit(77); });
+    });
+    driver.start();
+    QTimer::singleShot(0, [this] { m_controller->requestQuitForUpdate(); });
+    QTimer fallback;
+    fallback.setSingleShot(true);
+    QObject::connect(&fallback, &QTimer::timeout, [] { QCoreApplication::exit(88); });
+    fallback.start(5000);
+    const int rc = QCoreApplication::exec();
+    fallback.stop();
+    driver.stop();
+
+    EXPECT_TRUE(dialogSeen) << "录屏还在做时退出请求没有弹确认框";
+    EXPECT_TRUE(cancelClicked);
+    EXPECT_EQ(rc, 77) << "用户选了先回去保存，程序却仍退出了";
+    EXPECT_TRUE(recording.isRecording()) << "取消退出后录屏不该被停掉";
+    recording.cancel();
+}
+
+/**
+ * @brief 钉住录屏进行中用户确认「仍然退出并安装」后事件循环真的结束
+ */
+TEST_F(AppControllerFixture, UpdateQuitLeavesWhenUserAcceptsTheLoss)
+{
+    m_recordingDirectory = m_root / "videos";
+    m_recordingCountdown = 0;
+    makeController();
+    auto &recording = m_controller->recordingCoordinatorForTesting();
+    App::RecordingStartRequest request;
+    request.mode       = Core::RecordMode::FullScreen;
+    request.screenName = QString::fromLatin1(kGhostScreenName);
+    ASSERT_TRUE(recording.startRecording(request).has_value());
+    ASSERT_TRUE(recording.isRecording());
+
+    bool dialogSeen = false;
+    bool confirmClicked = false;
+    QTimer driver;
+    driver.setInterval(1);
+    QObject::connect(&driver, &QTimer::timeout, &driver, [&] {
+        auto *dialog = qobject_cast<Gui::MessageDialog *>(QApplication::activeModalWidget());
+        if (dialog == nullptr)
+        {
+            return;
+        }
+        dialogSeen = true;
+        driver.stop();
+        auto *confirm = dialog->findChild<QPushButton *>(QStringLiteral("messageDialogConfirm"));
+        EXPECT_NE(confirm, nullptr) << "退出确认框里没有「仍然退出并安装」";
+        if (confirm != nullptr)
+        {
+            confirmClicked = true;
+            confirm->click();
+        }
+    });
+    driver.start();
+    QTimer::singleShot(0, [this] { m_controller->requestQuitForUpdate(); });
+    QTimer fallback;
+    fallback.setSingleShot(true);
+    QObject::connect(&fallback, &QTimer::timeout, [] { QCoreApplication::exit(88); });
+    fallback.start(5000);
+    const int rc = QCoreApplication::exec();
+    fallback.stop();
+    driver.stop();
+
+    EXPECT_TRUE(dialogSeen);
+    EXPECT_TRUE(confirmClicked);
+    EXPECT_EQ(rc, 0) << "用户确认退出并安装后事件循环没有结束";
+    recording.cancel();
+}
+
+/**
+ * @brief 钉住就绪检查逐项点名截图/录屏一侧的未完成状态，并随收场清掉
+ */
+TEST_F(AppControllerFixture, UpdateReadinessListsCaptureAndRecordingStates)
+{
+    m_frameScreenName    = m_realScreenName;
+    m_frameRegion        = QRect{0, 0, kFrameWidth, kFrameHeight};
+    m_delaySeconds       = 1;
+    m_recordingDirectory = m_root / "videos";
+    m_recordingCountdown = 0;
+    makeController();
+    auto &capture  = m_controller->capture();
+    const auto wrap = [](const QString &item) { return QStringLiteral("还有未完成的%1。请先保存或结束它们，再继续更新。").arg(item); };
+    EXPECT_TRUE(m_controller->updateReadinessReasonForTesting().isEmpty());
+
+    capture.startInteractive(App::CaptureIntent::Annotate);
+    ASSERT_TRUE(capture.isDelayPending());
+    EXPECT_EQ(m_controller->updateReadinessReasonForTesting(), wrap(QStringLiteral("延时截图还没结束")));
+    ASSERT_TRUE(waitUntil([] { return visibleCaptureOverlay() != nullptr; }, 5000)) << "延时到点没铺出遮罩";
+    EXPECT_FALSE(capture.isDelayPending());
+    EXPECT_EQ(m_controller->updateReadinessReasonForTesting(), wrap(QStringLiteral("截图或标注还没完成")));
+    QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+    QApplication::sendEvent(visibleCaptureOverlay(), &escape);
+    ASSERT_FALSE(capture.isCaptureFlowActive());
+    EXPECT_TRUE(m_controller->updateReadinessReasonForTesting().isEmpty()) << "取消框选后就绪检查还挂着";
+
+    ASSERT_TRUE(m_settings->setValue(Core::kRecordScope, QStringLiteral("Region")).has_value());
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+    auto *region = m_controller->recordingRegionControllerForTesting();
+    ASSERT_NE(region, nullptr);
+    ASSERT_TRUE(region->isLayerActive());
+    EXPECT_EQ(m_controller->updateReadinessReasonForTesting(), wrap(QStringLiteral("录屏选区还没框好")));
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+    ASSERT_FALSE(region->isLayerActive());
+    EXPECT_TRUE(m_controller->updateReadinessReasonForTesting().isEmpty()) << "收起选区层后就绪检查还挂着";
+
+    auto &recording = m_controller->recordingCoordinatorForTesting();
+    App::RecordingStartRequest request;
+    request.mode       = Core::RecordMode::FullScreen;
+    request.screenName = QString::fromLatin1(kGhostScreenName);
+    ASSERT_TRUE(recording.startRecording(request).has_value());
+    ASSERT_TRUE(recording.isRecording());
+    EXPECT_EQ(m_controller->updateReadinessReasonForTesting(), wrap(QStringLiteral("正在录屏")));
+    pumpFor(400); // 让录屏定时器真的存下几帧，停止后才有编码这一档可判
+    recording.toggle(); // 这一按是停止并保存，编码马上转到工作线程
+    ASSERT_FALSE(recording.isRecording());
+    ASSERT_FALSE(recording.isIdle()) << "停止后编码没在跑，这一格的前提不成立";
+    EXPECT_EQ(m_controller->updateReadinessReasonForTesting(), wrap(QStringLiteral("录屏正在生成输出文件")));
+    EXPECT_TRUE(waitUntil([&recording] { return recording.isIdle(); }, 15000)) << "这一轮编码没在预算内收尾";
+    EXPECT_TRUE(m_controller->updateReadinessReasonForTesting().isEmpty()) << "编码收场后就绪检查还挂着";
+}
+
+/**
+ * @brief 钉住就绪检查逐项点名步骤与回溯一侧的未完成状态，并随收场清掉
+ */
+TEST_F(AppControllerFixture, UpdateReadinessListsStepAndRewindStates)
+{
+    m_rewindEnabled        = true;
+    m_sessionNotifications = true;
+    m_frameScreenName      = m_realScreenName;
+    makeController();
+    const auto wrap = [](const QString &item) { return QStringLiteral("还有未完成的%1。请先保存或结束它们，再继续更新。").arg(item); };
+    auto &steps = m_controller->stepRecorderForTesting();
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Steps);
+    ASSERT_TRUE(steps.isRecording());
+    EXPECT_EQ(m_controller->updateReadinessReasonForTesting(), wrap(QStringLiteral("正在记录步骤")));
+    ASSERT_NE(steps.sessionForTesting(), nullptr);
+    ASSERT_TRUE(steps.sessionForTesting()->append(Core::RecordedStep{}).has_value());
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Steps);
+    ASSERT_FALSE(steps.isRecording());
+    ASSERT_TRUE(steps.isReviewOpen());
+    EXPECT_EQ(m_controller->updateReadinessReasonForTesting(), wrap(QStringLiteral("步骤审核窗还开着")));
+    auto *review = steps.reviewWindowForTesting();
+    ASSERT_NE(review, nullptr);
+    review->discardWithoutConfirmationForTesting();
+    ASSERT_TRUE(waitUntil([&steps] { return !steps.isReviewOpen(); }, 3000));
+    EXPECT_TRUE(m_controller->updateReadinessReasonForTesting().isEmpty()) << "关闭审核窗后就绪检查还挂着";
+
+    auto &rewind = m_controller->rewindCoordinatorForTesting();
+    rewind.captureTickForTesting();
+    ASSERT_TRUE(waitUntil([&rewind] { return rewind.bufferStatsForTesting().sampleCount > 0; }, 5000)) << "回溯缓冲没抓到帧";
+    rewind.showPicker();
+    ASSERT_TRUE(waitUntil([&rewind] { return rewind.isPickerVisible(); }, 3000)) << "选择器没打开";
+    EXPECT_EQ(m_controller->updateReadinessReasonForTesting(), wrap(QStringLiteral("回溯选择器还开着")));
+    Gui::RewindPickerWindow *picker = nullptr;
+    for (auto *widget: QApplication::topLevelWidgets())
+    {
+        if (auto *candidate = qobject_cast<Gui::RewindPickerWindow *>(widget); candidate != nullptr && candidate->isVisible())
+        {
+            picker = candidate;
+            break;
+        }
+    }
+    ASSERT_NE(picker, nullptr);
+    picker->close();
+    ASSERT_TRUE(waitUntil([&rewind] { return !rewind.isPickerVisible(); }, 3000));
+    EXPECT_TRUE(m_controller->updateReadinessReasonForTesting().isEmpty()) << "收起选择器后就绪检查还挂着";
+
+    const quint64 first  = rewind.injectClipSampleForTesting(1000, QDateTime::currentDateTime());
+    const quint64 second = rewind.injectClipSampleForTesting(2000, QDateTime::currentDateTime());
+    ASSERT_NE(first, 0);
+    ASSERT_GT(second, first);
+    rewind.exportClipForTesting(first, second, m_root / "clip.mp4");
+    ASSERT_TRUE(rewind.isClipExportingForTesting());
+    EXPECT_EQ(m_controller->updateReadinessReasonForTesting(), wrap(QStringLiteral("回溯片段正在导出")));
+    EXPECT_TRUE(waitUntil([&rewind] { return !rewind.isClipExportingForTesting(); }, 15000)) << "导出任务没在预算内收尾";
+    EXPECT_TRUE(m_controller->updateReadinessReasonForTesting().isEmpty()) << "导出收场后就绪检查还挂着";
+}
+
 } // namespace GyanisScribe

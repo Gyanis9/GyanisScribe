@@ -33,6 +33,8 @@ namespace
                 return QStringLiteral("--pin");
             case CommandLineAction::ColorPick:
                 return QStringLiteral("--pick");
+            case CommandLineAction::QuitForUpdate:
+                return QStringLiteral("--quit-for-update");
             case CommandLineAction::Help:
                 return QStringLiteral("--help");
             case CommandLineAction::Version:
@@ -149,6 +151,9 @@ namespace GyanisScribe::App
             if (argument == QStringLiteral("--selftest"))
             {
                 action = CommandLineAction::SelfTest;
+            } else if (argument == QStringLiteral("--quit-for-update"))
+            {
+                action = CommandLineAction::QuitForUpdate;
             } else if (argument == QStringLiteral("--pick"))
             {
                 action = CommandLineAction::ColorPick;
@@ -223,6 +228,7 @@ namespace GyanisScribe::App
             case CommandLineAction::CaptureWindow:
             case CommandLineAction::PinFile:
             case CommandLineAction::ColorPick:
+            case CommandLineAction::QuitForUpdate:
                 return true;
             case CommandLineAction::None:
             case CommandLineAction::Help:
@@ -270,7 +276,8 @@ namespace GyanisScribe::App
                             "  --exec=<命令>      仅用于 --capture：截取完成后执行一条外部命令，参数中的 %file% 替换为输出文件路径\n"
                             "                    请用引号包裹整条命令；未指定 file 时本次没有输出文件，包含 %file% 的命令将被拒绝\n"
                             "  --pin <文件>       将磁盘上的图片贴到屏幕上（保持运行）\n"
-                            "  --pick             进入屏幕取色（保持运行）\n");
+                            "  --pick             进入屏幕取色（保持运行）\n"
+                            "  --quit-for-update  请正在运行的智录保存并退出，供安装包替换文件；没有正在运行的实例时退出码为 1\n");
     }
 
 } // namespace GyanisScribe::App

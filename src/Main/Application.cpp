@@ -34,6 +34,8 @@ Application::Application(int &argc, char **argv, const GyanisScribe::App::Comman
     // 截图/贴图/取色不碰全局热键；自检要量启动路，会登记一次热键并据结果给出退出码。
     // 托盘与主窗口仍随控制器现一下身：那是控制器构造的一部分，单独剪掉等于再造一条装配路
     const bool transientAction = GyanisScribe::App::isTransientCommandLineAction(request.action);
+    const bool quitForUpdate  = request.action == GyanisScribe::App::CommandLineAction::QuitForUpdate;
+    m_requestedAction         = request.action;
 
     // 身份三件套必须排在任何 Paths/Settings 调用之前，否则 QStandardPaths 会给出无组织名的路径
     setOrganizationName(QLatin1String(kOrganizationName));
@@ -84,7 +86,14 @@ Application::Application(int &argc, char **argv, const GyanisScribe::App::Comman
     // 全局热键。实测（本机连开两次进程）：排在后面时第二份会把整棵树建完（设置页那四条 ffmpeg
     // 警告就是它建主窗口留下的）、把七个热键挨个抢一遍（全部回 1409「已被占用」）才退出——
     // 用户那一侧看到的是第二个托盘图标一闪，外加一次白启动
-    if (transientAction)
+    if (quitForUpdate)
+    {
+        // --quit-for-update 也归一次性动作（不锁单实例），但它不是自己干一件事，而是去给已经在跑的那一份传话：
+        // 只建通信对象，不 acquire、不建控制器、不登记热键；不 acquire 也避免自己变成监听者或被自己建的管道挡住
+        GyanisScribe::Base::Logger::info("命令行请求退出以更新：只给正在运行的实例传话，不锁单实例、不建界面、不登记热键");
+        m_singleInstance    = std::make_unique<GyanisScribe::App::SingleInstance>();
+        m_isPrimaryInstance = false;
+    } else if (transientAction)
     {
         // 一次性启动不争单实例那把锁；控制器照建——自检量的正是这一条装配路，
         // 控制器不在时它只是一次空跑，失败也看不出来。
@@ -97,7 +106,7 @@ Application::Application(int &argc, char **argv, const GyanisScribe::App::Comman
         m_singleInstance    = std::make_unique<GyanisScribe::App::SingleInstance>();
         m_isPrimaryInstance = m_singleInstance->acquire();
     }
-    if (!m_isPrimaryInstance)
+    if (!m_isPrimaryInstance && !quitForUpdate)
     {
         // 唤醒与退出的判断在 Main 里；界面这一侧只留一条日志，别的一概不建
         GyanisScribe::Base::Logger::info("本次启动不是主实例：不建界面、不登记热键，交给 Main 去唤前一份");
@@ -112,6 +121,13 @@ Application::Application(int &argc, char **argv, const GyanisScribe::App::Comman
                          {
                              GyanisScribe::Base::Logger::info("又有人启动智录：把设置窗口唤到前台，不再开第二份");
                              m_controller->openMainWindow(GyanisScribe::Main::MainWindowPage::General);
+                         });
+        // 安装包请求退出好替换文件：控制器知道哪些活还没收尾，由它给忙碌提示并决定何时 quit
+        QObject::connect(m_singleInstance.get(), &GyanisScribe::App::SingleInstance::quitForUpdateRequested, this,
+                         [this]
+                         {
+                             GyanisScribe::Base::Logger::info("收到退出以更新的请求：交给控制器处理");
+                             m_controller->requestQuitForUpdate();
                          });
     } else if (request.action == CommandLineAction::SelfTest)
     {
@@ -149,7 +165,15 @@ bool Application::tryBecomePrimaryInstance()
 
 bool Application::wakePrimaryInstance()
 {
-    return m_singleInstance != nullptr && m_singleInstance->notifyExisting();
+    if (m_singleInstance == nullptr)
+    {
+        return false;
+    }
+    if (m_requestedAction == GyanisScribe::App::CommandLineAction::QuitForUpdate)
+    {
+        return m_singleInstance->notifyExisting(QStringLiteral("quit-for-update"));
+    }
+    return m_singleInstance->notifyExisting();
 }
 
 bool Application::isReady() const noexcept
@@ -296,6 +320,9 @@ int Application::executeCommandLine(const GyanisScribe::App::CommandLineRequest 
             }
             m_controller->startColorPick();
             return QApplication::exec();
+        case GyanisScribe::App::CommandLineAction::QuitForUpdate:
+            // 没有正在运行的实例时没人可退：安装包据此知道不必等，按「没传到」给 1
+            return wakePrimaryInstance() ? 0 : 1;
         default:
             return 0;
     }

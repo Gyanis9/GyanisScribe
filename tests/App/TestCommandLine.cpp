@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <string>
+#include <utility>
 
 using GyanisScribe::App::CaptureOutput;
 using GyanisScribe::App::CaptureOutputSet;
@@ -59,6 +60,42 @@ TEST(CommandLineParsing, SimpleFlagsParse)
 {
     EXPECT_EQ(parseStartupArguments({QStringLiteral("--selftest")}).request.action, CommandLineAction::SelfTest);
     EXPECT_EQ(parseStartupArguments({QStringLiteral("--pick")}).request.action, CommandLineAction::ColorPick);
+    EXPECT_EQ(parseStartupArguments({QStringLiteral("--quit-for-update")}).request.action, CommandLineAction::QuitForUpdate);
+}
+
+/**
+ * @brief --quit-for-update 不带取值、不接受附带值，且与其它动作互斥
+ */
+TEST(CommandLineParsing, QuitForUpdateIsAFlagWithoutAValue)
+{
+    const auto parsed = parseStartupArguments({QStringLiteral("--quit-for-update")});
+    ASSERT_TRUE(parsed.errorText.isEmpty()) << parsed.errorText.toStdString();
+    EXPECT_EQ(parsed.request.action, CommandLineAction::QuitForUpdate);
+    EXPECT_TRUE(parsed.request.filePath.isEmpty());
+    EXPECT_TRUE(parsed.request.execCommand.isEmpty());
+
+    const std::pair<const char *, const char *> extras[] = {
+            {"--selftest", "--selftest"},
+            {"--pick", "--pick"},
+            {"--pin=a.png", "--pin"},
+            {"--capture=full", "--capture"},
+    };
+    for (const auto &[extra, canonical]: extras)
+    {
+        const auto conflict = parseStartupArguments({QStringLiteral("--quit-for-update"), QString::fromLatin1(extra)});
+        EXPECT_EQ(conflict.request.action, CommandLineAction::None) << extra;
+        EXPECT_FALSE(conflict.errorText.isEmpty()) << extra;
+        EXPECT_TRUE(conflict.errorText.contains(QStringLiteral("--quit-for-update")) && conflict.errorText.contains(QString::fromLatin1(canonical)))
+                << "两个参数都要点名：" << conflict.errorText.toStdString();
+
+        const auto withDelivery = parseStartupArguments({QStringLiteral("--quit-for-update"), QStringLiteral("--to=file")});
+        EXPECT_FALSE(withDelivery.errorText.isEmpty()) << extra;
+    }
+
+    const auto withValue = parseStartupArguments({QStringLiteral("--quit-for-update=1")});
+    EXPECT_EQ(withValue.request.action, CommandLineAction::None) << "这个开关不取值，附带值应被当作无法识别的参数";
+    EXPECT_FALSE(withValue.errorText.isEmpty());
+    EXPECT_FALSE(parseStartupArguments({QStringLiteral("--quit-for-update"), QStringLiteral("now")}).errorText.isEmpty());
 }
 
 /**
@@ -138,7 +175,7 @@ TEST(CommandLineParsing, UsageTextMentionsEveryCaptureScopeAndFlag)
         const auto token = QString::fromUtf8(choice.token.data(), static_cast<qsizetype>(choice.token.size()));
         EXPECT_TRUE(usage.contains(token)) << "用法说明里少了取值：" << std::string{choice.token};
     }
-    for (const auto *flag: {"--help", "--version", "--selftest", "--capture", "--to", "--exec", "--pin", "--pick"})
+    for (const auto *flag: {"--help", "--version", "--selftest", "--capture", "--to", "--exec", "--pin", "--pick", "--quit-for-update"})
     {
         EXPECT_TRUE(usage.contains(QLatin1String(flag))) << "用法说明里少了参数：" << flag;
     }
@@ -210,7 +247,7 @@ TEST(CommandLineParsing, ExecCarriesTheWholeCommandLine)
  */
 TEST(CommandLineParsing, DeliveryFlagsNeedACaptureAction)
 {
-    for (const auto *action: {"--pin=a.png", "--pick", "--selftest"})
+    for (const auto *action: {"--pin=a.png", "--pick", "--selftest", "--quit-for-update"})
     {
         const auto withTo = parseStartupArguments({QString::fromLatin1(action), QStringLiteral("--to=file")});
         EXPECT_FALSE(withTo.errorText.isEmpty()) << action;
@@ -232,7 +269,7 @@ TEST(CommandLineParsing, DeliveryFlagsNeedACaptureAction)
 TEST(CommandLineStartupShape, TransientActionsAreTheOneShotOnes)
 {
     for (const auto action: {CommandLineAction::SelfTest, CommandLineAction::CaptureFullScreen, CommandLineAction::CaptureLastRegion, CommandLineAction::CaptureWindow,
-                             CommandLineAction::PinFile, CommandLineAction::ColorPick})
+                             CommandLineAction::PinFile, CommandLineAction::ColorPick, CommandLineAction::QuitForUpdate})
     {
         EXPECT_TRUE(isTransientCommandLineAction(action)) << static_cast<int>(action);
     }
