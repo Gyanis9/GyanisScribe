@@ -33,7 +33,7 @@ namespace
 {
     // 需求第七节点名的图标清单：这一份是抄来的独立期望值，不从资源目录反推，
     // 否则删掉一枚 SVG 之后用例只会跟着一起改口，就再也抓不住它了
-    constexpr std::array<std::string_view, 54> kRequiredIcons = {
+    constexpr std::array<std::string_view, 50> kRequiredIcons = {
             "Tray",
             "Capture",
             "CaptureFullScreen",
@@ -81,10 +81,6 @@ namespace
             "Hotkey",
             "History",
             "ColorPicker",
-            "ThemeLight",
-            "ThemeDark",
-            "ThemeSystem",
-            "ThemeHighContrast",
             "Exit",
             "About",
             "Refresh",
@@ -237,6 +233,21 @@ TEST_F(IconProviderFixture, RequiredIconNamesAreAllPresent)
     for (const auto required: kRequiredIcons)
     {
         EXPECT_TRUE(available.contains(QString::fromStdString(std::string{required}))) << "需求第七节点名的 " << required << " 不在资源里";
+    }
+}
+
+/**
+ * @brief 钉住三个设置下拉停用的档位装饰图标已从资源中移除
+ * @details 这些图标曾只服务于对应下拉的候选项；改用纯文字后不应随包分发无用源码。
+ */
+TEST_F(IconProviderFixture, RetiredChoiceDecorationIconsAreNotBundled)
+{
+    const auto available = provider().availableIconNames();
+
+    for (const auto retired: {"ThemeLight", "ThemeDark", "ThemeSystem", "ThemeHighContrast"})
+    {
+        EXPECT_FALSE(available.contains(QString::fromLatin1(retired))) << retired << " 仍被编入资源";
+        EXPECT_TRUE(provider().icon(retired).isNull()) << retired << " 仍能取到位图";
     }
 }
 

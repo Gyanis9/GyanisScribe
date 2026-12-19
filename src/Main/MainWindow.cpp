@@ -476,79 +476,20 @@ namespace
     }
 
     /**
-     * @brief 主题档位对应的图标名：与 kThemeChoices 一一对应
-     * @param kind 档位
-     * @return 该档位在资源里的图标名
-     */
-    std::string_view themeIconName(ThemeKind kind)
-    {
-        switch (kind)
-        {
-            case ThemeKind::Light:
-                return "ThemeLight";
-            case ThemeKind::Dark:
-                return "ThemeDark";
-            case ThemeKind::System:
-                return "ThemeSystem";
-            case ThemeKind::HighContrast:
-                return "ThemeHighContrast";
-        }
-        return "ThemeLight";
-    }
-
-    /**
-     * @brief 下拉框的每一项按词表挂图，换肤后按同一张表重取
-     * @param combo 目标下拉框
-     * @param theme 主题管理器
-     * @param icons 图标供给器
-     * @param choices 词表，元素须带 iconName；必须活过下拉框
-     * @details QIcon 是取色那一刻的快照：只挂一次的话换到深色档后旧描边会留在
-     *          深底上看不见，所以每换一次主题就重取一遍。
-     */
-    template <typename Choices>
-    void connectComboIconsToTheme(QComboBox *combo, GyanisScribe::Gui::ThemeManager &theme, const GyanisScribe::Gui::IconProvider &icons, const Choices &choices)
-    {
-        QObject::connect(&theme, &GyanisScribe::Gui::ThemeManager::themeChanged, combo,
-                         [&icons, &choices, combo]
-                         {
-                             int index = 0;
-                             for (const auto &choice: choices)
-                             {
-                                 combo->setItemIcon(index, icons.icon(choice.iconName));
-                                 ++index;
-                             }
-                         });
-    }
-
-    /**
      * @brief 配色方案下拉：标签与档位都来自 themeChoices()
      * @param theme 主题管理器，选中即时生效
-     * @param icons 图标供给器，每一档前面挂它自己的那枚图标
      * @return 归调用方所有的下拉框
-     * @details 四档的字形各不相同（太阳、月亮、半明半暗的屏幕、实心半圆），
-     *          逐项挂图比逐条读四个字的档名更快认出现在是哪一档。
+     * @details 选项只显示档名，与其余设置行使用同一套纯文字排版。
      */
-    QComboBox *makeThemeCombo(GyanisScribe::Gui::ThemeManager &theme, GyanisScribe::Gui::IconProvider &icons)
+    QComboBox *makeThemeCombo(GyanisScribe::Gui::ThemeManager &theme)
     {
         auto *combo = new GyanisScribe::Gui::ComboBox;
         for (const auto &choice: kThemeChoices)
         {
-            combo->addItem(icons.icon(themeIconName(choice.kind)), GyanisScribe::Base::uiText(choice.label));
+            combo->addItem(GyanisScribe::Base::uiText(choice.label));
         }
         combo->setAccessibleName(GyanisScribe::Base::uiText("主题"));
         combo->setCurrentIndex(indexOfThemeKind(theme.requestedKind()));
-        // QIcon 是取色那一刻的快照：换肤之后按同一张表再取一遍，
-        // 否则深色档会留着浅色档那份深描边，四枚图标在深底上等于看不见
-        QObject::connect(&theme, &GyanisScribe::Gui::ThemeManager::themeChanged, combo,
-                         [&icons, combo]
-                         {
-                             int index = 0;
-                             for (const auto &choice: kThemeChoices)
-                             {
-                                 combo->setItemIcon(index, icons.icon(themeIconName(choice.kind)));
-                                 ++index;
-                             }
-                         });
         QObject::connect(combo, &QComboBox::currentIndexChanged, combo,
                          [&theme](int index)
                          {
@@ -1021,18 +962,15 @@ namespace
      * @details 初值按 RecorderConfig 的 mode 初值回落，而不是在这里另写一档：
      *          两处不同解时，用户没动过这一格却录到与界面显示不符的画面。
      */
-    QComboBox *makeRecordScopeCombo(GyanisScribe::Core::ISettingsStore &settings, const GyanisScribe::Gui::IconProvider &icons,
-                                    GyanisScribe::Gui::ThemeManager &theme)
+    QComboBox *makeRecordScopeCombo(GyanisScribe::Core::ISettingsStore &settings)
     {
         auto *combo = new GyanisScribe::Gui::ComboBox;
         for (const auto &choice: GyanisScribe::Core::kRecordScopeChoices)
         {
-            // 图标名与标签同在词表里：三档录法的字形不一样，扫一眼就分得出，不必逐条读字
-            combo->addItem(icons.icon(choice.iconName), GyanisScribe::Base::uiText(choice.label), tokenText(choice.token));
+            combo->addItem(GyanisScribe::Base::uiText(choice.label), tokenText(choice.token));
         }
         combo->setAccessibleName(GyanisScribe::Base::uiText("录制范围"));
         combo->setToolTip(GyanisScribe::Base::uiText("“上次选区”使用最近一次截图的选区；“当前窗口”录制开始时最前面的窗口。修改后从下次录屏起生效。"));
-        connectComboIconsToTheme(combo, theme, icons, GyanisScribe::Core::kRecordScopeChoices);
 
         const auto defaultScope = GyanisScribe::Core::RecorderConfig{}.mode;
         const auto stored       = settings.stringValue(GyanisScribe::Core::kRecordScope, tokenText(GyanisScribe::Core::recordScopeText(defaultScope)));
@@ -1065,18 +1003,15 @@ namespace
      * @details 初值按词表第一档回落，而不是在这里另写一档：两处不同解时，用户没动过这一格，
      *          按下热键走的却与界面显示的不是同一步。
      */
-    QComboBox *makeCaptureIntentCombo(GyanisScribe::Core::ISettingsStore &settings, const GyanisScribe::Gui::IconProvider &icons,
-                                      GyanisScribe::Gui::ThemeManager &theme)
+    QComboBox *makeCaptureIntentCombo(GyanisScribe::Core::ISettingsStore &settings)
     {
         auto *combo = new GyanisScribe::Gui::ComboBox;
         for (const auto &choice: GyanisScribe::App::kCaptureIntentChoices)
         {
-            // 与录制范围那格同一条形状：图标名跟着词表走，界面只负责取
-            combo->addItem(icons.icon(choice.iconName), GyanisScribe::Base::uiText(choice.label), tokenText(choice.token));
+            combo->addItem(GyanisScribe::Base::uiText(choice.label), tokenText(choice.token));
         }
         combo->setAccessibleName(GyanisScribe::Base::uiText("截图完成后"));
         combo->setToolTip(GyanisScribe::Base::uiText("选择“复制到剪贴板”“保存到文件”“贴到屏幕”时不会打开标注窗口；修改后从下次截图起生效。"));
-        connectComboIconsToTheme(combo, theme, icons, GyanisScribe::App::kCaptureIntentChoices);
 
         const auto stored =
                 settings.stringValue(GyanisScribe::Core::kCaptureAfterAction, tokenText(GyanisScribe::App::captureIntentText(GyanisScribe::App::defaultCaptureIntent())));
@@ -2425,7 +2360,7 @@ namespace GyanisScribe::Main
         auto *page = new GyanisScribe::Gui::SettingsPage{
                 uiText("截图"), uiText("截图与标注输出文件保存在指定目录。取色复制的文本按下方格式生成。"), this};
         auto *section = page->addSection(uiText("截图行为"));
-        section->addRow(uiText("截图完成后"), {}, makeCaptureIntentCombo(m_settings, m_icons, m_theme));
+        section->addRow(uiText("截图完成后"), {}, makeCaptureIntentCombo(m_settings));
         section->addRow(uiText("显示截图信息面板"), uiText("在标注窗口旁显示"),
                          makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureShowInfoPanel, false, uiText("在标注窗口旁显示"), uiText("显示截图信息面板"),
                                           uiText("启用后，每次打开标注窗口都会在工具栏旁显示信息面板，包含应用、窗口标题、屏幕与捕获时间。"
@@ -2638,7 +2573,7 @@ namespace GyanisScribe::Main
                          makePathRow(m_settings, GyanisScribe::Core::kPathRecording, uiText("录屏输出目录"),
                                      GyanisScribe::Base::Paths::defaultRecordingDirectory(), m_icons),
                          SettingsRowPlacement::Below);
-        section->addRow(uiText("录制范围"), {}, makeRecordScopeCombo(m_settings, m_icons, m_theme));
+        section->addRow(uiText("录制范围"), {}, makeRecordScopeCombo(m_settings));
         auto *formatCombo = makeRecordFormatCombo(m_settings);
         section->addRow(uiText("输出格式"), {}, formatCombo);
         auto *frameRateSpin = makeFrameRateSpin(m_settings);
@@ -2802,7 +2737,7 @@ namespace GyanisScribe::Main
     {
         auto *page = new GyanisScribe::Gui::SettingsPage{uiText("主题"), uiText("配色方案立即生效。高对比度模式使用纯黑文字、纯白背景与加粗边框。"), this};
         auto *section = page->addSection(uiText("界面主题"));
-        section->addRow(uiText("配色方案"), {}, makeThemeCombo(m_theme, m_icons));
+        section->addRow(uiText("配色方案"), {}, makeThemeCombo(m_theme));
         return page;
     }
 

@@ -2490,11 +2490,10 @@ namespace
 
 
     /**
-     * @brief 钉住两处下拉的每一项都带着词表里那一枚图标
-     * @details 图标只挂在整条下拉上没有区分作用；按项挂才有意义，所以这里逐项核装饰角色，
-     *          并且要求每一项都有——只挂前两项会看着像后几项漏了图。
+     * @brief 钉住录制范围与截图完成后的下拉只显示文字，选择与配置数据保持完整
+     * @details 项数、标签、可访问名与配置 token 都必须保留；装饰角色不能残留任何位图。
      */
-    TEST_F(MainWindowFixture, ChoiceCombosCarryPerItemIcons)
+    TEST_F(MainWindowFixture, ChoiceCombosShowIconFreeOptions)
     {
         makeWindow();
 
@@ -2511,10 +2510,16 @@ namespace
             }
             ASSERT_NE(combo, nullptr) << name.toStdString() << " 这一条下拉没找到";
             ASSERT_GT(combo->count(), 0) << name.toStdString() << " 下拉里一项都没有";
+            EXPECT_EQ(combo->accessibleName(), name);
 
             for (int index = 0; index < combo->count(); ++index)
             {
-                EXPECT_FALSE(combo->itemData(index, Qt::DecorationRole).isNull()) << name.toStdString() << " 的第 " << index << " 项没有图标";
+                const auto decoration = combo->itemData(index, Qt::DecorationRole);
+                EXPECT_TRUE(combo->itemIcon(index).isNull()) << name.toStdString() << " 的第 " << index << " 项仍带图标";
+                EXPECT_TRUE(!decoration.isValid() || decoration.value<QIcon>().isNull())
+                        << name.toStdString() << " 的第 " << index << " 项仍挂装饰角色";
+                EXPECT_FALSE(combo->itemText(index).isEmpty()) << name.toStdString() << " 的第 " << index << " 项没有标签";
+                EXPECT_FALSE(combo->itemData(index).toString().isEmpty()) << name.toStdString() << " 的第 " << index << " 项没有配置数据";
             }
         }
     }
@@ -4481,12 +4486,11 @@ TEST_F(MainWindowFixture, DarkPageCardCornersShowTheWindowTone)
 }
 
 /**
- * @brief 钉住设置页三个带图标的可选项各档都有图标，且换肤后按名字重取
- * @details 只看截图分不清「挂了图标」与「图标是空位图」，所以逐档查 itemIcon 是否为空；
- *          图标是取色那一刻的快照，换到深色档后还要再查一次是否重取。主题下拉、录制范围、
- *          截图完成后三处都是会长期留在设置页的下拉，漏一处就会在深色档停在浅色描边上。
+ * @brief 钉住设置页三个可选项在换肤与换页后仍只显示文字
+ * @details 主题、录制范围与截图完成后共用行式布局，不靠装饰图标区分选项；
+ *          换到深色档后也不能重新挂图或丢失标签与配置数据。
  */
-TEST_F(MainWindowFixture, ThemeItemsCarryIconsAndRefreshLive)
+TEST_F(MainWindowFixture, ThemeChoicesStayIconFreeAcrossThemeChanges)
 {
     // 先钉在浅色档：这一台机器的系统配色可能是深色，起点不定就分不清「换肤后重取」与「本来就这色」
     ASSERT_TRUE(m_store->setValue(GyanisScribe::Core::kThemeMode, QStringLiteral("Light")).has_value());
@@ -4507,7 +4511,11 @@ TEST_F(MainWindowFixture, ThemeItemsCarryIconsAndRefreshLive)
     {
         for (int index = 0; index < combo->count(); ++index)
         {
-            EXPECT_FALSE(combo->itemIcon(index).isNull()) << what << " 第 " << index << " 项没有图标";
+            const auto decoration = combo->itemData(index, Qt::DecorationRole);
+            EXPECT_TRUE(combo->itemIcon(index).isNull()) << what << " 第 " << index << " 项仍带图标";
+            EXPECT_TRUE(!decoration.isValid() || decoration.value<QIcon>().isNull())
+                    << what << " 第 " << index << " 项仍挂装饰角色";
+            EXPECT_FALSE(combo->itemText(index).isEmpty()) << what << " 第 " << index << " 项没有标签";
         }
     };
 
@@ -4525,16 +4533,35 @@ TEST_F(MainWindowFixture, ThemeItemsCarryIconsAndRefreshLive)
     expectIcons(themeCombo, "主题");
     expectIcons(recordCombo, "录制范围");
     expectIcons(captureCombo, "截图完成后");
-
-    // 图标是取色那一刻的快照：换肤后每个下拉的每一项都要按名字重取
-    const auto themeLightKey   = themeCombo->itemIcon(0).cacheKey();
-    const auto recordLightKey  = recordCombo->itemIcon(0).cacheKey();
-    const auto captureLightKey = captureCombo->itemIcon(0).cacheKey();
+    EXPECT_EQ(recordCombo->accessibleName(), GyanisScribe::Base::uiText("录制范围"));
+    EXPECT_EQ(captureCombo->accessibleName(), GyanisScribe::Base::uiText("截图完成后"));
+    EXPECT_EQ(themeCombo->accessibleName(), GyanisScribe::Base::uiText("主题"));
+    for (const auto *combo: {recordCombo, captureCombo})
+    {
+        for (int index = 0; index < combo->count(); ++index)
+        {
+            EXPECT_FALSE(combo->itemData(index).toString().isEmpty()) << "下拉项没有配置数据";
+        }
+    }
+    const auto themeTexts = [themeCombo]
+    {
+        QStringList texts;
+        for (int index = 0; index < themeCombo->count(); ++index)
+        {
+            texts.append(themeCombo->itemText(index));
+        }
+        return texts;
+    }();
 
     ASSERT_TRUE(m_theme->setTheme(GyanisScribe::Gui::ThemeKind::Dark).has_value());
-    EXPECT_NE(themeCombo->itemIcon(0).cacheKey(), themeLightKey) << "换主题后主题下拉的图标没重取";
-    EXPECT_NE(recordCombo->itemIcon(0).cacheKey(), recordLightKey) << "换主题后录制范围下拉的图标没重取";
-    EXPECT_NE(captureCombo->itemIcon(0).cacheKey(), captureLightKey) << "换主题后截图完成后下拉的图标没重取";
+    expectIcons(themeCombo, "换肤后的主题");
+    expectIcons(recordCombo, "换肤后的录制范围");
+    expectIcons(captureCombo, "换肤后的截图完成后");
+    EXPECT_EQ(themeTexts.size(), 4);
+    for (int index = 0; index < themeCombo->count(); ++index)
+    {
+        EXPECT_EQ(themeCombo->itemText(index), themeTexts.at(index)) << "换肤后主题下拉的标签发生变化";
+    }
 }
 
 /**

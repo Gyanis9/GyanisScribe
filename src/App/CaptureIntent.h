@@ -40,17 +40,16 @@ namespace GyanisScribe::App
         CaptureIntent    intent;   ///< 这一档走哪一步
         std::string_view token;    ///< 配置里存的值，词表在这里唯一
         std::string_view label;    ///< 设置页上的中文标签，界面按 UTF-8 取
-        std::string_view iconName; ///< 设置页下拉里那一格的图标名（IconProvider 按名字取 SVG）
     };
 
     /// 全部档位，顺序就是设置页下拉的顺序；第一档是不填配置时的回落档
     inline constexpr std::array<CaptureIntentChoice, 6> kCaptureIntentChoices{
-            CaptureIntentChoice{CaptureIntent::Annotate, "Annotate", "在标注窗口中打开", "CaptureRegion"},
-            CaptureIntentChoice{CaptureIntent::CopyToClipboard, "Copy", "复制到剪贴板", "Copy"},
-            CaptureIntentChoice{CaptureIntent::SaveToFile, "Save", "保存到文件", "Save"},
-            CaptureIntentChoice{CaptureIntent::QuickSave, "QuickSave", "保存并复制", "Save"},
-            CaptureIntentChoice{CaptureIntent::PinToDesk, "Pin", "贴到屏幕", "Pin"},
-            CaptureIntentChoice{CaptureIntent::Recognize, "Recognize", "识别文字", "Ocr"},
+            CaptureIntentChoice{CaptureIntent::Annotate, "Annotate", "在标注窗口中打开"},
+            CaptureIntentChoice{CaptureIntent::CopyToClipboard, "Copy", "复制到剪贴板"},
+            CaptureIntentChoice{CaptureIntent::SaveToFile, "Save", "保存到文件"},
+            CaptureIntentChoice{CaptureIntent::QuickSave, "QuickSave", "保存并复制"},
+            CaptureIntentChoice{CaptureIntent::PinToDesk, "Pin", "贴到屏幕"},
+            CaptureIntentChoice{CaptureIntent::Recognize, "Recognize", "识别文字"},
     };
 
     /**
