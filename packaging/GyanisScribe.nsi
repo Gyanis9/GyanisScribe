@@ -7,15 +7,18 @@
 ; 安全边界（R5）：
 ;   - 安装和卸载都先校验 $INSTDIR：非空、X:\ 绝对路径、以 \GyanisScribe 结尾、
 ;     不含 .. / 通配符 / 多余冒号，且不落在 Windows / System32 / SysWOW64 / TEMP 内。
-;     不使用 InstallDirRegKey：安装目录不从注册表继承，避免被改写后引导写入/删除别的目录。
-;   - 安装和卸载都先检查 GyanisScribe.exe 与 ffmpeg.exe 进程，在运行或无法确认则中止。
+;     不使用 InstallDirRegKey：安装目录不从注册表隐式继承；.onInit 显式检测上次安装目录，
+;     每个候选都经 ValidateInstallDir 校验，命令行 /D= 显式指定的目录优先。
+;   - 安装和卸载前都检查 GyanisScribe.exe 与 ffmpeg.exe 进程：交互模式先提示（含未保存数据
+;     警告），再请求智录优雅退出（--quit-for-update）并轮询等待，仍未退出时再次确认后强制
+;     结束；静默（/S 或 /UPDATE）直接继续。无法确认进程状态或结束失败则中止。
 ;   - 卸载只按安装清单删除文件，然后只删除变空的目录；清单之外的未知文件保留。
 ;   - 升级时先保存旧清单，覆盖完成后删除旧清单里有、新清单里没有的文件（清理废弃 DLL）。
 ;
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
-; FileFunc.nsh 提供 ${GetSize}（卸载页登记占用空间）与 ${GetParent}（清理空目录）
+; FileFunc.nsh 提供 ${GetSize}（卸载页登记占用空间）、${GetParent}（清理空目录）与 ${GetParameters}/${GetOptions}（识别 /UPDATE）
 !include "FileFunc.nsh"
 
 !ifndef GyanisScribeVersion
@@ -30,6 +33,9 @@ OutFile "..\dist\GyanisScribe-${GyanisScribeVersion}-win64.exe"
 InstallDir "$PROGRAMFILES64\GyanisScribe"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
+
+; /UPDATE：由应用内更新以静默方式启动的升级，不弹确认框，安装成功后自动重启智录。
+Var GyanisUpdateFlag
 
 ; ---------------------------------------------------------------------------
 ; 共享校验宏：入参 $INSTDIR，输出 $R9（空串=通过，否则为中文原因）
@@ -123,29 +129,110 @@ SetCompressor /SOLID lzma
 !macroend
 
 ; ---------------------------------------------------------------------------
-; 共享校验宏：检查 GyanisScribe.exe 与 ffmpeg.exe 是否在运行。
-; 输出 $R9（空串=可继续，否则为中文原因）。tasklist 查不到时报错而不是放行。
+; 共享校验宏：检查 <进程>.exe 是否在运行。输出变量 = "1" 运行中 / "0" 未运行；
+; tasklist 返回非 0 时置 $R9 为中文原因。破坏 $R1、$R2。
 ; ---------------------------------------------------------------------------
-!macro EnsureProcessesStopped
-  StrCpy $R9 ""
+!macro IsProcessRunning procName outVar
+  StrCpy ${outVar} "0"
   ClearErrors
-  nsExec::ExecToStack '"$SYSDIR\tasklist.exe" /FI "IMAGENAME eq GyanisScribe.exe" /NH /FO CSV'
+  nsExec::ExecToStack '"$SYSDIR\tasklist.exe" /FI "IMAGENAME eq ${procName}.exe" /NH /FO CSV'
   Pop $R1
   Pop $R2
   ${If} $R1 != "0"
-    StrCpy $R9 "无法确认 GyanisScribe.exe 是否在运行（tasklist 返回 $R1）"
-  ${ElseIf} $R2 ${Contains} '"GyanisScribe.exe"'
-    StrCpy $R9 "GyanisScribe.exe 正在运行"
+    StrCpy $R9 "无法确认 ${procName}.exe 是否在运行（tasklist 返回 $R1）"
+  ${ElseIf} $R2 ${Contains} '"${procName}.exe"'
+    StrCpy ${outVar} "1"
+  ${EndIf}
+!macroend
+
+; ---------------------------------------------------------------------------
+; 共享校验宏：检查并结束运行中的 GyanisScribe.exe 与 ffmpeg.exe。
+; 输出 $R9（空串=可继续，否则为中文原因，由调用方报错并 Abort）。tasklist 查不到时报错
+; 而不是放行。交互模式先提示，再请求智录保存并优雅退出；约 8 秒内仍未退出则再次确认后
+; 强制结束。静默（/S 或 /UPDATE）不弹确认框，直接走强制结束。用户取消时在宏内 Abort，
+; 此时尚未改动任何安装文件。破坏 $R1..$R5、$R9。
+; ---------------------------------------------------------------------------
+!macro EnsureProcessesStopped
+  StrCpy $R9 ""
+  StrCpy $R3 "0"
+  StrCpy $R4 "0"
+  !insertmacro IsProcessRunning GyanisScribe $R3
+  ${If} $R9 == ""
+    !insertmacro IsProcessRunning ffmpeg $R4
   ${EndIf}
   ${If} $R9 == ""
-    ClearErrors
-    nsExec::ExecToStack '"$SYSDIR\tasklist.exe" /FI "IMAGENAME eq ffmpeg.exe" /NH /FO CSV'
-    Pop $R1
-    Pop $R2
-    ${If} $R1 != "0"
-      StrCpy $R9 "无法确认 ffmpeg.exe 是否在运行（tasklist 返回 $R1）"
-    ${ElseIf} $R2 ${Contains} '"ffmpeg.exe"'
-      StrCpy $R9 "ffmpeg.exe 正在运行（录屏或转码尚未结束）"
+  ${AndIf} $R3 == "1"
+  ${OrIf} $R4 == "1"
+    ; 交互模式先确认一次（涵盖智录与 ffmpeg，含其他程序正在使用的 ffmpeg）；
+    ; 静默 /S 或 /UPDATE 不弹提示，直接继续。
+    ${IfNot} ${Silent}
+    ${AndIf} $GyanisUpdateFlag != "1"
+      ${If} ${Cmd} `MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "智录或 ffmpeg 正在运行。$\r$\n$\r$\n继续前会先请求智录保存并退出；若它仍未退出，将强制结束旧进程。仍在运行的 ffmpeg 进程也会被强制结束，其中可能包括其他程序正在使用的 ffmpeg。$\r$\n$\r$\n正在录制、记录步骤或标注而尚未保存的内容可能丢失，请先保存并取消后再继续。$\r$\n$\r$\n确定要继续吗？" IDCANCEL`
+        Abort
+      ${EndIf}
+    ${EndIf}
+    ; 智录在运行：先请求旧实例保存并优雅退出，轮询等待至多约 8 秒。
+    ${If} $R3 == "1"
+      ${If} ${FileExists} "$INSTDIR\GyanisScribe.exe"
+        ClearErrors
+        nsExec::ExecToStack '"$INSTDIR\GyanisScribe.exe" --quit-for-update'
+        Pop $R1
+        Pop $R2
+        StrCpy $R5 "0"
+        ${Do}
+          Sleep 500
+          IntOp $R5 $R5 + 1
+          !insertmacro IsProcessRunning GyanisScribe $R3
+          ${If} $R9 != ""
+            ${Break}
+          ${EndIf}
+          ${If} $R3 == "0"
+            ${Break}
+          ${EndIf}
+          ${If} $R5 >= 16
+            ${Break}
+          ${EndIf}
+        ${Loop}
+      ${EndIf}
+      ${If} $R9 == ""
+      ${AndIf} $R3 == "1"
+        ; 仍未退出：静默/UPDATE 直接强制结束；交互模式再问一次，默认「否」。
+        StrCpy $R5 "0"
+        ${If} ${Silent}
+          StrCpy $R5 "1"
+        ${ElseIf} $GyanisUpdateFlag == "1"
+          StrCpy $R5 "1"
+        ${Else}
+          ${If} ${Cmd} `MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "智录还没有退出（可能正在等待你处理未保存的工作）。要强制结束并继续吗？强制结束会丢失未保存的录制/步骤/标注。" IDYES`
+            StrCpy $R5 "1"
+          ${EndIf}
+        ${EndIf}
+        ${If} $R5 != "1"
+          Abort
+        ${EndIf}
+        ClearErrors
+        nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM GyanisScribe.exe'
+        Pop $R1
+        Pop $R2
+        !insertmacro IsProcessRunning GyanisScribe $R3
+        ${If} $R9 == ""
+        ${AndIf} $R3 == "1"
+          StrCpy $R9 "强制结束 GyanisScribe.exe 后它仍在运行"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ; ffmpeg 在运行：上面的首次确认已说明会结束其他程序的 ffmpeg 进程，直接强制结束并复核。
+    ${If} $R9 == ""
+    ${AndIf} $R4 == "1"
+      ClearErrors
+      nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM ffmpeg.exe'
+      Pop $R1
+      Pop $R2
+      !insertmacro IsProcessRunning ffmpeg $R4
+      ${If} $R9 == ""
+      ${AndIf} $R4 == "1"
+        StrCpy $R9 "强制结束 ffmpeg.exe 后它仍在运行"
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 !macroend
@@ -198,6 +285,68 @@ SetCompressor /SOLID lzma
 !macroend
 
 !define MUI_ABORTWARNING
+
+; ---------------------------------------------------------------------------
+; 安装初始化（交互与静默都执行）：
+;   - 识别 /UPDATE（可出现在参数串任意位置）：静默升级，不弹确认框，成功后自动重启。
+;   - 自动填入上次安装目录：命令行 /D= 显式给出且不同于默认目录时优先保留（由安装段
+;     的 ValidateInstallDir 校验，非法则报错，不会被静默替换）；否则依次尝试注册表里
+;     记录的上次安装目录，候选逐个经 ValidateInstallDir 校验（会规范化并回写），通过的
+;     第一个生效；都不可用时默认目录已有主程序就沿用，否则保持默认目录（全新安装）。
+;     不使用 InstallDirRegKey：检测是显式的，每个候选都过同一套目录守卫。
+; ---------------------------------------------------------------------------
+Function .onInit
+  StrCpy $GyanisUpdateFlag "0"
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/UPDATE" $R1
+  ${IfNot} ${Errors}
+    StrCpy $GyanisUpdateFlag "1"
+  ${EndIf}
+
+  ${If} $INSTDIR == "$PROGRAMFILES64\GyanisScribe"
+    ; $R0 标记是否已有注册表候选通过校验（ValidateInstallDir 不碰 $R0）。
+    StrCpy $R0 "0"
+    ReadRegStr $R1 HKLM "Software\Gyanis\GyanisScribe" "InstallDir"
+    ${If} $R1 != ""
+      StrCpy $INSTDIR $R1
+      !insertmacro ValidateInstallDir
+      ${If} $R9 == ""
+        StrCpy $R0 "1"
+      ${Else}
+        ; 候选非法：回退默认目录，继续试下一个来源。
+        StrCpy $INSTDIR "$PROGRAMFILES64\GyanisScribe"
+      ${EndIf}
+    ${EndIf}
+    ${If} $R0 != "1"
+      ReadRegStr $R1 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\GyanisScribe" "InstallLocation"
+      ${If} $R1 != ""
+        StrCpy $INSTDIR $R1
+        !insertmacro ValidateInstallDir
+        ${If} $R9 == ""
+          StrCpy $R0 "1"
+        ${Else}
+          StrCpy $INSTDIR "$PROGRAMFILES64\GyanisScribe"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ; 兜底：两个注册表候选都没有可用值时，保持默认目录（默认目录里已有智录主程序就沿用，
+    ; 否则全新安装到默认目录）。检测到的注册表目录已通过校验时不会被这里覆盖。
+    ${If} $R0 != "1"
+    ${AndIf} ${FileExists} "$PROGRAMFILES64\GyanisScribe\GyanisScribe.exe"
+      StrCpy $INSTDIR "$PROGRAMFILES64\GyanisScribe"
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; 完成页「立即启动智录」勾选后的动作：静默安装不会走到完成页；交互安装且带 /UPDATE
+; 时安装段末尾已经自动重启过，这里不再重复启动。
+Function LaunchAfterInstall
+  ${If} $GyanisUpdateFlag != "1"
+    Exec '"$INSTDIR\GyanisScribe.exe"'
+  ${EndIf}
+FunctionEnd
+
 !ifndef GyanisScribeIco
   ; 安装包图标需要 .ico 源文件，由 -DGyanisScribeIco 经 scripts/WindowsPackage.ps1 传入。
 !else
@@ -213,6 +362,7 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\GyanisScribe.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "立即启动智录"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchAfterInstall
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -230,7 +380,8 @@ Section "智录主程序" SecMain
     Abort
   ${EndIf}
 
-  ; 运行中的程序会锁文件，也让装/卸结果不可预期：一律中止并要求先退出。
+  ; 运行中的程序会锁文件，也让装/卸结果不可预期：交互模式先提示，确认后请求智录优雅
+  ; 退出并轮询等待，仍未退出再确认后强制结束；静默（/S、/UPDATE）直接结束旧进程。
   !insertmacro EnsureProcessesStopped
   ${If} $R9 != ""
     MessageBox MB_OK|MB_ICONSTOP "无法安装智录：$R9。$\r$\n请先退出智录并等待录制/转码结束后重试。"
@@ -377,10 +528,16 @@ Section "智录主程序" SecMain
   ; WriteUninstaller 只能写在安装段（写在卸载段会被 makensis 直接拒绝：
   ; "WriteUninstaller only valid from install"），生成的文件要用注册表的 UninstallString 指向一致。
   WriteUninstaller "$INSTDIR\Uninstaller.exe"
+
+  ; 应用内更新（/UPDATE）：安装成功后自动重启智录。静默安装没有完成页；交互安装的完成页
+  ; 启动动作由 LaunchAfterInstall 负责且不会在更新模式下重复启动。
+  ${If} $GyanisUpdateFlag == "1"
+    Exec '"$INSTDIR\GyanisScribe.exe"'
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"
-  ; 卸载同样先过目录守卫和进程检查：绝不执行 RMDir /r "$INSTDIR"。
+  ; 卸载同样先过目录守卫和进程检查（交互先提示，静默直接结束旧进程）：绝不执行 RMDir /r "$INSTDIR"。
   !insertmacro ValidateInstallDir
   ${If} $R9 != ""
     MessageBox MB_OK|MB_ICONSTOP "无法卸载智录：$R9。$\r$\n安装目录校验失败，未删除任何文件。"
