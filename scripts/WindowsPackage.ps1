@@ -7,7 +7,12 @@
 # Version comes from project(... VERSION) in CMakeLists.txt -- the single source, not repeated here.
 
 $ErrorActionPreference = 'Stop'
-Set-Location (Split-Path -Parent $PSScriptRoot)
+$repoRoot = (Split-Path -Parent $PSScriptRoot)
+Set-Location $repoRoot
+# .NET file APIs below resolve relative paths against the process working directory, which
+# PowerShell does not move on Set-Location: when the script is invoked from another directory a
+# relative $stage silently wrote LICENSE.txt and install-manifest.txt into the caller's folder.
+# Pin everything the script hands to .NET or a child process to this checkout's absolute root.
 
 $QtDir = if ($env:QTDIR) { $env:QTDIR } else { 'G:\Tools\Qt\6.12.0\msvc2022_64' }
 $Nsis  = if ($env:MAKENSIS) { $env:MAKENSIS } else { 'G:\Tools\NSIS\makensis.exe' }
@@ -23,8 +28,8 @@ if (-not $versionMatch.Success) { throw 'cannot read version from project(Gyanis
 $version = $versionMatch.Groups[1].Value
 Write-Output "[info] version $version"
 
-$stage = Join-Path 'dist' "GyanisScribe-$version-win64"
-$bin   = Join-Path 'build' 'release\bin'
+$stage = Join-Path $repoRoot "dist\GyanisScribe-$version-win64"
+$bin   = Join-Path $repoRoot 'build\release\bin'
 $exe   = Join-Path $bin 'GyanisScribe.exe'
 
 # Always build: the staged package must be the artifact the tests just ran against.
@@ -264,7 +269,7 @@ try {
 } finally { Pop-Location }
 Write-Output '[ok] staged package and bundled ffmpeg run with PATH narrowed to the system directory'
 
-$zip = Join-Path 'dist' "GyanisScribe-$version-win64.zip"
+$zip = Join-Path $repoRoot "dist\GyanisScribe-$version-win64.zip"
 # install-manifest.txt is the single list the NSIS installer and uninstaller act on: upgrade and
 # uninstall delete exactly these package-owned files (never a recursive directory wipe) and leave
 # anything the user put in the folder alone. It is written last, after every check above passed,
