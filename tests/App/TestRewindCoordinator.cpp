@@ -1010,10 +1010,9 @@ TEST_F(RewindCoordinatorFixture, ExportsTheMarkedRangeAsAnMp4)
     ASSERT_TRUE(firstId.has_value());
     // 样本号连续递增：区间 [首, 首+4] 正好是五帧，晚到的定时器样本也改不了这段
     const quint64 lastId          = *firstId + 4;
-    const auto    firstCapturedAt = coordinator.sampleCapturedAtForTesting(*firstId);
-    const auto    lastCapturedAt  = coordinator.sampleCapturedAtForTesting(lastId);
-    ASSERT_TRUE(firstCapturedAt.isValid());
-    ASSERT_TRUE(lastCapturedAt.isValid());
+    const auto    firstMonotonicMs = coordinator.sampleMonotonicMsForTesting(*firstId);
+    const auto    lastMonotonicMs  = coordinator.sampleMonotonicMsForTesting(lastId);
+    ASSERT_GT(lastMonotonicMs, firstMonotonicMs);
 
     const auto      root = std::filesystem::temp_directory_path() / "GyanisScribe-ClipExport";
     std::error_code ignored;
@@ -1032,7 +1031,8 @@ TEST_F(RewindCoordinatorFixture, ExportsTheMarkedRangeAsAnMp4)
 
     EXPECT_EQ(encoder->calls, 1);
     EXPECT_EQ(encoder->seenFrames, 5);
-    EXPECT_EQ(encoder->seenDuration, firstCapturedAt.msecsTo(lastCapturedAt));
+    // 片段时长取抓帧单调时钟差，不是墙钟差：墙钟会被校时/夏令时拨动
+    EXPECT_EQ(encoder->seenDuration, lastMonotonicMs - firstMonotonicMs);
     EXPECT_EQ(encoder->framesOnDisk, 5);
     EXPECT_TRUE(encoder->seenAudio.empty());
     EXPECT_EQ(encoder->seenConfig.format, OutputFormat::Mp4);
@@ -1337,3 +1337,161 @@ TEST_F(RewindCoordinatorFixture, ExportRejectsABufferedFrameThatIsNotPngWithoutC
     EXPECT_TRUE(messages.front().contains(QStringLiteral("第 4 帧解不出来"))) << messages.front().toStdString();
     std::filesystem::remove_all(root, ignored);
 }
+
+    /// 两个导出同时进入编码器时各自拿到的帧目录（带互斥量：导出在工作线程里跑）
+    class ConcurrentDirectoryEncoder final : public IRecordingEncoder
+    {
+    public:
+        [[nodiscard]] Expected<std::filesystem::path> encode(const RecorderConfig &config, const std::filesystem::path &frameDirectory, const int, const qint64,
+                                                             const std::filesystem::path &) override
+        {
+            {
+                const std::lock_guard lock{mutex};
+                directories.push_back(frameDirectory);
+                ++entered;
+            }
+            // 两个都进来才放行（最多等一会儿）：前一个尚未退出，后一个若共用目录看到的就是同一条路径
+            QDeadlineTimer deadline{3000};
+            while (!deadline.hasExpired())
+            {
+                {
+                    const std::lock_guard lock{mutex};
+                    if (entered >= 2)
+                    {
+                        break;
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds{5});
+            }
+            std::error_code error;
+            std::filesystem::create_directories(config.outputDirectory, error);
+            const auto output = config.outputDirectory / (config.nameTemplate.toStdWString() + L".mp4");
+            std::ofstream{output} << "fake";
+            return output;
+        }
+
+        std::mutex                         mutex;
+        std::vector<std::filesystem::path> directories;
+        int                                entered = 0;
+    };
+
+    /// 导出临时目录的唯一命名：两段同时导出不能落在同一个目录里（否则互删对方帧、成品串帧）
+    TEST_F(RewindCoordinatorFixture, ConcurrentExportsGetDistinctTemporaryDirectories)
+    {
+        SettingsStore settings(m_iniFile);
+        ASSERT_TRUE(settings.setValue(kRewindEnabled, QVariant(true)).has_value());
+        ASSERT_TRUE(settings.setValue(kRewindFrameRate, QVariant(2)).has_value());
+
+        FakeSource        source;
+        FakePlatform      platform;
+        auto              encoder = std::make_shared<ConcurrentDirectoryEncoder>();
+        RewindCoordinator coordinator({source, platform, settings, encoder});
+        coordinator.start();
+        captureFrames(coordinator, 3);
+        const auto firstId = coordinator.firstFrameIdForTesting();
+        ASSERT_TRUE(firstId.has_value());
+        const quint64 lastId = *firstId + 2;
+
+        const auto      root = std::filesystem::temp_directory_path() / "GyanisScribe-ClipExport-concurrent";
+        std::error_code ignored;
+        std::filesystem::remove_all(root, ignored);
+        std::filesystem::create_directories(root, ignored);
+        const auto targetA = root / "first.mp4";
+        const auto targetB = root / "second.mp4";
+        // 直接连敲两次测试导出入口：生产入口有「正在导出」闸，唯一目录要防的正是两次导出同时真正在写
+        coordinator.exportClipForTesting(*firstId, lastId, targetA);
+        coordinator.exportClipForTesting(*firstId, lastId, targetB);
+
+        QDeadlineTimer deadline{10000};
+        while (!deadline.hasExpired())
+        {
+            {
+                const std::lock_guard lock{encoder->mutex};
+                if (encoder->directories.size() >= 2)
+                {
+                    break;
+                }
+            }
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        }
+        std::vector<std::filesystem::path> seen;
+        {
+            const std::lock_guard lock{encoder->mutex};
+            seen = encoder->directories;
+        }
+        ASSERT_EQ(seen.size(), 2U) << "两次导出没有都进到编码器";
+        EXPECT_NE(seen[0], seen[1]) << "同一毫秒的两段导出共用了临时帧目录";
+        EXPECT_TRUE(std::filesystem::equivalent(seen[0].parent_path(), Paths::cacheDirectory() / "RewindClips")) << "临时目录应落在 RewindClips 下";
+        // 结束后目录应回收干净
+        QTRY_VERIFY_WITH_TIMEOUT(!std::filesystem::exists(seen[0]) && !std::filesystem::exists(seen[1]), 8000);
+        std::error_code cleanupError;
+        std::filesystem::remove_all(root, cleanupError);
+    }
+
+    /// 样本的 capturedAt 取抓帧那一刻的墙钟（不是编码完成时刻）；导出时长取单调时钟差（不是墙钟差）
+    TEST_F(RewindCoordinatorFixture, SamplesUseGrabWallClockAndExportsUseMonotonicDuration)
+    {
+        class SlowExportEncoder final : public IRecordingEncoder
+        {
+        public:
+            [[nodiscard]] Expected<std::filesystem::path> encode(const RecorderConfig &config, const std::filesystem::path &, const int, const qint64 recordedDurationMs,
+                                                                 const std::filesystem::path &) override
+            {
+                if (!config.outputDirectory.empty())
+                {
+                    const std::lock_guard lock{mutex};
+                    seenDuration = recordedDurationMs;
+                }
+                else
+                {
+                    // 缓冲编码：故意拖 400ms 再返回，capturedAt 若在返回时才取就会比抓帧时刻晚这么久
+                    std::this_thread::sleep_for(std::chrono::milliseconds{400});
+                }
+                return std::filesystem::path{"slow-sentinel"};
+            }
+
+            std::mutex mutex;
+            qint64     seenDuration = -1;
+        };
+        SettingsStore settings(m_iniFile);
+        ASSERT_TRUE(settings.setValue(kRewindEnabled, QVariant(true)).has_value());
+        ASSERT_TRUE(settings.setValue(kRewindFrameRate, QVariant(2)).has_value());
+
+        FakeSource        source;
+        FakePlatform      platform;
+        auto              encoder = std::make_shared<SlowExportEncoder>();
+        RewindCoordinator coordinator({source, platform, settings, encoder});
+        coordinator.start();
+        const auto beforeGrab = QDateTime::currentDateTime();
+        coordinator.captureTickForTesting();
+        const auto afterGrab = QDateTime::currentDateTime();
+        QTRY_VERIFY_WITH_TIMEOUT(coordinator.bufferStatsForTesting().sampleCount >= 1, 5000);
+        const auto id       = coordinator.firstFrameIdForTesting();
+        ASSERT_TRUE(id.has_value());
+        const auto captured = coordinator.sampleCapturedAtForTesting(*id);
+        EXPECT_TRUE(captured.isValid());
+        EXPECT_GE(captured, beforeGrab) << "capturedAt 早于抓帧时刻";
+        EXPECT_LE(captured, afterGrab.addMSecs(100)) << "capturedAt 是编码完成时刻（编码拖了约 400ms），不是抓帧墙钟";
+
+        // 第二个样本的单调差 250ms、墙钟差 1 小时：导出时长必须取单调差
+        const auto monotonicFirst = coordinator.sampleMonotonicMsForTesting(*id);
+        const auto lateWall       = QDateTime::currentDateTime().addSecs(3600);
+        const auto secondId       = coordinator.injectClipSampleForTesting(monotonicFirst + 250, lateWall);
+        ASSERT_GT(secondId, *id);
+        EXPECT_EQ(coordinator.sampleCapturedAtForTesting(secondId), lateWall);
+        EXPECT_EQ(coordinator.sampleMonotonicMsForTesting(secondId) - monotonicFirst, 250);
+
+        const auto      root = std::filesystem::temp_directory_path() / "GyanisScribe-ClipExport-wallclock";
+        std::error_code ignored;
+        std::filesystem::remove_all(root, ignored);
+        std::filesystem::create_directories(root, ignored);
+        coordinator.exportClipForTesting(*id, secondId, root / "clip.mp4");
+        QTRY_VERIFY_WITH_TIMEOUT(!coordinator.isClipExportingForTesting(), 5000);
+        qint64 duration = -1;
+        {
+            const std::lock_guard lock{encoder->mutex};
+            duration = encoder->seenDuration;
+        }
+        EXPECT_EQ(duration, 250) << "片段时长取了墙钟差（第二个样本的墙钟被拨快一小时）而不是单调时钟差";
+        std::filesystem::remove_all(root, ignored);
+    }

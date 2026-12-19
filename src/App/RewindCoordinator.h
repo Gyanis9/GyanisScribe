@@ -134,6 +134,9 @@ namespace GyanisScribe::App
          */
         [[nodiscard]] QDateTime sampleCapturedAtForTesting(quint64 id) const;
 
+        /// 某一帧样本的抓帧单调时刻，供用例核对片段时长不靠墙钟
+        [[nodiscard]] qint64 sampleMonotonicMsForTesting(quint64 id) const;
+
         /**
          * @brief 当前状态按对外状态枚举折算，供用例判暂停与恢复
          * @details 对外枚举只有四档暂停原因，选择器与框选这两档界面流程报 Buffering；
@@ -166,6 +169,9 @@ namespace GyanisScribe::App
          * @details 正常路径只收编码器自己的产出，选帧解码失败的用例没有别的入口造出坏数据。
          */
         quint64 injectCorruptFrameForTesting();
+
+        /// 用例入口：塞一条带有效 PNG 头的样本，可指定单调/墙钟两套时刻，用来分辨时长取自哪一个
+        quint64 injectClipSampleForTesting(qint64 monotonicMs, const QDateTime &capturedAt);
 
         /**
          * @brief 把一段样本导出成 MP4
@@ -215,7 +221,7 @@ namespace GyanisScribe::App
         /// 一次抓帧节拍：解析光标屏、查排除名单、抓帧、判变化、编码或追加心跳
         void onTick();
         /// 把变化帧交给工作线程编码；同一时刻只允许一个
-        void startEncode(const Base::CapturedImage &frame, const Core::FrameFingerprint &fingerprint);
+        void startEncode(const Base::CapturedImage &frame, const Core::FrameFingerprint &fingerprint, const QDateTime &capturedAt);
         /// 编码成功：拼样本、追加缓冲，必要时打开等待中的选择器
         void appendEncoded(const Core::RewindEncodedFrame &encoded);
         /// 打开选择器并把当前样本摆进去
@@ -269,6 +275,7 @@ namespace GyanisScribe::App
         std::optional<Core::FrameFingerprint>                    m_pendingFingerprint;                     ///< 在途帧的指纹
         std::optional<quint64>                                   m_pendingChosenId;                        ///< 已提交解码、等结果回接的样本号
         qint64                                                   m_pendingMonotonicMs = 0;                 ///< 在途帧的抓帧时刻
+        QDateTime                                                m_pendingCapturedAt;                      ///< 在途帧的抓帧墙钟，只用于展示与导出时刻
         quint64                                                  m_nextSampleId       = 1;                 ///< 下一条样本号，只增不减
         QString                                                  m_screenName;                             ///< 当前抓的屏名，可能为空（离屏平台）
         QRect                                                    m_screenRect;                             ///< 当前屏的逻辑全局矩形

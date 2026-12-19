@@ -549,3 +549,72 @@ TEST_F(RewindPickerFixture, ExportingSwapsButtonTextAndRestoresItAfterCompletion
     EXPECT_EQ(exportButton->text(), idleText);
     EXPECT_TRUE(exportButton->isEnabled()) << "导出结束后，完整区间该让按钮恢复可点";
 }
+
+/**
+ * @brief 钉住缩略图按需合成与缓存：只是把样本挂上胶片条不该合成任何缩略图，取过一帧后再取直接复用
+ * @details 上一版在 showFrames 里给每条样本都调 composeThumbnail，回溯缓冲几十上百帧时打开选择器要一口气缩放全部图片。
+ *          现在只挂一个延迟引擎，只有画布/取图真要那一帧时才合成，且同一窗口再次打开同一批样本不重复缩放。
+ */
+TEST_F(RewindPickerFixture, ComposesThumbnailsLazilyAndCachesThem)
+{
+    auto window = makeWindow();
+    const std::vector<RewindFrameView> frames{makeView(1, false), makeView(2, false), makeView(3, true)};
+    window->showFrames(frames, QRect{0, 0, 1920, 1080}, QStringLiteral("DISPLAY1"), false, QString());
+    auto *list = window->findChild<QListWidget *>(QStringLiteral("rewindFilmstrip"));
+    ASSERT_NE(list, nullptr);
+    ASSERT_EQ(list->count(), 3);
+    EXPECT_EQ(window->thumbnailComposeCountForTesting(), 0) << "showFrames 不该预先合成缩略图";
+
+    const QImage first = list->item(0)->icon().pixmap(QSize{160, 90}).toImage();
+    EXPECT_FALSE(first.isNull());
+    EXPECT_EQ(window->thumbnailComposeCountForTesting(), 1) << "取第一帧图标时才该合成这一帧";
+
+    // 同一帧再取两次：命中缓存，不再合成
+    const QImage again = list->item(0)->icon().pixmap(QSize{160, 90}).toImage();
+    EXPECT_EQ(again.cacheKey(), first.cacheKey());
+    EXPECT_EQ(window->thumbnailComposeCountForTesting(), 1);
+
+    // 第二帧还是纯红无点，第三帧才有绿点：只有取过的帧才合成
+    const QImage second = list->item(1)->icon().pixmap(QSize{160, 90}).toImage();
+    EXPECT_EQ(window->thumbnailComposeCountForTesting(), 2);
+    EXPECT_FALSE(second.isNull());
+    EXPECT_TRUE(hasCandidateDot(list->item(2)->icon()));
+    EXPECT_EQ(window->thumbnailComposeCountForTesting(), 3);
+
+    // 再次打开同一批样本（同一批 id/时刻/图像）：全部命中缓存
+    window->showFrames(frames, QRect{0, 0, 1920, 1080}, QStringLiteral("DISPLAY1"), false, QString());
+    auto *reopened = window->findChild<QListWidget *>(QStringLiteral("rewindFilmstrip"));
+    ASSERT_NE(reopened, nullptr);
+    ASSERT_EQ(reopened->count(), 3);
+    EXPECT_EQ(window->thumbnailComposeCountForTesting(), 3);
+    EXPECT_FALSE(reopened->item(0)->icon().pixmap(QSize{160, 90}).isNull());
+    EXPECT_FALSE(reopened->item(1)->icon().pixmap(QSize{160, 90}).isNull());
+    EXPECT_TRUE(hasCandidateDot(reopened->item(2)->icon()));
+    EXPECT_EQ(window->thumbnailComposeCountForTesting(), 3) << "重开同一批样本不该重新合成";
+}
+
+/**
+ * @brief 钉住同一编号但内容/时刻不同的样本不会被旧缓存串用
+ * @details 缓存键含样本编号、抓帧时刻与图像缓存键；新一批里编号相同但图不同，必须合成新图而不是拿旧帧。
+ */
+TEST_F(RewindPickerFixture, ThumbnailCacheDoesNotAliasDifferentFrames)
+{
+    auto window = makeWindow();
+    const std::vector<RewindFrameView> frames{makeView(1, false)};
+    window->showFrames(frames, QRect{0, 0, 1920, 1080}, QStringLiteral("DISPLAY1"), false, QString());
+    auto *list = window->findChild<QListWidget *>(QStringLiteral("rewindFilmstrip"));
+    ASSERT_NE(list, nullptr);
+    const QImage red = list->item(0)->icon().pixmap(QSize{160, 90}).toImage();
+    ASSERT_EQ(window->thumbnailComposeCountForTesting(), 1);
+
+    std::vector<RewindFrameView> changed{makeView(1, true)};
+    changed[0].thumbnail.fill(Qt::blue);
+    changed[0].capturedAt = frames[0].capturedAt.addSecs(5);
+    window->showFrames(changed, QRect{0, 0, 1920, 1080}, QStringLiteral("DISPLAY1"), false, QString());
+    auto *relaid = window->findChild<QListWidget *>(QStringLiteral("rewindFilmstrip"));
+    ASSERT_NE(relaid, nullptr);
+    const QImage blue = relaid->item(0)->icon().pixmap(QSize{160, 90}).toImage();
+    EXPECT_EQ(window->thumbnailComposeCountForTesting(), 2) << "内容变了必须重新合成";
+    EXPECT_NE(blue.cacheKey(), red.cacheKey());
+    EXPECT_GT(blue.pixelColor(1, 1).blue(), blue.pixelColor(1, 1).red());
+}

@@ -9,7 +9,9 @@
 #include <QColor>
 #include <QEvent>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QIcon>
+#include <QIconEngine>
 #include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
@@ -82,6 +84,79 @@ namespace
 
 namespace GyanisScribe::Gui
 {
+    struct RewindThumbnailCache
+    {
+        QHash<QString, QPixmap> pixmaps; ///< 键含样本编号、抓帧时刻、图像缓存键、图标盒与候选标记
+        int composeCount = 0;            ///< 真正调用过 composeThumbnail 的次数
+    };
+}
+
+namespace
+{
+    /// 缓存条目上限：回溯缓冲通常几十帧，超过就整表丢掉重来，别让缩略图常驻吃内存
+    constexpr qsizetype kThumbnailCacheLimit = 256;
+
+    QString thumbnailCacheKey(const quint64 id, const qint64 capturedAtMs, const qint64 imageCacheKey, const QSize &box, const bool candidate)
+    {
+        return QStringLiteral("%1/%2/%3/%4x%5/%6").arg(id).arg(capturedAtMs).arg(imageCacheKey).arg(box.width()).arg(box.height()).arg(candidate ? 1 : 0);
+    }
+
+    /// 按需缩略图：showFrames 只挂这个引擎，等画布或图标取图时才合成，同一帧再次打开直接命中缓存
+    class LazyThumbnailIconEngine final : public QIconEngine
+    {
+    public:
+        LazyThumbnailIconEngine(QImage thumbnail, const QSize &box, const bool candidate, const quint64 id, const qint64 capturedAtMs,
+                                std::shared_ptr<GyanisScribe::Gui::RewindThumbnailCache> cache)
+            : m_thumbnail(std::move(thumbnail)), m_box(box), m_candidate(candidate), m_id(id), m_capturedAtMs(capturedAtMs), m_cache(std::move(cache))
+        {
+        }
+
+        void paint(QPainter *painter, const QRect &rect, QIcon::Mode, QIcon::State) override
+        {
+            const QPixmap composed = composedPixmap();
+            if (!composed.isNull() && painter != nullptr)
+            {
+                painter->drawPixmap(rect, composed);
+            }
+        }
+
+        QPixmap pixmap(const QSize &, QIcon::Mode, QIcon::State) override { return composedPixmap(); }
+        QIconEngine *clone() const override { return new LazyThumbnailIconEngine{*this}; }
+
+    private:
+        QPixmap composedPixmap()
+        {
+            if (!m_cache)
+            {
+                return composeThumbnail(m_thumbnail, m_box, m_candidate);
+            }
+            const QString key = thumbnailCacheKey(m_id, m_capturedAtMs, m_thumbnail.cacheKey(), m_box, m_candidate);
+            const auto found = m_cache->pixmaps.constFind(key);
+            if (found != m_cache->pixmaps.cend())
+            {
+                return *found;
+            }
+            QPixmap pixmap = composeThumbnail(m_thumbnail, m_box, m_candidate);
+            ++m_cache->composeCount;
+            if (m_cache->pixmaps.size() >= kThumbnailCacheLimit)
+            {
+                m_cache->pixmaps.clear();
+            }
+            m_cache->pixmaps.insert(key, pixmap);
+            return pixmap;
+        }
+
+        QImage m_thumbnail;
+        QSize m_box;
+        bool m_candidate = false;
+        quint64 m_id = 0;
+        qint64 m_capturedAtMs = 0;
+        std::shared_ptr<GyanisScribe::Gui::RewindThumbnailCache> m_cache;
+    };
+} // namespace
+
+namespace GyanisScribe::Gui
+{
     QPoint RewindPickerWindow::positionFor(const QRect &available, const QSize &windowSize)
     {
         if (windowSize.isEmpty())
@@ -103,6 +178,7 @@ namespace GyanisScribe::Gui
     RewindPickerWindow::RewindPickerWindow(QWidget *parent) : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
     {
         setObjectName(QStringLiteral("RewindPickerWindow"));
+        m_thumbnailCache = std::make_shared<RewindThumbnailCache>();
         // 窗口自己收键盘：默认 NoFocus 会让 showFrames 末尾的 setFocus 落空，
         // 左右键与 Home/End 也就无法由本窗统一处理
         setFocusPolicy(Qt::StrongFocus);
@@ -195,11 +271,13 @@ namespace GyanisScribe::Gui
 
         for (const auto &frame: frames)
         {
-            auto *item =
-                    new QListWidgetItem{QIcon{composeThumbnail(frame.thumbnail, iconBox, frame.isCandidate)}, frame.capturedAt.toString(QStringLiteral("HH:mm:ss.zzz")), m_list};
+            const qint64 capturedAtMs = frame.capturedAt.toMSecsSinceEpoch();
+            auto *item = new QListWidgetItem{
+                    QIcon{new LazyThumbnailIconEngine{frame.thumbnail, iconBox, frame.isCandidate, frame.id, capturedAtMs, m_thumbnailCache}},
+                    frame.capturedAt.toString(QStringLiteral("HH:mm:ss.zzz")), m_list};
             item->setData(Qt::UserRole, QVariant::fromValue(frame.id));
             item->setData(kCandidateRole, frame.isCandidate);
-            item->setData(kCapturedAtMsRole, frame.capturedAt.toMSecsSinceEpoch());
+            item->setData(kCapturedAtMsRole, capturedAtMs);
             if (frame.isCandidate)
             {
                 item->setToolTip(GyanisScribe::Base::uiText("候选帧：画面或前台窗口发生变化"));
@@ -233,6 +311,11 @@ namespace GyanisScribe::Gui
         show();
         activateWindow();
         setFocus();
+    }
+
+    int RewindPickerWindow::thumbnailComposeCountForTesting() const noexcept
+    {
+        return m_thumbnailCache ? m_thumbnailCache->composeCount : 0;
     }
 
     void RewindPickerWindow::keyPressEvent(QKeyEvent *event)

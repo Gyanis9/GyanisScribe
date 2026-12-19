@@ -17,6 +17,7 @@
 #include <QString>
 #include <QWidget>
 
+#include <memory>
 #include <vector>
 
 #include <optional>
@@ -30,6 +31,9 @@ class QPushButton;
 
 namespace GyanisScribe::Gui
 {
+    /// 缩略图缓存：只在图标第一次被画/取图时生成，同一批帧再次打开选择器时复用
+    struct RewindThumbnailCache;
+
     /**
      * @brief 横向胶片条：展示回溯缓冲里的样本
      * @details 只展示缩略图与元数据，不抓帧、不拥有缓冲；确认后把样本号交回协调器。
@@ -92,6 +96,9 @@ namespace GyanisScribe::Gui
         /// 当前是否处于导出中，供用例判按钮态与协调器的同步
         [[nodiscard]] bool isExportingForTesting() const noexcept;
 
+        /// 现已实际合成过多少次缩略图，供用例判「按需生成、取过即缓存」
+        [[nodiscard]] int thumbnailComposeCountForTesting() const noexcept;
+
     signals:
         /// 用户确认某一帧
         void frameChosen(quint64 id);
@@ -152,5 +159,6 @@ namespace GyanisScribe::Gui
 
         bool m_active    = false; ///< 是否处于一次展示中，保证取消只发一次
         bool m_exporting = false; ///< 是否有片段导出在跑，决定导出按钮的文案与可用性
+        std::shared_ptr<RewindThumbnailCache> m_thumbnailCache; ///< 按需缩略图缓存，键含样本编号、抓帧时刻、图像缓存键与图标盒
     };
 } // namespace GyanisScribe::Gui

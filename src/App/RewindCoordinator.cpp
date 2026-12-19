@@ -22,6 +22,7 @@
 #include <QFileDialog>
 #include <QGuiApplication>
 #include <QScreen>
+#include <QTemporaryDir>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
@@ -300,6 +301,12 @@ namespace GyanisScribe::App
         return sample ? sample->capturedAt : QDateTime{};
     }
 
+    qint64 RewindCoordinator::sampleMonotonicMsForTesting(const quint64 id) const
+    {
+        const auto sample = m_buffer.sampleById(id);
+        return sample ? sample->monotonicMs : 0;
+    }
+
     Core::RewindStatus RewindCoordinator::statusForTesting() const noexcept
     {
         // 选择器与框选是界面流程自己的暂停，对外状态枚举没有这两档；
@@ -362,6 +369,25 @@ namespace GyanisScribe::App
         if (auto appended = m_buffer.append(sample); !appended)
         {
             Base::Logger::warning(std::format("用例注入的损坏样本没进缓冲：{}", appended.error().message));
+            return 0;
+        }
+        ++m_nextSampleId;
+        return sample.id;
+    }
+
+    quint64 RewindCoordinator::injectClipSampleForTesting(const qint64 monotonicMs, const QDateTime &capturedAt)
+    {
+        Core::RewindFrameSample sample;
+        sample.id                = m_nextSampleId;
+        sample.monotonicMs       = monotonicMs;
+        sample.capturedAt        = capturedAt;
+        sample.encodedPixels     = QByteArray{kPngSignature} + QByteArrayLiteral("test-frame");
+        sample.logicalSize       = m_screenRect.size();
+        sample.devicePixelRatio  = 1.0;
+        sample.screenName        = m_screenName;
+        sample.screenLogicalRect = m_screenRect;
+        if (auto appended = m_buffer.append(sample); !appended)
+        {
             return 0;
         }
         ++m_nextSampleId;
@@ -452,9 +478,22 @@ namespace GyanisScribe::App
 
     Base::Expected<std::filesystem::path> RewindCoordinator::renderClip(const std::vector<Core::RewindFrameSample> &samples, const std::filesystem::path &target) const
     {
-        const auto      temporary = Base::Paths::cacheDirectory() / "RewindClips" / QString::number(QDateTime::currentMSecsSinceEpoch()).toStdWString();
-        std::error_code ignored;
-        std::filesystem::create_directories(temporary, ignored);
+        const auto clipRoot = Base::Paths::cacheDirectory() / "RewindClips";
+        std::error_code createError;
+        std::filesystem::create_directories(clipRoot, createError);
+        if (createError)
+        {
+            return std::unexpected(Base::Error{Base::ErrorCode::FileWriteFailed, Base::uiTextUtf8("片段帧写不出去，请换一个临时目录可写的环境后重试")});
+        }
+        // 模板结尾的 XXXXXX 由 QTemporaryDir 以原子 mkdir 换随机名并在撞名时重试：
+        // 同时导出两段时，同一毫秒也不会共用一个目录。
+        const auto temporaryQ = Base::Paths::toDisplayText(clipRoot) + QStringLiteral("/clip-XXXXXX");
+        QTemporaryDir temporaryGuard{temporaryQ};
+        if (!temporaryGuard.isValid())
+        {
+            return std::unexpected(Base::Error{Base::ErrorCode::FileWriteFailed, Base::uiTextUtf8("片段帧写不出去，请换一个临时目录可写的环境后重试")});
+        }
+        const auto temporary = std::filesystem::path{temporaryGuard.path().toStdWString()};
         const auto cleanup = [&temporary]
         {
             std::error_code cleanupError;
@@ -484,7 +523,8 @@ namespace GyanisScribe::App
         config.format           = Core::OutputFormat::Mp4;
         config.outputDirectory  = target.parent_path();
         config.nameTemplate     = QString::fromStdWString(target.stem().wstring());
-        const qint64 durationMs = samples.front().capturedAt.msecsTo(samples.back().capturedAt);
+        // 时长只能取抓帧时记下的单调时钟差：墙钟会被校时/夏令时拨动，编码完成时刻也不等于抓帧时刻。
+        const qint64 durationMs = std::max<qint64>(0, samples.back().monotonicMs - samples.front().monotonicMs);
         // 用户选定的就是最终路径：用能让 ffmpeg 覆盖同名文件的那一路写过去，不按模板另起名、不加 -2 后缀。
         // 测试注入的是 Core::IRecordingEncoder 的替身，认不得这一路，仍走它自己的 encode；生产与注入真编码器时走 encodeTo。
         auto       *ffmpeg  = dynamic_cast<Plugins::FfmpegRecordingEncoder *>(m_encoder.get());
@@ -642,7 +682,9 @@ namespace GyanisScribe::App
 
         QElapsedTimer grabTimer;
         grabTimer.start();
-        const auto frame = m_dependencies.source.tryGrabScreen(m_screenName);
+        const auto frame       = m_dependencies.source.tryGrabScreen(m_screenName);
+        // 抓帧墙钟在抓完这一刻就定下：编码是异步的，等结果回来再取就成了「编码完成时刻」
+        const auto capturedAt  = QDateTime::currentDateTime();
         ++m_capturedFrames;
         if (!frame)
         {
@@ -675,7 +717,7 @@ namespace GyanisScribe::App
             Core::RewindFrameSample heartbeat;
             heartbeat.id                = m_nextSampleId++;
             heartbeat.monotonicMs       = m_clock.elapsed();
-            heartbeat.capturedAt        = QDateTime::currentDateTime();
+            heartbeat.capturedAt        = capturedAt;
             heartbeat.encodedPixels     = m_lastEncoded->encodedPixels;
             heartbeat.thumbnail         = m_lastEncoded->thumbnail;
             heartbeat.logicalSize       = frame->logicalSize;
@@ -696,10 +738,10 @@ namespace GyanisScribe::App
             return;
         }
 
-        startEncode(*frame, fingerprint);
+        startEncode(*frame, fingerprint, capturedAt);
     }
 
-    void RewindCoordinator::startEncode(const Base::CapturedImage &frame, const Core::FrameFingerprint &fingerprint)
+    void RewindCoordinator::startEncode(const Base::CapturedImage &frame, const Core::FrameFingerprint &fingerprint, const QDateTime &capturedAt)
     {
         if (m_pendingFrame.has_value() || m_encoderWatcher.isRunning())
         {
@@ -709,6 +751,7 @@ namespace GyanisScribe::App
         m_pendingFrame       = frame;
         m_pendingFingerprint = fingerprint;
         m_pendingMonotonicMs = m_clock.elapsed();
+        m_pendingCapturedAt  = capturedAt;
         const auto image     = frame.image;
         m_encoderWatcher.setFuture(QtConcurrent::run([image] { return Core::encodeRewindFrame(image); }));
     }
@@ -723,7 +766,7 @@ namespace GyanisScribe::App
         Core::RewindFrameSample sample;
         sample.id                = m_nextSampleId++;
         sample.monotonicMs       = m_pendingMonotonicMs;
-        sample.capturedAt        = QDateTime::currentDateTime();
+        sample.capturedAt        = m_pendingCapturedAt;
         sample.encodedPixels     = encoded.encodedPixels;
         sample.thumbnail         = encoded.thumbnail;
         sample.logicalSize       = m_pendingFrame->logicalSize;
