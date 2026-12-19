@@ -27,6 +27,9 @@
 #include <QListWidgetItem>
 #include <QPixmap>
 #include <QPushButton>
+#include <QSet>
+#include <QSignalBlocker>
+#include <QStringList>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -81,6 +84,33 @@ namespace GyanisScribe::Gui
                 return corrected;
             }
             return path;
+        }
+
+        /// 列表行的稳定身份：有缩略图时按图像身份（副本共享 cacheKey），否则按录制字段拼出；
+        /// 不含会随调序变化的 index 与可随时改写的说明，删除或移动后仍能认出同一行
+        [[nodiscard]] QString stepIdentity(const Core::RecordedStep &step)
+        {
+            if (!step.thumbnail.isNull())
+            {
+                return QStringLiteral("image:%1").arg(step.thumbnail.cacheKey());
+            }
+            const QString recordTime =
+                    step.at.isValid() ? QString::number(step.at.toMSecsSinceEpoch()) : QStringLiteral("-");
+            const QPoint   globalPoint = step.globalLogicalPoint;
+            const QPoint   clickPoint  = step.clickPointInImage;
+            const QStringList parts{QString::number(static_cast<int>(step.kind)),
+                                    recordTime,
+                                    QStringLiteral("%1,%2").arg(globalPoint.x()).arg(globalPoint.y()),
+                                    QStringLiteral("%1,%2").arg(clickPoint.x()).arg(clickPoint.y()),
+                                    QString::number(step.imageDevicePixelRatio),
+                                    step.rightButton ? QStringLiteral("1") : QStringLiteral("0"),
+                                    step.windowTitle,
+                                    step.processName,
+                                    step.elementName,
+                                    step.controlType,
+                                    step.imagePath,
+                                    step.captureError};
+            return QStringLiteral("fields:") + parts.join(QLatin1Char{'|'});
         }
     } // namespace
 
@@ -234,23 +264,112 @@ namespace GyanisScribe::Gui
     void StepReviewWindow::refresh()
     {
         const int preferredRow = m_list->currentRow();
-        m_list->clear();
 
-        for (std::size_t position = 0; position < m_session.count(); ++position)
+        QHash<QString, QList<QListWidgetItem *>> reusable;
+        for (int row = 0; row < m_list->count(); ++row)
         {
-            const Core::RecordedStep &step          = m_session.steps()[position];
-            const int                 displayNumber = static_cast<int>(position) + 1;
+            QListWidgetItem *item = m_list->item(row);
+            reusable[item->data(Qt::UserRole).toString()].append(item);
+        }
 
-            auto *item = new QListWidgetItem{m_list};
-            item->setText(stepRowText(step, displayNumber));
-            item->setToolTip(step.windowTitle.isEmpty() ? stepTitle(step) : Base::uiText("窗口：%1").arg(step.windowTitle));
+        QList<QListWidgetItem *> ordered;
+        QSet<QString>            liveIconKeys;
+        ordered.reserve(static_cast<qsizetype>(m_session.count()));
 
-            // 列表图标只用录制时留在内存里的缩略图：刷新不读盘、不现画标记，
-            // 删除或调序一步不会把整批原图重新解码一遍
-            if (!step.thumbnail.isNull())
+        // 列表增删与调序都绕开当前行信号，等新列表就位后再统一恢复选中项，避免中途把编辑写回错行
+        {
+            const QSignalBlocker blocker{m_list};
+            for (std::size_t position = 0; position < m_session.count(); ++position)
             {
-                const int width = std::min(Core::kStepThumbnailWidth, step.thumbnail.width());
-                item->setIcon(QIcon{QPixmap::fromImage(step.thumbnail.scaledToWidth(width, Qt::SmoothTransformation))});
+                const Core::RecordedStep &step          = m_session.steps()[position];
+                const int                 displayNumber = static_cast<int>(position) + 1;
+                const QString             identity      = stepIdentity(step);
+
+                QListWidgetItem *item = nullptr;
+                if (auto bucket = reusable.find(identity); bucket != reusable.end() && !bucket->isEmpty())
+                {
+                    item = bucket->takeFirst();
+                }
+                else
+                {
+                    item = new QListWidgetItem;
+                }
+                ordered.append(item);
+
+                item->setData(Qt::UserRole, identity);
+                const QString text = stepRowText(step, displayNumber);
+                if (item->text() != text)
+                {
+                    item->setText(text);
+                }
+                const QString tooltip =
+                        step.windowTitle.isEmpty() ? stepTitle(step) : Base::uiText("窗口：%1").arg(step.windowTitle);
+                if (item->toolTip() != tooltip)
+                {
+                    item->setToolTip(tooltip);
+                }
+
+                // 列表图标只用录制时留在内存里的缩略图：刷新不读盘、不现画标记；
+                // 按缩略图身份缓存后，删除或调序只复用已有图标，只有新增或换了缩略图的那一步才重新缩放
+                if (!step.thumbnail.isNull())
+                {
+                    liveIconKeys.insert(identity);
+                    auto cached = m_icons.find(identity);
+                    if (cached == m_icons.end())
+                    {
+                        const int width = std::min(Core::kStepThumbnailWidth, step.thumbnail.width());
+                        const QImage thumbnail = step.thumbnail.scaledToWidth(width, Qt::SmoothTransformation);
+                        cached                 = m_icons.insert(identity, QIcon{QPixmap::fromImage(thumbnail)});
+                        ++m_iconBuildCount;
+                    }
+                    if (item->icon().cacheKey() != cached->cacheKey())
+                    {
+                        item->setIcon(*cached);
+                    }
+                }
+                else if (!item->icon().isNull())
+                {
+                    item->setIcon(QIcon{});
+                }
+            }
+
+            // 会话里已经没有的步骤：先摘下列表项再销毁，图标缓存按存活身份淘汰，避免累积旧缩略图
+            for (auto bucket = reusable.begin(); bucket != reusable.end(); ++bucket)
+            {
+                for (QListWidgetItem *item : *bucket)
+                {
+                    delete m_list->takeItem(m_list->row(item));
+                }
+            }
+            for (auto cached = m_icons.begin(); cached != m_icons.end();)
+            {
+                if (!liveIconKeys.contains(cached.key()))
+                {
+                    cached = m_icons.erase(cached);
+                }
+                else
+                {
+                    ++cached;
+                }
+            }
+
+            // 只把位置不对的行挪到最终位置：已在正确位置的复用行留在原处，不重建也不重设图标
+            for (int row = 0; row < static_cast<int>(ordered.size()); ++row)
+            {
+                QListWidgetItem *wanted  = ordered[row];
+                const int        current = m_list->row(wanted);
+                if (current == row)
+                {
+                    continue;
+                }
+                if (current < 0)
+                {
+                    m_list->insertItem(row, wanted);
+                }
+                else
+                {
+                    m_list->insertItem(row, m_list->takeItem(current));
+                }
             }
         }
 
@@ -347,7 +466,7 @@ namespace GyanisScribe::Gui
         {
             return;
         }
-        // 删除会让 refresh 清空列表：先在原行上把未落库的编辑写回，不然那一段文字跟着这一行一起没了
+        // 删除会让 refresh 让后面的行换位：先在原行上把未落库的编辑写回，不然那一段文字可能落到别的步骤上
         if (m_editIndex)
         {
             applyDescription();
@@ -368,7 +487,7 @@ namespace GyanisScribe::Gui
             return;
         }
 
-        // 调序同样会走 refresh 清列表：编辑框里那一段先写回它自己那一行
+        // 调序同样会走 refresh 让行换位：编辑框里那一段先写回它自己那一行
         if (m_editIndex)
         {
             applyDescription();
@@ -504,6 +623,16 @@ namespace GyanisScribe::Gui
     QString StepReviewWindow::statusText() const
     {
         return m_status == nullptr ? QString{} : m_status->text();
+    }
+
+    int StepReviewWindow::iconBuildCountForTesting() const noexcept
+    {
+        return m_iconBuildCount;
+    }
+
+    int StepReviewWindow::iconCacheSizeForTesting() const noexcept
+    {
+        return m_icons.size();
     }
 
     bool StepReviewWindow::confirmDiscard()

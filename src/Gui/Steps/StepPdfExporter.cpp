@@ -13,6 +13,7 @@
 #include <QStringList>
 #include <QTextDocument>
 #include <QUrl>
+#include <QUuid>
 
 #include <algorithm>
 #include <system_error>
@@ -139,59 +140,96 @@ namespace GyanisScribe::Gui
         }
     } // namespace
 
+    namespace
+    {
+        Base::Expected<void> writeStepPdfImpl(const std::filesystem::path &filePath,
+                                              const std::vector<Core::RecordedStep> &steps,
+                                              const QDateTime &generatedAt,
+                                              const StepPdfPrintForTesting &print)
+        {
+            if (steps.empty())
+            {
+                return std::unexpected(Base::Error{Base::ErrorCode::InvalidArgument, Base::uiTextUtf8("还没有步骤可以导出")});
+            }
+            if (filePath.empty())
+            {
+                return std::unexpected(Base::Error{Base::ErrorCode::InvalidArgument, Base::uiTextUtf8("导出路径为空，无法写入 PDF。请选择保存位置后重试")});
+            }
+
+            const auto displayPath = Base::Paths::toDisplayText(filePath);
+            if (const auto parent = filePath.parent_path(); !parent.empty())
+            {
+                if (const auto ensured = Base::Paths::ensureDirectory(parent); !ensured)
+                {
+                    return std::unexpected(ensured.error());
+                }
+            }
+
+            // 与目标同目录才能原子替换；后缀必须是 .pdf，Qt 只对 .pdf 结尾的名字直写，否则会自行补后缀
+            const auto uniquePart = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            auto       tempName   = filePath.filename().wstring();
+            tempName += L"." + uniquePart.toStdWString() + L".tmp.pdf";
+            const auto tempPath = filePath.parent_path() / tempName;
+            bool               printed  = false;
+            // QPrinter 在析构时才把 PDF 收尾落盘，先让这一层退栈再核对临时文件
+            {
+                QPrinter printer{QPrinter::HighResolution};
+                printer.setOutputFormat(QPrinter::PdfFormat);
+                printer.setOutputFileName(Base::Paths::toDisplayText(tempPath));
+                printer.setPageSize(QPageSize{QPageSize::A4});
+                printer.setPageMargins(QMarginsF{kPdfPageMarginMillimeters, kPdfPageMarginMillimeters, kPdfPageMarginMillimeters, kPdfPageMarginMillimeters},
+                                       QPageLayout::Millimeter);
+
+                QTextDocument document;
+                document.setHtml(buildPdfHtml(document, steps, generatedAt));
+                if (print)
+                {
+                    printed = print(printer, document);
+                }
+                else
+                {
+                    document.print(&printer);
+                    // PDF 引擎只有打不开输出设备时才把状态置 Error；半份文件靠下面的非空校验兜住
+                    printed = printer.printerState() != QPrinter::Error;
+                }
+            }
+
+            std::error_code sizeError;
+            const auto      writtenSize = std::filesystem::file_size(tempPath, sizeError);
+            if (!printed || sizeError || writtenSize == 0)
+            {
+                std::error_code ignored;
+                std::filesystem::remove(tempPath, ignored);
+                return std::unexpected(Base::Error{Base::ErrorCode::FileWriteFailed,
+                                                   Base::uiFormat(Base::uiTextUtf8("步骤 PDF 未写出：{}。请检查磁盘空间与目录权限后重试"), displayPath.toStdString())});
+            }
+
+            // 临时文件校验通过后才替换目标：之前旧文件一直原样留在盘上，替换失败也只丢临时文件
+            std::error_code replaceError;
+            std::filesystem::rename(tempPath, filePath, replaceError);
+            if (replaceError)
+            {
+                std::error_code ignored;
+                std::filesystem::remove(tempPath, ignored);
+                return std::unexpected(
+                        Base::Error{Base::ErrorCode::FileWriteFailed, Base::uiFormat(Base::uiTextUtf8("无法覆盖已有文件 {}（{}）。请关闭占用它的程序或换一个文件名后重试"),
+                                                                                     displayPath.toStdString(), replaceError.message())});
+            }
+            return {};
+        }
+    } // namespace
+
     Base::Expected<void> writeStepPdf(const std::filesystem::path &filePath, const std::vector<Core::RecordedStep> &steps, const QDateTime &generatedAt)
     {
-        if (steps.empty())
-        {
-            return std::unexpected(Base::Error{Base::ErrorCode::InvalidArgument, Base::uiTextUtf8("还没有步骤可以导出")});
-        }
-        if (filePath.empty())
-        {
-            return std::unexpected(Base::Error{Base::ErrorCode::InvalidArgument, Base::uiTextUtf8("导出路径为空，无法写入 PDF。请选择保存位置后重试")});
-        }
+        return writeStepPdfImpl(filePath, steps, generatedAt, StepPdfPrintForTesting{});
+    }
 
-        const auto displayPath = Base::Paths::toDisplayText(filePath);
-        if (const auto parent = filePath.parent_path(); !parent.empty())
-        {
-            if (const auto ensured = Base::Paths::ensureDirectory(parent); !ensured)
-            {
-                return std::unexpected(ensured.error());
-            }
-        }
-
-        // 先删旧文件：QPrinter 打不开时旧文件会原样留着，事后的「存在且非空」会把别人的文件当成自己写的
-        std::error_code removeError;
-        std::filesystem::remove(filePath, removeError);
-        if (removeError)
-        {
-            return std::unexpected(
-                    Base::Error{Base::ErrorCode::FileWriteFailed, Base::uiFormat(Base::uiTextUtf8("无法覆盖已有文件 {}（{}）。请关闭占用它的程序或换一个文件名后重试"),
-                                                                                 displayPath.toStdString(), removeError.message())});
-        }
-
-        // QPrinter 在析构时才把 PDF 收尾落盘，先让这一层退栈再核对文件
-        {
-            QPrinter printer{QPrinter::HighResolution};
-            printer.setOutputFormat(QPrinter::PdfFormat);
-            printer.setOutputFileName(displayPath);
-            printer.setPageSize(QPageSize{QPageSize::A4});
-            printer.setPageMargins(QMarginsF{kPdfPageMarginMillimeters, kPdfPageMarginMillimeters, kPdfPageMarginMillimeters, kPdfPageMarginMillimeters}, QPageLayout::Millimeter);
-
-            QTextDocument document;
-            document.setHtml(buildPdfHtml(document, steps, generatedAt));
-            document.print(&printer);
-        }
-
-        std::error_code error;
-        const auto      writtenSize = std::filesystem::file_size(filePath, error);
-        if (error || writtenSize == 0)
-        {
-            std::error_code ignored;
-            std::filesystem::remove(filePath, ignored);
-            return std::unexpected(Base::Error{Base::ErrorCode::FileWriteFailed,
-                                               Base::uiFormat(Base::uiTextUtf8("步骤 PDF 未写出：{}。请检查磁盘空间与目录权限后重试"), displayPath.toStdString())});
-        }
-        return {};
+    Base::Expected<void> writeStepPdfForTesting(const std::filesystem::path &filePath,
+                                                const std::vector<Core::RecordedStep> &steps,
+                                                const QDateTime &generatedAt,
+                                                const StepPdfPrintForTesting &print)
+    {
+        return writeStepPdfImpl(filePath, steps, generatedAt, print);
     }
 
 } // namespace GyanisScribe::Gui

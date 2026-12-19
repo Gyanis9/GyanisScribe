@@ -14,6 +14,7 @@
 #include <QColor>
 #include <QDateTime>
 #include <QDialog>
+#include <QIcon>
 #include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
@@ -133,7 +134,7 @@ TEST_F(StepReviewWindow, RowsCarryNumberKindAndDescription)
     EXPECT_EQ(list->item(2)->text(), QStringLiteral("3. 手动补充 · 手动改过"));
 }
 
-/// 说明编辑落到会话，删除与补步重建列表，上移下移带着选中项一起走
+/// 说明编辑落到会话，删除与补步增量同步列表，上移下移带着选中项一起走
 TEST_F(StepReviewWindow, EditsDescriptionDeleteMoveAndManual)
 {
     appendStep(QStringLiteral("第一步"));
@@ -221,7 +222,7 @@ TEST_F(StepReviewWindow, DescriptionEditFollowsTheRowBeingEdited)
     EXPECT_EQ(description->text(), QStringLiteral("第二步")) << "编辑框没有切到新选中项的说明";
 }
 
-/// 调序前先把编辑框里那一段写回它自己那一行：重建列表会清行，顺序反过来就写错了行
+/// 调序前先把编辑框里那一段写回它自己那一行：refresh 会让行换位，顺序反过来就写错了行
 TEST_F(StepReviewWindow, ReorderingWritesBackTheEditBeforeRebuildingTheList)
 {
     appendStep(QStringLiteral("第一步"));
@@ -548,4 +549,162 @@ TEST_F(StepReviewWindow, ExportRejectsEmptySession)
     EXPECT_FALSE(exported.error().message.empty());
     EXPECT_FALSE(std::filesystem::exists(path));
     EXPECT_FALSE(window->statusText().isEmpty());
+}
+
+/// 调序、删除、补步都只挪动或新增受影响的行：已有行指针与已有图标复用，被删步骤的缓存被淘汰
+TEST_F(StepReviewWindow, ReusesItemsAndIconsWhenReorderingDeletingAndAppending)
+{
+    appendStep(QStringLiteral("第一步"));
+    appendStep(QStringLiteral("第二步"));
+    auto window = makeWindow();
+
+    auto *list     = window->findChild<QListWidget *>(QStringLiteral("stepList"));
+    auto *moveDown = window->findChild<QPushButton *>(QStringLiteral("stepMoveDown"));
+    auto *remove   = window->findChild<QPushButton *>(QStringLiteral("stepDelete"));
+    auto *addManual = window->findChild<QPushButton *>(QStringLiteral("stepAddManual"));
+    ASSERT_NE(list, nullptr);
+    ASSERT_NE(moveDown, nullptr);
+    ASSERT_NE(remove, nullptr);
+    ASSERT_NE(addManual, nullptr);
+    ASSERT_EQ(list->count(), 2);
+    EXPECT_EQ(window->iconBuildCountForTesting(), 2) << "两行应各建一次图标";
+    EXPECT_EQ(window->iconCacheSizeForTesting(), 2);
+
+    QListWidgetItem *first  = list->item(0);
+    QListWidgetItem *second = list->item(1);
+    ASSERT_FALSE(first->icon().isNull());
+    ASSERT_FALSE(second->icon().isNull());
+    const qint64 firstIcon  = first->icon().cacheKey();
+    const qint64 secondIcon = second->icon().cacheKey();
+    ASSERT_NE(firstIcon, 0);
+    ASSERT_NE(secondIcon, 0);
+    ASSERT_NE(firstIcon, secondIcon);
+
+    // 下移当前行：两行应互换位置，行对象与图标都不重建，文本按最终显示序号改写
+    moveDown->click();
+    ASSERT_EQ(m_session->count(), 2u);
+    ASSERT_EQ(list->count(), 2);
+    EXPECT_EQ(list->item(0), second) << "调序后第一行不是原来的第二个行对象";
+    EXPECT_EQ(list->item(1), first) << "调序后第二行不是原来的第一个行对象";
+    EXPECT_EQ(list->item(0)->text(), QStringLiteral("1. 手动补充 · 第二步"));
+    EXPECT_EQ(list->item(1)->text(), QStringLiteral("2. 手动补充 · 第一步"));
+    EXPECT_EQ(list->currentRow(), 1);
+    EXPECT_EQ(list->item(0)->icon().cacheKey(), secondIcon) << "调序不应重建或替换图标";
+    EXPECT_EQ(list->item(1)->icon().cacheKey(), firstIcon) << "调序不应重建或替换图标";
+    EXPECT_EQ(window->iconBuildCountForTesting(), 2) << "调序不应重建图标";
+    EXPECT_EQ(window->iconCacheSizeForTesting(), 2);
+
+    // 删除当前行（原第一步）：剩下的那一步 index 被 bumpIndices 改成 1，图标命中缓存、行对象保留
+    remove->click();
+    ASSERT_EQ(m_session->count(), 1u);
+    ASSERT_EQ(m_session->steps()[0].description, QStringLiteral("第二步"));
+    ASSERT_EQ(m_session->steps()[0].index, 1) << "前提没造出来：删除后剩余步骤的显示序号应被重排";
+    ASSERT_EQ(list->count(), 1);
+    EXPECT_EQ(list->item(0), second) << "删除别的行不应重建剩下的行";
+    EXPECT_EQ(list->item(0)->text(), QStringLiteral("1. 手动补充 · 第二步"));
+    EXPECT_EQ(list->item(0)->icon().cacheKey(), secondIcon) << "显示序号变了不该让按身份的图标缓存失效";
+    EXPECT_EQ(window->iconBuildCountForTesting(), 2) << "删除只应淘汰，不应重建剩余行图标";
+    EXPECT_EQ(window->iconCacheSizeForTesting(), 1) << "被删步骤的图标仍留在缓存里";
+
+    // 补一步：只为新增的那一步建一个图标，原有行对象与图标继续复用
+    addManual->click();
+    ASSERT_EQ(m_session->count(), 2u);
+    ASSERT_EQ(list->count(), 2);
+    EXPECT_EQ(list->item(0), second) << "补步不应重建已有行";
+    EXPECT_EQ(list->item(0)->icon().cacheKey(), secondIcon);
+    EXPECT_EQ(list->item(1)->text(), QStringLiteral("2. 手动补充"));
+    EXPECT_EQ(list->currentRow(), 1);
+    ASSERT_FALSE(list->item(1)->icon().isNull()) << "新增步骤没有缩略图图标";
+    EXPECT_NE(list->item(1)->icon().cacheKey(), secondIcon);
+    EXPECT_EQ(window->iconBuildCountForTesting(), 3) << "只该为新增的一步构建一次图标";
+    EXPECT_EQ(window->iconCacheSizeForTesting(), 2);
+}
+
+/// 同一列表行换了缩略图：淘汰旧图标的缓存条目，只重建这一条的图标
+TEST_F(StepReviewWindow, ReplacesIconCacheEntryWhenThumbnailChanges)
+{
+    appendStep(QStringLiteral("第一步"));
+    auto window = makeWindow();
+
+    auto *list = window->findChild<QListWidget *>(QStringLiteral("stepList"));
+    ASSERT_NE(list, nullptr);
+    ASSERT_EQ(list->count(), 1);
+    ASSERT_EQ(window->iconBuildCountForTesting(), 1);
+    ASSERT_EQ(window->iconCacheSizeForTesting(), 1);
+    const qint64 oldIconKey = list->item(0)->icon().cacheKey();
+    ASSERT_NE(oldIconKey, 0);
+
+    QImage replacement{80, 45, QImage::Format_ARGB32_Premultiplied};
+    replacement.fill(QColor{20, 160, 60});
+    const auto attached = m_session->attachImage(0, replacement);
+    ASSERT_TRUE(attached.has_value()) << attached.error().message;
+    window->refresh();
+
+    ASSERT_EQ(list->count(), 1);
+    EXPECT_EQ(list->item(0)->text(), QStringLiteral("1. 手动补充 · 第一步"));
+    ASSERT_FALSE(list->item(0)->icon().isNull());
+    EXPECT_NE(list->item(0)->icon().cacheKey(), oldIconKey) << "缩略图换了，列表图标还是旧的";
+    EXPECT_EQ(window->iconBuildCountForTesting(), 2) << "同一缩略图身份应只建一次";
+    EXPECT_EQ(window->iconCacheSizeForTesting(), 1) << "旧缩略图的缓存条目没有淘汰";
+
+    // 内容没变的再次刷新完全命中缓存，不应再构建图标
+    window->refresh();
+    EXPECT_EQ(window->iconBuildCountForTesting(), 2);
+    EXPECT_EQ(window->iconCacheSizeForTesting(), 1);
+    ASSERT_EQ(list->count(), 1);
+    EXPECT_FALSE(list->item(0)->icon().isNull());
+}
+
+/// 没有缩略图的步骤：调序与删除复用行对象、改写序号文本，且根本不构建图标
+TEST_F(StepReviewWindow, ReordersRowsWithoutThumbnailsWithoutRebuildingIcons)
+{
+    const auto appendPlain = [this](const QString &description, const QString &windowTitle)
+    {
+        RecordedStep step;
+        step.kind        = StepKind::Manual;
+        step.at          = QDateTime::currentDateTime();
+        step.description = description;
+        step.windowTitle = windowTitle;
+        const auto appended = m_session->append(step);
+        ASSERT_TRUE(appended.has_value()) << appended.error().message;
+    };
+    appendPlain(QStringLiteral("无图第一步"), QStringLiteral("第一窗口"));
+    appendPlain(QStringLiteral("无图第二步"), QStringLiteral("第二窗口"));
+    auto window = makeWindow();
+
+    auto *list     = window->findChild<QListWidget *>(QStringLiteral("stepList"));
+    auto *moveDown = window->findChild<QPushButton *>(QStringLiteral("stepMoveDown"));
+    auto *remove   = window->findChild<QPushButton *>(QStringLiteral("stepDelete"));
+    ASSERT_NE(list, nullptr);
+    ASSERT_NE(moveDown, nullptr);
+    ASSERT_NE(remove, nullptr);
+    ASSERT_EQ(list->count(), 2);
+    QListWidgetItem *first  = list->item(0);
+    QListWidgetItem *second = list->item(1);
+    EXPECT_TRUE(first->icon().isNull());
+    EXPECT_TRUE(second->icon().isNull());
+    ASSERT_EQ(window->iconBuildCountForTesting(), 0) << "没有缩略图不该构建图标";
+    ASSERT_EQ(window->iconCacheSizeForTesting(), 0);
+
+    moveDown->click();
+    ASSERT_EQ(m_session->count(), 2u);
+    ASSERT_EQ(list->count(), 2);
+    EXPECT_EQ(list->item(0), second);
+    EXPECT_EQ(list->item(1), first);
+    EXPECT_EQ(list->item(0)->text(), QStringLiteral("1. 手动补充 · 无图第二步"));
+    EXPECT_EQ(list->item(1)->text(), QStringLiteral("2. 手动补充 · 无图第一步"));
+    EXPECT_EQ(list->item(0)->toolTip(), QStringLiteral("窗口：第二窗口"));
+    EXPECT_TRUE(list->item(0)->icon().isNull());
+    EXPECT_TRUE(list->item(1)->icon().isNull());
+    EXPECT_EQ(window->iconBuildCountForTesting(), 0) << "调序不该为无图步骤建图标";
+    EXPECT_EQ(window->iconCacheSizeForTesting(), 0);
+
+    remove->click();
+    ASSERT_EQ(m_session->count(), 1u);
+    ASSERT_EQ(list->count(), 1);
+    EXPECT_EQ(list->item(0), second);
+    EXPECT_EQ(list->item(0)->text(), QStringLiteral("1. 手动补充 · 无图第二步"));
+    EXPECT_TRUE(list->item(0)->icon().isNull());
+    EXPECT_EQ(window->iconBuildCountForTesting(), 0);
+    EXPECT_EQ(window->iconCacheSizeForTesting(), 0);
 }

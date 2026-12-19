@@ -9,6 +9,7 @@
 #include <QColor>
 #include <QDateTime>
 #include <QImage>
+#include <QPrinter>
 #include <QTemporaryDir>
 
 #include <gtest/gtest.h>
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -23,6 +25,7 @@
 using GyanisScribe::Base::ErrorCode;
 using GyanisScribe::Core::RecordedStep;
 using GyanisScribe::Core::StepKind;
+using GyanisScribe::Gui::writeStepPdfForTesting;
 using GyanisScribe::Gui::writeStepPdf;
 
 namespace
@@ -60,6 +63,48 @@ namespace
             }
         }
         return image;
+    }
+
+    /// 临时目录里的普通文件名集合，用来核对有没有残留的临时 PDF
+    std::set<std::filesystem::path> directoryEntries(const QTemporaryDir &directory)
+    {
+        std::set<std::filesystem::path> names;
+        for (const auto &entry : std::filesystem::directory_iterator{directory.path().toStdWString()})
+        {
+            names.insert(entry.path().filename());
+        }
+        return names;
+    }
+
+    /// 目标里原本放着的旧 PDF 字节，替换成功之前不能变
+    std::string oldPdfBytes()
+    {
+        return "OLD-PDF-BYTES-THAT-MUST-SURVIVE";
+    }
+
+    /// 在目标位置预置一份旧文件并返回它的路径
+    std::filesystem::path existingPdf(const QTemporaryDir &directory, const wchar_t *name)
+    {
+        const auto path = tempPath(directory, name);
+        std::ofstream stream{path, std::ios::binary};
+        stream << oldPdfBytes();
+        return path;
+    }
+
+    /// 读出文件全部字节，文件不存在时返回空串
+    std::string readBytes(const std::filesystem::path &path)
+    {
+        std::ifstream stream{path, std::ios::binary};
+        return std::string{std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
+    }
+
+    /// 只有一步的手动记录，够写出一份最小 PDF
+    RecordedStep oneStep()
+    {
+        RecordedStep step;
+        step.kind        = StepKind::Manual;
+        step.description = QStringLiteral("已有旧文件的一步");
+        return step;
     }
 } // namespace
 
@@ -158,4 +203,114 @@ TEST(StepPdfExporter, ReportsWriteFailureWithoutLeavingAFile)
     ASSERT_FALSE(written.has_value());
     EXPECT_FALSE(written.error().message.empty());
     EXPECT_FALSE(std::filesystem::exists(path));
+}
+
+/// 打印失败且已写出半份 PDF 时：旧文件字节原样保留，半份临时文件被清掉
+TEST(StepPdfExporter, KeepsExistingPdfWhenPrintingFails)
+{
+    QTemporaryDir dir;
+    const auto    target = existingPdf(dir, L"tutorial.pdf");
+    QString       firstOutputName;
+    int           calls = 0;
+
+    const auto printPartialThenFail = [&](QPrinter &printer, QTextDocument &)
+    {
+        ++calls;
+        const QString outputName = printer.outputFileName();
+        if (calls == 1)
+        {
+            firstOutputName = outputName;
+        }
+        std::ofstream partial{outputName.toStdWString(), std::ios::binary};
+        partial << "%PDF-partial";
+        return false;
+    };
+
+    const auto written =
+            writeStepPdfForTesting(target, {oneStep()}, QDateTime::currentDateTime(), printPartialThenFail);
+    ASSERT_FALSE(written.has_value());
+    EXPECT_EQ(written.error().code, ErrorCode::FileWriteFailed);
+    EXPECT_FALSE(written.error().message.empty());
+    EXPECT_EQ(readBytes(target), oldPdfBytes());
+    ASSERT_FALSE(firstOutputName.isEmpty());
+    const auto tempPathUsed = std::filesystem::path{firstOutputName.toStdWString()};
+    EXPECT_NE(tempPathUsed.lexically_normal(), target.lexically_normal()) << "打印前不该先动目标文件";
+    EXPECT_EQ(tempPathUsed.parent_path().lexically_normal(), target.parent_path().lexically_normal());
+    EXPECT_FALSE(std::filesystem::exists(tempPathUsed)) << "半份临时文件没有清理";
+    const std::set<std::filesystem::path> expected{target.filename()};
+    EXPECT_EQ(directoryEntries(dir), expected) << "目录里留下了临时文件";
+
+    // 再次失败用另一个唯一名字，不会与上次的临时文件互相覆盖
+    QString secondOutputName;
+    const auto second = writeStepPdfForTesting(target, {oneStep()}, QDateTime::currentDateTime(),
+                                               [&](QPrinter &printer, QTextDocument &)
+                                               {
+                                                   secondOutputName = printer.outputFileName();
+                                                   return false;
+                                               });
+    ASSERT_FALSE(second.has_value());
+    EXPECT_EQ(readBytes(target), oldPdfBytes());
+    EXPECT_NE(secondOutputName, firstOutputName);
+    EXPECT_EQ(directoryEntries(dir), expected);
+}
+
+/// 回调声称成功却没写出任何字节：同样不能动旧文件，也不能报成功
+TEST(StepPdfExporter, KeepsExistingPdfWhenPrintProducesNothing)
+{
+    QTemporaryDir dir;
+    const auto    target = existingPdf(dir, L"tutorial.pdf");
+
+    const auto written = writeStepPdfForTesting(target, {oneStep()}, QDateTime::currentDateTime(),
+                                               [](QPrinter &, QTextDocument &)
+                                               {
+                                                   return true;
+                                               });
+    ASSERT_FALSE(written.has_value());
+    EXPECT_EQ(written.error().code, ErrorCode::FileWriteFailed);
+    EXPECT_FALSE(written.error().message.empty());
+    EXPECT_EQ(readBytes(target), oldPdfBytes());
+    const std::set<std::filesystem::path> expected{target.filename()};
+    EXPECT_EQ(directoryEntries(dir), expected) << "空产出后留下了临时文件";
+}
+
+/// 正常打印后，旧内容被新 PDF 完整替换，临时文件不留在目录里
+TEST(StepPdfExporter, ReplacesExistingPdfOnlyAfterSuccessfulPrint)
+{
+    QTemporaryDir dir;
+    const auto    target  = existingPdf(dir, L"tutorial.pdf");
+    const auto    written = writeStepPdf(target, {oneStep()}, QDateTime::currentDateTime());
+    ASSERT_TRUE(written.has_value()) << written.error().message;
+
+    const std::string pdfBytes = readBytes(target);
+    ASSERT_FALSE(pdfBytes.empty());
+    EXPECT_NE(pdfBytes, oldPdfBytes()) << "旧文件内容没有被替换";
+    EXPECT_EQ(pdfBytes.rfind("%PDF", 0), 0u) << "替换后的文件不是 PDF";
+    EXPECT_GT(pdfBytes.size(), 2048u);
+    const std::set<std::filesystem::path> expected{target.filename()};
+    EXPECT_EQ(directoryEntries(dir), expected) << "成功后留下了临时文件";
+}
+
+/// 目标不可替换（只读）时：返回错误，旧字节原样保留，临时文件被清理
+TEST(StepPdfExporter, KeepsExistingPdfWhenTargetCannotBeReplaced)
+{
+    QTemporaryDir dir;
+    const auto    target = existingPdf(dir, L"tutorial.pdf");
+
+    std::error_code permissionError;
+    const auto readOnly = std::filesystem::perms::owner_read | std::filesystem::perms::group_read |
+                          std::filesystem::perms::others_read;
+    std::filesystem::permissions(target, readOnly, std::filesystem::perm_options::replace, permissionError);
+    ASSERT_FALSE(permissionError) << permissionError.message();
+
+    const auto written = writeStepPdf(target, {oneStep()}, QDateTime::currentDateTime());
+    std::error_code restoreError;
+    const auto writable = std::filesystem::perms::owner_all | std::filesystem::perms::group_all |
+                          std::filesystem::perms::others_all;
+    std::filesystem::permissions(target, writable, std::filesystem::perm_options::replace, restoreError);
+    ASSERT_FALSE(written.has_value());
+    EXPECT_EQ(written.error().code, ErrorCode::FileWriteFailed);
+    EXPECT_FALSE(written.error().message.empty());
+    EXPECT_EQ(readBytes(target), oldPdfBytes());
+    const std::set<std::filesystem::path> expected{target.filename()};
+    EXPECT_EQ(directoryEntries(dir), expected) << "替换失败后留下了临时文件";
 }

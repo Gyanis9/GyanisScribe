@@ -13,6 +13,8 @@
 #include "Core/Steps/StepTypes.h"
 
 #include <QDialog>
+#include <QHash>
+#include <QIcon>
 #include <QImage>
 #include <QString>
 
@@ -74,8 +76,9 @@ namespace GyanisScribe::Gui
         ~StepReviewWindow() override;
 
         /**
-         * @brief 按会话当前步骤重建列表并恢复选中项
-         * @details 录制方在停止后调用；缩略图按最终显示序号现画点击标记，删除或调序后编号跟上。
+         * @brief 按会话当前步骤增量同步列表并恢复选中项
+         * @details 录制方在停止后调用；按缩略图身份与录制字段复用列表行和图标，只给新增步骤构建图标，
+         *          行文本里的显示序号随删除或调序更新，已不存在步骤的图标缓存同步淘汰。
          */
         void refresh();
 
@@ -115,6 +118,18 @@ namespace GyanisScribe::Gui
          * @details 默认走 Gui::MessageDialog 的自绘确认框；用例可以换成自己的判定，免去在测试里驱动模态弹窗。
          */
         void setDiscardConfirmation(std::function<bool(int)> confirmation);
+
+        /**
+         * @brief 取本窗口构建缩略图图标的累计次数
+         * @return 实际做 scaledToWidth + QPixmap + QIcon 的次数；命中缓存的刷新不增加
+         */
+        [[nodiscard]] int iconBuildCountForTesting() const noexcept;
+
+        /**
+         * @brief 取当前仍有效的缩略图图标缓存条目数
+         * @return 与现存步骤缩略图身份对应的缓存条目数
+         */
+        [[nodiscard]] int iconCacheSizeForTesting() const noexcept;
 
     signals:
         /**
@@ -171,6 +186,9 @@ namespace GyanisScribe::Gui
         std::function<bool(int)>                m_confirmDiscard;       ///< 放弃确认；空表示用默认的确认框
 
         std::optional<std::size_t> m_editIndex; ///< 开始编辑说明时所在的行；写回时以它为准，选中项换了也不改投
+
+        QHash<QString, QIcon> m_icons;           ///< 缩略图身份到列表图标的缓存，失效条目在 refresh 淘汰
+        int                   m_iconBuildCount = 0; ///< 构建缩略图图标的累计次数，只增不减
 
         QListWidget *m_list        = nullptr; ///< 左侧步骤列表
         QLineEdit   *m_description = nullptr; ///< 当前步骤说明
