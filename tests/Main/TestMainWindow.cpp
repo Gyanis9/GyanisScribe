@@ -8,7 +8,11 @@
 #include "Main/MainWindow.h"
 #include "OfflineUpdateNetwork.h"
 
+#include "App/RewindCoordinator.h"
 #include "App/TrayController.h"
+#include "Core/Capture/IScreenCaptureSource.h"
+#include "Gui/Memory/ImportProgressDialog.h"
+#include "Plugins/Recording/FfmpegAudioDevices.h"
 #include "Gui/Annotation/AnnotationToolbar.h"
 #include "Core/Capture/ScreenUtils.h"
 #include "Core/History/HistoryRules.h"
@@ -60,6 +64,8 @@ using GyanisScribe::TestSupport::OfflineUpdateReply;
 
 #include <QAbstractButton>
 #include <QAbstractItemView>
+#include <QCoreApplication>
+#include <QScopeGuard>
 #include <QAbstractSlider>
 #include <QAbstractSpinBox>
 #include <QApplication>
@@ -187,6 +193,107 @@ namespace
         }
 
         AboutUrlCapture *m_capture;
+    };
+
+    /// 写盘必败的配置后端：只拦 setValue，读路径仍是真实那份 SettingsStore，用来钉住界面回滚与协调器读数
+    class FailingSettingsStore final : public SettingsStore
+    {
+    public:
+        using SettingsStore::SettingsStore;
+
+        [[nodiscard]] GyanisScribe::Base::Expected<void> setValue(const std::string_view key, const QVariant &value) override
+        {
+            if (failWrites)
+            {
+                ++rejected;
+                return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::FileWriteFailed, message.toStdString()});
+            }
+            return SettingsStore::setValue(key, value);
+        }
+
+        bool    failWrites = false;
+        int     rejected   = 0;
+        QString message    = QStringLiteral("配置项写不进去：磁盘只读（测试注入）");
+    };
+
+    /// 只够构造协调器的最小抓帧来源：用例走不到抓帧，真被调用时直接报不可用
+    class UnusedCaptureSource final : public GyanisScribe::Core::IScreenCaptureSource
+    {
+    public:
+        [[nodiscard]] GyanisScribe::Base::Expected<GyanisScribe::Base::CapturedImage> grabScreen(const QString &) const override
+        {
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::ScreenUnavailable, "测试替身：不应抓帧"});
+        }
+        [[nodiscard]] GyanisScribe::Base::Expected<GyanisScribe::Base::CapturedImage> grabWindow(const quintptr) const override
+        {
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::ScreenUnavailable, "测试替身：不应抓帧"});
+        }
+    };
+
+    /// 没有锁屏通知的平台：协调器读出配置后停在 Disabled，不抓帧也不碰真桌面
+    class NoSessionPlatform final : public GyanisScribe::Platform::IPlatformIntegration
+    {
+    public:
+        using IPlatformIntegration::IPlatformIntegration;
+        [[nodiscard]] GyanisScribe::Platform::PlatformCapabilities capabilities() const noexcept override
+        {
+            return {};
+        }
+        [[nodiscard]] QString displayName() const override
+        {
+            return QStringLiteral("NoSession");
+        }
+        [[nodiscard]] std::unique_ptr<GyanisScribe::Platform::IHotkeyBackend> createHotkeyBackend() override
+        {
+            return {};
+        }
+        [[nodiscard]] GyanisScribe::Base::Expected<GyanisScribe::Platform::ForegroundWindow> foregroundWindow() const override
+        {
+            return GyanisScribe::Platform::ForegroundWindow{1, QStringLiteral("Editor")};
+        }
+        [[nodiscard]] GyanisScribe::Base::Expected<bool> autostartEnabled() const override
+        {
+            return false;
+        }
+        [[nodiscard]] GyanisScribe::Base::Expected<void> setAutostart(const bool) override
+        {
+            return {};
+        }
+        [[nodiscard]] GyanisScribe::Base::Expected<std::vector<GyanisScribe::Platform::ScreenWindow>> screenWindows() const override
+        {
+            return std::vector<GyanisScribe::Platform::ScreenWindow>{};
+        }
+        [[nodiscard]] GyanisScribe::Base::Expected<std::vector<QRect>> elementChainAtPoint(const QPoint &, const std::vector<quintptr> &) const override
+        {
+            return std::vector<QRect>{};
+        }
+    };
+
+    /// 色板写盘可注入成败的主窗口：其余构造与生产同一条路，只在最后一环替换写文件
+    class PaletteExportWindow final : public MainWindow
+    {
+    public:
+        using MainWindow::MainWindow;
+
+        [[nodiscard]] GyanisScribe::Base::Expected<void> writePaletteFile(const QString &path, const QByteArray &bytes) override
+        {
+            ++attempts;
+            if (fail)
+            {
+                return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::FileWriteFailed, std::string{"测试注入：磁盘写满"}});
+            }
+            // 成功出口仍走生产那份真实写盘：只记下字节会让「文件确实写出来了」这一条无从验起
+            auto result = MainWindow::writePaletteFile(path, bytes);
+            if (result)
+            {
+                written = bytes;
+            }
+            return result;
+        }
+
+        bool       fail     = true;
+        int        attempts = 0;
+        QByteArray written;
     };
 
     /// 造一张小 PNG：历史清单会丢掉成品不在的记录，路径上得先有真文件
@@ -380,7 +487,9 @@ namespace
         const auto table = pageChoices();
         ASSERT_EQ(table.size(), 11U);
         ASSERT_EQ(navigation->visiblePageIds().size(), static_cast<int>(table.size()));
-        ASSERT_EQ(pages->count(), static_cast<int>(table.size()) + 1);
+        // 页面按需搭：窗口建好时只有占位空态和第一页（常规）进了堆叠，其余十页要打开或搜索时才建
+        EXPECT_EQ(pages->count(), 2);
+        EXPECT_EQ(m_window->findChildren<GyanisScribe::Gui::SettingsPage *>().size(), 1);
         std::set<int> identities;
         std::set<std::string_view> sections;
         std::set<QByteArray> iconBits;
@@ -460,8 +569,11 @@ namespace
             {
                 EXPECT_FALSE(page->introLabel()->text().isEmpty());
             }
+            EXPECT_EQ(pages->count(), static_cast<int>(index) + 2) << "首次打开第 " << index << " 页才建它";
+            EXPECT_EQ(m_window->findChildren<GyanisScribe::Gui::SettingsPage *>().size(), static_cast<int>(index) + 1);
         }
         EXPECT_EQ(changed.count(), 10);
+        EXPECT_EQ(pages->count(), static_cast<int>(table.size()) + 1);
     }
 
 
@@ -601,6 +713,11 @@ namespace
     TEST_F(MainWindowFixture, EveryInteractiveControlInTheMainWindowHasAnAccessibleName)
     {
         makeWindow();
+        // 设置页按需搭：先把十一页都打开一遍，否则只扫到第一页，漏名的控件会躲在没搭的页里
+        for (const auto &choice: pageChoices())
+        {
+            m_window->open(choice.page);
+        }
         QStringList missing;
         const auto  check = [&missing](QWidget *root)
         {
@@ -2040,6 +2157,10 @@ namespace
      */
     TEST_F(MainWindowFixture, AudioDeviceRowKeepsTheStoredSelectionWhenListingFails)
     {
+        // 这一条要「列不出设备」：机器上装没装 ffmpeg 不该决定它验的是哪条路
+        const auto oldPath = qEnvironmentVariable("PATH");
+        const auto restorePath = qScopeGuard([oldPath] { qputenv("PATH", oldPath.toLocal8Bit()); });
+        qputenv("PATH", QStringLiteral("%1;%2;%3").arg(QCoreApplication::applicationDirPath(), QStringLiteral("C:/Windows/System32"), QStringLiteral("C:/Windows")).toLocal8Bit());
         ASSERT_TRUE(static_cast<bool>(m_store->setValue(GyanisScribe::Core::kRecordAudioMicrophone, QStringLiteral("@device_cm_{GUID}\\wave_{MIC}"))));
 
         makeWindow();
@@ -2496,6 +2617,11 @@ namespace
     TEST_F(MainWindowFixture, ChoiceCombosShowIconFreeOptions)
     {
         makeWindow();
+        // 设置页按需构建：这两格分属「截图」页与「录屏」页，先真的把两页翻开再找
+        m_window->open(MainWindowPage::Capture);
+        settleEvents();
+        m_window->open(MainWindowPage::Record);
+        settleEvents();
 
         for (const auto &name: {QStringLiteral("录制范围"), QStringLiteral("截图完成后")})
         {
@@ -3418,6 +3544,12 @@ TEST_F(MainWindowFixture, TrayMenuHidesTheActionBarButNoTrayKeepsIt)
 TEST_F(MainWindowFixture, EveryNumericFieldUsesTheCustomStepper)
 {
     makeWindow();
+    // 设置页按需构建：把所有页翻一遍，才能把每一格数字框都点进清单
+    for (const auto &choice: pageChoices())
+    {
+        m_window->open(choice.page);
+        settleEvents();
+    }
     const auto  spins = m_window->findChildren<QSpinBox *>();
     QStringList inventory;
     for (auto *spin: spins)
@@ -3435,6 +3567,12 @@ TEST_F(MainWindowFixture, EveryNumericFieldUsesTheCustomStepper)
 TEST_F(MainWindowFixture, EveryCheckBoxUsesTheElasticIndicator)
 {
     makeWindow();
+    // 设置页按需构建：先把所有页翻一遍，才能把每一格复选框都点进清单
+    for (const auto &choice: pageChoices())
+    {
+        m_window->open(choice.page);
+        settleEvents();
+    }
     const auto checks = m_window->findChildren<QCheckBox *>();
     ASSERT_FALSE(checks.isEmpty()) << "设置页一个复选框都没有，这条判据就没对象了";
     for (auto *check: checks)
@@ -4043,9 +4181,13 @@ TEST_F(MainWindowFixture, InWindowShortcutRowsIgnoreTheHotkeyCapabilityAndAccept
 TEST_F(MainWindowFixture, EverySettingsPageIsWrappedInAScrollArea)
 {
     makeWindow();
+    for (const auto &choice: pageChoices())
+    {
+        m_window->open(choice.page);
+    }
     auto *pages = stack();
     ASSERT_NE(pages, nullptr);
-    ASSERT_GT(pages->count(), 1);
+    ASSERT_EQ(pages->count(), static_cast<int>(pageChoices().size()) + 1);
     for (int index = 1; index < pages->count(); ++index)
     {
         auto *settings = qobject_cast<GyanisScribe::Gui::SettingsPage *>(pages->widget(index));
@@ -5249,6 +5391,411 @@ TEST_F(MainWindowFixture, StandardPagesStayCompleteInsideTheCompactWindow)
         settleEvents();
         const QRect visible{status->mapTo(scroll->viewport(), QPoint{0, 0}), status->size()};
         EXPECT_TRUE(QRect(QPoint{0, 0}, scroll->viewport()->size()).contains(visible)) << "状态行在最小宽下滚不到";
+    }
+
+    /**
+     * @brief 钉住回溯设置写失败时界面回到配置真实值、有可见 Danger 与 tooltip，协调器读到的仍是真实配置
+     * @details 只断言写盘失败不够：假成功最容易落在「界面勾着/数字变了，配置与协调器却停在旧值」上。
+     *          所以四条线一起看：控件回滚、提示挂到控件 tooltip 并冒出一条 Danger 气泡、配置未变、协调器读数未变。
+     */
+    TEST_F(MainWindowFixture, RewindSettingsRollBackAndReportWhenStoreRejectsWrites)
+    {
+        auto failing = std::make_unique<FailingSettingsStore>(m_directory / "settings.ini");
+        FailingSettingsStore *store = failing.get();
+        m_theme.reset();
+        m_store = std::move(failing);
+        m_theme = std::make_unique<ThemeManager>(*m_store);
+        m_theme->applyFromSettings();
+        ASSERT_TRUE(store->setValue(GyanisScribe::Core::kRewindEnabled, true).has_value());
+        ASSERT_TRUE(store->setValue(GyanisScribe::Core::kRewindBufferSeconds, 15).has_value());
+        // 帧率下拉只摆最低/默认/最高三档（2/5/10），存一个下拉里选得到的非默认值
+        ASSERT_TRUE(store->setValue(GyanisScribe::Core::kRewindFrameRate, 2).has_value());
+        ASSERT_TRUE(store->setValue(GyanisScribe::Core::kRewindExcludeProcesses, QStringLiteral("keepass.exe")).has_value());
+        store->failWrites = true;
+
+        makeWindow();
+        m_window->open(MainWindowPage::Capture);
+        settleEvents();
+
+        auto *enabled = m_window->findChild<QCheckBox *>(QStringLiteral("rewindEnabled"));
+        auto *seconds = m_window->findChild<QSpinBox *>(QStringLiteral("rewindBufferSeconds"));
+        auto *rate    = m_window->findChild<QComboBox *>(QStringLiteral("rewindFrameRate"));
+        auto *exclude = m_window->findChild<QLineEdit *>(QStringLiteral("rewindExcludeProcesses"));
+        ASSERT_NE(enabled, nullptr);
+        ASSERT_NE(seconds, nullptr);
+        ASSERT_NE(rate, nullptr);
+        ASSERT_NE(exclude, nullptr);
+        ASSERT_TRUE(enabled->isChecked());
+        ASSERT_EQ(seconds->value(), 15);
+        ASSERT_EQ(rate->currentData().toInt(), 2);
+        ASSERT_EQ(exclude->text(), QStringLiteral("keepass.exe"));
+
+        QStringList                            messages;
+        QList<GyanisScribe::Gui::ToastKind>    kinds;
+        QObject                                receiver;
+        QObject::connect(m_window.get(), &MainWindow::messageForUser, &receiver,
+                         [&](const QString &message, const GyanisScribe::Gui::ToastKind kind)
+                         {
+                             messages.append(message);
+                             kinds.append(kind);
+                         });
+
+        NoSessionPlatform   platform;
+        UnusedCaptureSource source;
+        GyanisScribe::App::RewindCoordinator coordinator{GyanisScribe::App::RewindCoordinator::Dependencies{source, platform, *m_store, nullptr}};
+        coordinator.reloadFromSettings();
+        const GyanisScribe::Core::RewindConfig realConfig = coordinator.configForTesting();
+        ASSERT_TRUE(realConfig.enabled);
+        ASSERT_EQ(realConfig.bufferSeconds, 15);
+        ASSERT_EQ(realConfig.frameRate, 2);
+        ASSERT_EQ(realConfig.excludedProcesses, QStringList{QStringLiteral("keepass.exe")});
+
+        const auto expectLastDanger = [&]()
+        {
+            ASSERT_FALSE(kinds.isEmpty());
+            EXPECT_EQ(kinds.last(), GyanisScribe::Gui::ToastKind::Danger);
+            EXPECT_EQ(messages.last(), store->message);
+            EXPECT_FALSE(messages.last().isEmpty());
+        };
+        const auto expectCoordinatorOnRealConfig = [&]()
+        {
+            EXPECT_EQ(coordinator.configForTesting().enabled, realConfig.enabled);
+            EXPECT_EQ(coordinator.configForTesting().bufferSeconds, realConfig.bufferSeconds);
+            EXPECT_EQ(coordinator.configForTesting().frameRate, realConfig.frameRate);
+            EXPECT_EQ(coordinator.configForTesting().excludedProcesses, realConfig.excludedProcesses);
+        };
+
+        // 关开关：写 false 失败，勾必须弹回 true，配置仍是 true，协调器仍按真实配置看
+        enabled->setChecked(false);
+        EXPECT_TRUE(enabled->isChecked()) << "写失败后勾还停在 false：界面显示已关闭而协调器仍按开启状态走";
+        EXPECT_EQ(enabled->toolTip(), store->message) << "写失败原因没有挂在控件提示上";
+        expectLastDanger();
+        EXPECT_TRUE(store->boolValue(GyanisScribe::Core::kRewindEnabled, false));
+        expectCoordinatorOnRealConfig();
+
+        // 缓冲时长：写失败回到 15，不是默认 10，也不是用户刚填的 20
+        kinds.clear();
+        messages.clear();
+        seconds->setValue(20);
+        EXPECT_EQ(seconds->value(), 15) << "写失败后数字框没有回到配置里的真实值 15";
+        EXPECT_EQ(seconds->toolTip(), store->message);
+        expectLastDanger();
+        EXPECT_EQ(store->intValue(GyanisScribe::Core::kRewindBufferSeconds, 0), 15);
+        expectCoordinatorOnRealConfig();
+
+        // 帧率：写失败回到 2，不是默认 5，也不是用户刚选的 10
+        kinds.clear();
+        messages.clear();
+        ASSERT_GE(rate->findData(10), 0);
+        rate->setCurrentIndex(rate->findData(10));
+        EXPECT_EQ(rate->currentData().toInt(), 2) << "写失败后帧率下拉没有回到配置里的真实值 2";
+        EXPECT_EQ(rate->toolTip(), store->message);
+        expectLastDanger();
+        EXPECT_EQ(store->intValue(GyanisScribe::Core::kRewindFrameRate, 0), 2);
+        expectCoordinatorOnRealConfig();
+
+        // 排除名单：合法的新名单写失败，原文回到配置里的 keepass.exe
+        kinds.clear();
+        messages.clear();
+        exclude->setText(QStringLiteral("notepad.exe"));
+        emit exclude->editingFinished();
+        EXPECT_EQ(exclude->text(), QStringLiteral("keepass.exe")) << "写失败后排除名单没有回到配置里的原文";
+        EXPECT_EQ(exclude->toolTip(), store->message);
+        expectLastDanger();
+        EXPECT_EQ(store->stringValue(GyanisScribe::Core::kRewindExcludeProcesses, QString{}), QStringLiteral("keepass.exe"));
+        expectCoordinatorOnRealConfig();
+        EXPECT_GE(store->rejected, 4) << "四次改动都应真正走到写盘并被拒，不能让控件改值本身被信号屏蔽掉";
+    }
+
+    /**
+     * @brief 钉住开启回溯的确认之后写盘失败同样把勾弹回未勾选，并给出 Danger 与 tooltip
+     * @details 开启这一向多一步隐私确认，最容易漏掉的是「确认通过就当成功」；这里让确认框点「是」后写盘失败，
+     *          断言回到真实配置 false。
+     */
+    TEST_F(MainWindowFixture, RewindEnableFailureAfterConfirmationRollsBackToOff)
+    {
+        auto failing = std::make_unique<FailingSettingsStore>(m_directory / "settings.ini");
+        FailingSettingsStore *store = failing.get();
+        m_theme.reset();
+        m_store = std::move(failing);
+        m_theme = std::make_unique<ThemeManager>(*m_store);
+        m_theme->applyFromSettings();
+        store->failWrites = true;
+
+        makeWindow();
+        m_window->open(MainWindowPage::Capture);
+        settleEvents();
+
+        auto *enabled = m_window->findChild<QCheckBox *>(QStringLiteral("rewindEnabled"));
+        ASSERT_NE(enabled, nullptr);
+        ASSERT_FALSE(enabled->isChecked());
+        QStringList                         messages;
+        QList<GyanisScribe::Gui::ToastKind> kinds;
+        QObject                             receiver;
+        QObject::connect(m_window.get(), &MainWindow::messageForUser, &receiver,
+                         [&](const QString &message, const GyanisScribe::Gui::ToastKind kind)
+                         {
+                             messages.append(message);
+                             kinds.append(kind);
+                         });
+
+        int    driven = 0;
+        QTimer driver;
+        driver.setInterval(1);
+        QObject::connect(&driver, &QTimer::timeout, &driver,
+                         [&]
+                         {
+                             auto *dialog = qobject_cast<GyanisScribe::Gui::MessageDialog *>(QApplication::activeModalWidget());
+                             if (dialog == nullptr)
+                             {
+                                 return;
+                             }
+                             auto *button = dialog->findChild<QPushButton *>(QStringLiteral("messageDialogConfirm"));
+                             if (button == nullptr)
+                             {
+                                 return;
+                             }
+                             button->click();
+                             ++driven;
+                             driver.stop();
+                         });
+        driver.start();
+        enabled->setChecked(true);
+        driver.stop();
+        ASSERT_EQ(driven, 1) << "隐私确认框没被驱动到：开关可能绕过了确认直接生效";
+
+        EXPECT_FALSE(enabled->isChecked()) << "确认后写盘失败仍勾着：界面说已开启，配置与协调器其实还是关的";
+        EXPECT_EQ(enabled->toolTip(), store->message);
+        ASSERT_FALSE(kinds.isEmpty());
+        EXPECT_EQ(kinds.last(), GyanisScribe::Gui::ToastKind::Danger);
+        EXPECT_EQ(messages.last(), store->message);
+        EXPECT_FALSE(store->boolValue(GyanisScribe::Core::kRewindEnabled, false));
+        EXPECT_GE(store->rejected, 1);
+    }
+
+    /**
+     * @brief 钉住色板导出：注入写失败时只有 Danger、不写成功日志/成功气泡、目标文件不出现；注入恢复后才 Success
+     * @details write/close 的返回值原先被丢掉，半写或设备报错也照样弹「已导出」。
+     */
+    TEST_F(MainWindowFixture, PaletteExportReportsFailureAndOnlySucceedsAfterFullWrite)
+    {
+        makeWindow();
+        m_window.reset();
+        auto window = std::make_unique<PaletteExportWindow>(*m_store, *m_theme, *m_icons, *m_historyStore, *m_memoryIndex, m_capabilities, *m_integration, nullptr, m_updateNetwork.get());
+        window->setAttribute(Qt::WA_DontShowOnScreen);
+        auto *paletteWindow = window.get();
+        m_window = std::move(window);
+        paletteWindow->open(MainWindowPage::Annotation);
+        settleEvents();
+
+        QStringList                         messages;
+        QList<GyanisScribe::Gui::ToastKind> kinds;
+        QObject                             receiver;
+        QObject::connect(m_window.get(), &MainWindow::messageForUser, &receiver,
+                         [&](const QString &message, const GyanisScribe::Gui::ToastKind kind)
+                         {
+                             messages.append(message);
+                             kinds.append(kind);
+                         });
+        const QString path = QString::fromStdWString((m_directory / "palette.txt").wstring());
+        paletteWindow->fail = true;
+        paletteWindow->exportPaletteToFile(path);
+        EXPECT_EQ(paletteWindow->attempts, 1);
+        ASSERT_EQ(kinds.size(), 1);
+        EXPECT_EQ(kinds.last(), GyanisScribe::Gui::ToastKind::Danger);
+        EXPECT_EQ(messages.last(), GyanisScribe::Base::uiText("无法写入色板文件：目标路径不可写。请选择可写目录后重试。"));
+        EXPECT_FALSE(QFileInfo::exists(path)) << "写失败却生成了目标文件";
+        EXPECT_TRUE(paletteWindow->written.isEmpty());
+
+        paletteWindow->fail = false;
+        paletteWindow->exportPaletteToFile(path);
+        EXPECT_EQ(paletteWindow->attempts, 2);
+        ASSERT_EQ(kinds.size(), 2);
+        EXPECT_EQ(kinds.last(), GyanisScribe::Gui::ToastKind::Success);
+        EXPECT_FALSE(paletteWindow->written.isEmpty());
+        EXPECT_TRUE(QFileInfo::exists(path));
+    }
+
+    /**
+     * @brief 钉住默认写盘路径在目标打不开时也只给 Danger、不弹 Success
+     * @details 拿目录当目标文件：QFile 打不开写句柄，这是不依赖权限位也能稳定复现的真实失败。
+     */
+    TEST_F(MainWindowFixture, PaletteExportThroughDefaultWriterReportsFailureOnUnwritableTarget)
+    {
+        makeWindow();
+        m_window->open(MainWindowPage::Annotation);
+        settleEvents();
+        QStringList                         messages;
+        QList<GyanisScribe::Gui::ToastKind> kinds;
+        QObject                             receiver;
+        QObject::connect(m_window.get(), &MainWindow::messageForUser, &receiver,
+                         [&](const QString &message, const GyanisScribe::Gui::ToastKind kind)
+                         {
+                             messages.append(message);
+                             kinds.append(kind);
+                         });
+        const QString directoryPath = QString::fromStdWString(m_directory.wstring());
+        m_window->exportPaletteToFile(directoryPath);
+        ASSERT_EQ(kinds.size(), 1);
+        EXPECT_EQ(kinds.last(), GyanisScribe::Gui::ToastKind::Danger);
+        EXPECT_EQ(messages.last(), GyanisScribe::Base::uiText("无法写入色板文件：目标路径不可写。请选择可写目录后重试。"));
+        EXPECT_TRUE(QFileInfo(directoryPath).isDir()) << "判据前提：目标确实是打不开写的目录";
+    }
+
+    /**
+     * @brief 钉住设置页按需搭：建窗后只有第一页，打开别的页才建且每页只建一次，导航行先摆全
+     * @details 启动时同步搭满 11 页会把录屏设备探测等构造代价全压到首帧前；这里按「页面指针不变、堆叠页数只在首次打开时加一」判懒加载。
+     */
+    TEST_F(MainWindowFixture, SettingsPagesAreBuiltOnDemandAndStaySingleInstance)
+    {
+        makeWindow();
+        auto *pages = stack();
+        ASSERT_NE(pages, nullptr);
+        ASSERT_NE(nav(), nullptr);
+        const auto table = pageChoices();
+        ASSERT_EQ(table.size(), 11U);
+        EXPECT_EQ(nav()->visiblePageIds().size(), 11);
+        EXPECT_EQ(pages->count(), 2) << "建窗只该先把占位空态与第一页放进堆叠";
+        EXPECT_EQ(m_window->findChildren<GyanisScribe::Gui::SettingsPage *>().size(), 1);
+        ASSERT_NE(browser()->currentPage(), nullptr);
+        QWidget *general = browser()->currentPage();
+        ASSERT_EQ(pages->currentWidget(), general);
+
+        for (std::size_t index = 1; index < table.size(); ++index)
+        {
+            m_window->open(table[index].page);
+            settleEvents();
+            GyanisScribe::Gui::SettingsPage *page = browser()->currentPage();
+            ASSERT_NE(page, nullptr) << "打开第 " << index << " 页后没有当前页";
+            EXPECT_EQ(pages->currentWidget(), page);
+            EXPECT_EQ(nav()->currentPageId(), QVariant::fromValue(static_cast<int>(table[index].page)));
+            EXPECT_EQ(pages->count(), static_cast<int>(index) + 2) << "打开第 " << index << " 页后堆叠页数应只多一页";
+            QWidget *again = nullptr;
+            m_window->open(table[index].page);
+            settleEvents();
+            again = browser()->currentPage();
+            EXPECT_EQ(again, page) << "同一页再次打开时被重建了，页面状态会丢";
+            EXPECT_EQ(pages->count(), static_cast<int>(index) + 2);
+        }
+        EXPECT_EQ(pages->count(), static_cast<int>(table.size()) + 1);
+        EXPECT_EQ(m_window->findChildren<GyanisScribe::Gui::SettingsPage *>().size(), static_cast<int>(table.size()));
+        m_window->open(MainWindowPage::General);
+        settleEvents();
+        EXPECT_EQ(browser()->currentPage(), general) << "切回常规页时换了控件";
+    }
+
+    /**
+     * @brief 钉住搜索能命中尚未打开过的页并在清空后恢复；无匹配时停在空态且不改当前页
+     * @details 懒加载后搜索必须先确保页面已搭，再用真实控件做匹配；只按标题猜会漏掉分区内的条目。
+     */
+    TEST_F(MainWindowFixture, SettingsSearchFindsLazyPagesAndKeepsCurrentOnNoMatch)
+    {
+        makeWindow();
+        ASSERT_EQ(stack()->count(), 2);
+        browser()->searchEdit()->setText(GyanisScribe::Base::uiText("配色方案"));
+        settleEvents();
+        EXPECT_EQ(browser()->currentPageId(), QVariant::fromValue(static_cast<int>(MainWindowPage::Theme)));
+        EXPECT_NE(browser()->currentPage(), nullptr);
+        EXPECT_EQ(stack()->count(), 12) << "搜索需要真实页面做匹配，未打开的页应被补齐";
+        const auto themeId = browser()->currentPageId();
+        browser()->searchEdit()->setText(QStringLiteral("zzzz-no-such-setting"));
+        settleEvents();
+        EXPECT_EQ(browser()->currentPageId(), themeId) << "无匹配时不应把当前页改到别处";
+        EXPECT_EQ(stack()->currentWidget()->objectName(), QStringLiteral("settingsEmptyState"));
+        browser()->searchEdit()->clear();
+        settleEvents();
+        EXPECT_EQ(stack()->currentWidget(), browser()->currentPage());
+        EXPECT_EQ(browser()->currentPageId(), themeId);
+    }
+
+    /**
+     * @brief 钉住记忆页延迟构建前收到的控制器状态在页面搭好时一次补齐
+     * @details 开关、识别可用性、数据库错误、排除名单与导入进度都可能在用户第一次点开记忆页之前就到；
+     *          晚搭的页若不回放这些状态，横幅空白、进度框消失，用户以为功能坏了。
+     */
+    TEST_F(MainWindowFixture, MemoryPageReplaysControllerStateArrivingBeforeItIsBuilt)
+    {
+        makeWindow();
+        ASSERT_EQ(m_window->findChild<GyanisScribe::Gui::MemoryView *>(), nullptr);
+        m_window->setMemoryEnabled(true);
+        m_window->setMemoryOcrAvailability(false, QStringLiteral("探针原因"));
+        m_window->setMemoryDatabaseError(QStringLiteral("库坏了"));
+        m_window->setMemoryExcludedProcesses(QStringList{QStringLiteral("a.exe"), QStringLiteral("b.exe")});
+        GyanisScribe::Core::MemoryImportProgress progress;
+        progress.scanned  = 10;
+        progress.inserted = 8;
+        progress.skipped  = 2;
+        progress.failed   = 1;
+        m_window->setMemoryImportProgress(progress);
+        m_window->refreshMemory();
+
+        m_window->open(MainWindowPage::Memory);
+        settleEvents();
+        auto *view = m_window->findChild<GyanisScribe::Gui::MemoryView *>();
+        ASSERT_NE(view, nullptr);
+        auto *banner = view->findChild<QLabel *>(QStringLiteral("memoryBanner"));
+        ASSERT_NE(banner, nullptr);
+        EXPECT_TRUE(banner->text().contains(QStringLiteral("库坏了"))) << banner->text().toStdString();
+        EXPECT_TRUE(banner->text().contains(QStringLiteral("探针原因"))) << "识别不可用原因没补到横幅上";
+        EXPECT_TRUE(banner->text().contains(GyanisScribe::Base::uiText("文字识别暂不可用：")));
+        auto *stats = view->findChild<QLabel *>(QStringLiteral("memoryStats"));
+        ASSERT_NE(stats, nullptr);
+        EXPECT_TRUE(stats->text().contains(QStringLiteral("排除应用 2 个"))) << stats->text().toStdString();
+        auto *dialog = view->findChild<GyanisScribe::Gui::ImportProgressDialog *>();
+        ASSERT_NE(dialog, nullptr);
+        EXPECT_FALSE(dialog->isHidden()) << "到达构建前进度框应该重新显示";
+        auto *text = dialog->findChild<QLabel *>(QStringLiteral("importProgressText"));
+        ASSERT_NE(text, nullptr);
+        EXPECT_TRUE(text->text().contains(QStringLiteral("已扫描 10 张"))) << text->text().toStdString();
+        EXPECT_TRUE(text->text().contains(QStringLiteral("入库 8 张")));
+
+        m_window->hideMemoryImportProgress();
+        EXPECT_TRUE(dialog->isHidden());
+        m_window->setMemoryDatabaseError(QString{});
+        EXPECT_FALSE(banner->text().contains(QStringLiteral("库坏了"))) << "清掉数据库错误后横幅还挂着旧错误";
+    }
+
+    /**
+     * @brief 钉住设备枚举器再次回报清单时先清回占位项再重列，不叠旧设备，也不误改已存的选择
+     * @details updated 原先直接 addItem，第二次回报会把第一次的设备再摆一遍；清空时若信号没屏蔽还会把占位项的空值写回配置。
+     */
+    TEST_F(MainWindowFixture, AudioDeviceEnumeratorUpdateReplacesListAndKeepsStoredSelection)
+    {
+        // 枚举器 refresh() 走 PATH 找 ffmpeg：锁在「找不到」的状态，这份用例验的才是重列与选中回填本身
+        const auto oldPath = qEnvironmentVariable("PATH");
+        const auto restorePath = qScopeGuard([oldPath] { qputenv("PATH", oldPath.toLocal8Bit()); });
+        qputenv("PATH", QStringLiteral("%1;%2;%3").arg(QCoreApplication::applicationDirPath(), QStringLiteral("C:/Windows/System32"), QStringLiteral("C:/Windows")).toLocal8Bit());
+        ASSERT_TRUE(m_store->setValue(GyanisScribe::Core::kRecordAudioMicrophone, QStringLiteral("@device_b")).has_value());
+        makeWindow();
+        m_window->open(MainWindowPage::Record);
+        settleEvents();
+        auto *combo = qobject_cast<QComboBox *>(controlInCurrentPage("麦克风设备"));
+        ASSERT_NE(combo, nullptr);
+        auto *enumerator = m_window->findChild<GyanisScribe::Plugins::FfmpegAudioDeviceEnumerator *>();
+        ASSERT_NE(enumerator, nullptr) << "枚举器应挂在主窗口下，用例才拿得到同一份来源";
+        ASSERT_EQ(combo->count(), 1);
+        EXPECT_EQ(combo->itemText(0), GyanisScribe::Base::uiText("不录制"));
+        EXPECT_TRUE(combo->itemData(0).toString().isEmpty());
+
+        using GyanisScribe::Plugins::AudioInputDevice;
+        emit enumerator->updated(QVector<AudioInputDevice>{{QStringLiteral("麦克风 A"), QStringLiteral("@device_a")}, {QStringLiteral("扬声器 B"), QStringLiteral("@device_b")}});
+        EXPECT_EQ(combo->count(), 3);
+        EXPECT_EQ(combo->itemText(0), GyanisScribe::Base::uiText("不录制"));
+        EXPECT_TRUE(combo->itemData(0).toString().isEmpty());
+        EXPECT_EQ(combo->itemData(1).toString(), QStringLiteral("@device_a"));
+        EXPECT_EQ(combo->itemData(2).toString(), QStringLiteral("@device_b"));
+        EXPECT_EQ(combo->currentData().toString(), QStringLiteral("@device_b")) << "重列后没回到已存的设备";
+        EXPECT_EQ(m_store->stringValue(GyanisScribe::Core::kRecordAudioMicrophone, QString{}), QStringLiteral("@device_b"))
+                << "重列清单本身不应改写配置";
+
+        emit enumerator->updated(QVector<AudioInputDevice>{{QStringLiteral("耳麦 C"), QStringLiteral("@device_c")}});
+        EXPECT_EQ(combo->count(), 2) << "第二次回报必须替换上一份清单，而不是接着往后加";
+        EXPECT_EQ(combo->itemData(0).toString(), QString{});
+        EXPECT_EQ(combo->itemData(1).toString(), QStringLiteral("@device_c"));
+        EXPECT_EQ(combo->currentIndex(), 0) << "上次选的设备不在新清单里时只能退回占位项";
+        EXPECT_EQ(m_store->stringValue(GyanisScribe::Core::kRecordAudioMicrophone, QString{}), QStringLiteral("@device_b"))
+                << "列不出旧设备时配置原样保留，不该被占位项的空值覆盖";
+        EXPECT_EQ(combo->findText(QStringLiteral("麦克风 A")), -1);
     }
 
 #include "TestMainWindow.moc"

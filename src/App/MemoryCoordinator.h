@@ -24,6 +24,7 @@
 
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -86,12 +87,26 @@ namespace GyanisScribe::App
         ~MemoryCoordinator() override;
 
         /**
-         * @brief 打开数据库、清理失效行并恢复待识别条目
+         * @brief 打开数据库，并在事件循环首帧后清理失效行、恢复待识别条目
          * @details 只生效一次；库打不开时发 databaseError 与一条中文提示，后续截图不再建索引。
          *          之后若重新打开成功，会再发一次空串的 databaseError 表示恢复。
-         *          失效行一天只复查一次：万条条目逐条 stat 要两百多毫秒，天天开机都白付一次没有意义。
+         *          失效行一天只复查一次：万条条目逐条 stat 要两百多毫秒，天天开机都白付一次没有意义；
+         *          全表 stat 与待识别恢复都排到首帧之后，不挡启动。
          */
         void start();
+
+        /**
+         * @brief 距上次清理满一天时才复查原图缺失的行
+         * @details 启动与进入记忆库页共用这一道节流：万条条目逐条 stat 要两百多毫秒。
+         *          显式清理入口 pruneMissing() 不受此限制。
+         */
+        void pruneMissingIfDue();
+
+        /**
+         * @brief 注入当前秒数时钟（测试用）
+         * @param nowSeconds 返回 Unix 秒的回调；空回调恢复系统时钟
+         */
+        void setClockForTesting(std::function<qint64()> nowSeconds);
 
         /**
          * @brief 本对象使用的索引
@@ -311,6 +326,9 @@ namespace GyanisScribe::App
         /// 本次识别使用的语言标签
         [[nodiscard]] QString ocrLanguage() const;
 
+        /// 当前 Unix 秒；生产走系统时钟，用例可注入
+        [[nodiscard]] qint64 nowSeconds() const;
+
         GyanisScribe::Core::ISettingsStore                    &m_settings;                        ///< 配置来源，不拥有
         std::filesystem::path                                  m_databasePath;                    ///< 数据库文件位置
         GyanisScribe::Core::MemoryIndex                        m_index;                           ///< 索引本体；重建时原地关闭再打开，地址不变
@@ -326,6 +344,7 @@ namespace GyanisScribe::App
         bool                                                   m_ocrAvailable            = true;  ///< 上一次看到的可用性
         bool                                                   m_runnerBusy              = false; ///< 搬运工手上是否有一条识别
         bool                                                   m_started                 = false; ///< start() 是否已经跑过
+        std::function<qint64()>                                m_clock;                           ///< 当前秒数时钟；空即系统时钟
         bool                                                   m_databaseFailureReported = false; ///< 本次失败是否已经报过
         bool                                                   m_indexNoticeShown        = false; ///< 索引未打开提示是否已经说过
         bool                                                   m_excludedNoticeShown     = false; ///< 排除提示是否已经说过

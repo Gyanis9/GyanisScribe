@@ -166,6 +166,35 @@ namespace GyanisScribe
                 m_frame = std::move(frame);
             }
 
+            [[nodiscard]] bool supportsNonBlockingGrab() const noexcept override
+            {
+                return nonBlockingSupported;
+            }
+
+            /// 0 超时缓存帧这一路：贴图 F5 只准走这里，不许再落回阻塞整屏抓帧
+            [[nodiscard]] Base::Expected<Base::CapturedImage> tryGrabScreenNonBlocking(const QString &screenName) const override
+            {
+                if (onTryNonBlocking)
+                {
+                    onTryNonBlocking();
+                }
+                ++nonBlockingCalls;
+                requestedNonBlockingScreen = screenName;
+                if (m_nextNonBlockingError)
+                {
+                    const auto error = std::move(*m_nextNonBlockingError);
+                    m_nextNonBlockingError.reset();
+                    return std::unexpected(error);
+                }
+                return m_frame;
+            }
+
+            /// 让下一次非阻塞抓帧带上这条原因失败一次：贴图刷新卡顿时要立刻失败，不回落阻塞路径
+            void failNextNonBlockingGrab(Base::Error error) const
+            {
+                m_nextNonBlockingError = std::move(error);
+            }
+
             [[nodiscard]] Base::Expected<Base::CapturedImage> grabWindow(const quintptr handle) const override
             {
                 ++windowCalls;
@@ -173,15 +202,31 @@ namespace GyanisScribe
                 return m_frame;
             }
 
+            /// 指针这一路：默认没有形状，用例要验「含指针」时自己塞一枚 sprite
+            [[nodiscard]] std::optional<Core::CursorSprite> grabCursor(const QString &screenName) const override
+            {
+                ++cursorCalls;
+                requestedCursorScreen = screenName;
+                return cursorSprite;
+            }
+
             mutable int           screenCalls = 0;     ///< 整屏这一路被叫了几次
             mutable int           windowCalls = 0;     ///< 窗口这一路被叫了几次
+            mutable int           nonBlockingCalls = 0; ///< 0 超时缓存帧这一路被叫了几次
             mutable QString       requestedScreen;     ///< 最近一次叫的屏名
+            mutable QString       requestedNonBlockingScreen; ///< 最近一次非阻塞抓帧叫的屏名
             mutable quintptr      requestedWindow = 0; ///< 最近一次叫的窗口句柄
+            mutable int           cursorCalls = 0;      ///< 取指针这一路被叫了几次
+            mutable QString       requestedCursorScreen; ///< 最近一次取指针叫的屏名
+            std::optional<Core::CursorSprite> cursorSprite; ///< 喂给 drawCursorInto 的那枚指针；空即「拿不到」
+            bool                  nonBlockingSupported = false; ///< 这个替身是不是非阻塞来源；默认否即走既有阻塞回退
             std::function<void()> onGrabScreen;        ///< 每次整屏抓帧前叫一声，让用例记录当时的状态
+            std::function<void()> onTryNonBlocking;    ///< 每次非阻塞抓帧前叫一声，让用例记录当时的状态
 
         private:
             Base::CapturedImage                m_frame;           ///< 与生产同形状的那一帧假屏
             mutable std::optional<Base::Error> m_nextScreenError; ///< 下一次整屏抓帧要交回的原因；空即照常成功
+            mutable std::optional<Base::Error> m_nextNonBlockingError; ///< 下一次非阻塞抓帧要交回的原因；空即照常成功
         };
 
         /**
@@ -3565,6 +3610,7 @@ namespace GyanisScribe
         makeController(false);
         auto *window = mainWindowOnDesk();
         ASSERT_NE(window, nullptr);
+        m_controller->openMainWindow(Main::MainWindowPage::Memory);
         auto *rebuild = window->findChild<QPushButton *>(QStringLiteral("memoryRebuild"));
         auto *frame   = window->findChild<QWidget *>(QStringLiteral("memoryBannerFrame"));
         ASSERT_NE(rebuild, nullptr) << "记忆页没有重建索引按钮";
@@ -3604,6 +3650,7 @@ namespace GyanisScribe
 
         auto *window = mainWindowOnDesk();
         ASSERT_NE(window, nullptr);
+        m_controller->openMainWindow(Main::MainWindowPage::Memory);
         auto *retryPending = window->findChild<QPushButton *>(QStringLiteral("memoryRetryPending"));
         ASSERT_NE(retryPending, nullptr) << "记忆页没有重试待处理按钮";
 
@@ -3736,6 +3783,8 @@ namespace GyanisScribe
     {
         m_memoryEnabled = true;
         makeController();
+        // 启动首帧的节流已可能落账；把上一次清理挪到两天前，这一条才走的是进页清理
+        ASSERT_TRUE(m_settings->setValue(Core::kMemoryLastPruneAt, QString::number(QDateTime::currentSecsSinceEpoch() - 2 * 24 * 60 * 60)).has_value());
         auto &memory = m_controller->memoryCoordinatorForTesting();
 
         Core::MemoryUpsert gone;
@@ -3758,6 +3807,7 @@ namespace GyanisScribe
     {
         m_memoryEnabled = true;
         makeController();
+        ASSERT_TRUE(m_settings->setValue(Core::kMemoryLastPruneAt, QString::number(QDateTime::currentSecsSinceEpoch() - 2 * 24 * 60 * 60)).has_value());
         auto &memory = m_controller->memoryCoordinatorForTesting();
 
         Core::MemoryUpsert gone;
@@ -4408,6 +4458,166 @@ TEST_F(AppControllerFixture, InfoPanelLabelColorsSurviveAThemeSwitch)
     EXPECT_EQ(caption->palette().color(QPalette::WindowText).rgb(), palette.secondaryText.rgb()) << "换主题后说明标签的次要色被冲成正文色";
 
     ASSERT_TRUE(m_controller->theme().setTheme(GyanisScribe::Gui::ThemeKind::Light).has_value());
+}
+
+/**
+ * @brief 钉住录屏占用桌面时热键与托盘里的截图一族全部被挡回，收场后恢复
+ * @details 录屏期间再铺遮罩会把遮罩本身录进去；两条入口都要过同一道 desktopBusy 门禁。
+ *          每一路都判「没有新遮罩」和「提示写着先结束什么」，收场后再按一次确认门禁不是永久为真。
+ */
+TEST_F(AppControllerFixture, ScreenRecordingBlocksCaptureHotkeysAndTrayEntries)
+{
+    makeController();
+    auto &recording = m_controller->recordingCoordinatorForTesting();
+    recording.recordingStatusChanged(5, false);
+
+    const QList<Core::HotkeyAction> hotkeys = {Core::HotkeyAction::Capture, Core::HotkeyAction::CaptureLong, Core::HotkeyAction::Ocr,
+                                               Core::HotkeyAction::Pick, Core::HotkeyAction::QuickSave};
+    for (const auto action: hotkeys)
+    {
+        m_controller->handleHotkeyActionForTesting(action);
+        EXPECT_EQ(visibleCaptureOverlay(), nullptr) << "录屏在跑时热键入口还是铺出了遮罩，动作序 " << static_cast<int>(action);
+        EXPECT_TRUE(waitUntil([] { return visibleToastText().contains(QStringLiteral("先结束当前截图/录屏/回溯")); }))
+                << "录屏挡回热键入口时没说清先结束什么，动作序 " << static_cast<int>(action);
+    }
+
+    const QList<App::TrayAction> trayActions = {App::TrayAction::CaptureRegion,   App::TrayAction::CaptureFullScreen, App::TrayAction::CaptureLastRegion,
+                                                App::TrayAction::CaptureWindow,   App::TrayAction::CaptureLongRegion, App::TrayAction::SceneClearCapture,
+                                                App::TrayAction::BlankCanvas,     App::TrayAction::PickElement,       App::TrayAction::Recognize,
+                                                App::TrayAction::PickColor};
+    for (const auto action: trayActions)
+    {
+        m_controller->trayControllerForTesting().actionRequested(action);
+        EXPECT_EQ(visibleCaptureOverlay(), nullptr) << "录屏在跑时托盘入口还是铺出了遮罩，动作序 " << static_cast<int>(action);
+        EXPECT_TRUE(waitUntil([] { return visibleToastText().contains(QStringLiteral("先结束当前截图/录屏/回溯")); }))
+                << "录屏挡回托盘入口时没说清先结束什么，动作序 " << static_cast<int>(action);
+    }
+
+    recording.recordingStatusChanged(-1, false);
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Capture);
+    auto *overlay = visibleCaptureOverlay();
+    ASSERT_NE(overlay, nullptr) << "录屏收场之后截图仍打不开：门禁没复位";
+    QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+    QApplication::sendEvent(overlay, &escape);
+}
+
+/**
+ * @brief 钉住录屏占用桌面时回溯热键被挡回，收场后选择器能正常打开
+ * @details 回溯选择器会再铺一层遮罩；录屏中打开会把选择器拍进录制。门禁读 recordingStatusChanged，
+ *          提示要说清先完成截图或标注，而不是静默吞掉按键。
+ */
+TEST_F(AppControllerFixture, RewindHotkeyIsBlockedWhileScreenRecordingRuns)
+{
+    m_frameScreenName      = m_realScreenName;
+    m_rewindEnabled        = true;
+    m_sessionNotifications = true;
+    makeController();
+    auto &rewind    = m_controller->rewindCoordinatorForTesting();
+    auto &recording = m_controller->recordingCoordinatorForTesting();
+    rewind.captureTickForTesting();
+    ASSERT_TRUE(waitUntil([&rewind] { return rewind.bufferStatsForTesting().sampleCount > 0; }, 5000)) << "回溯缓冲没抓到帧，门禁无从判起";
+
+    recording.recordingStatusChanged(5, false);
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Rewind);
+    EXPECT_TRUE(waitUntil([] { return visibleToastText().contains(QStringLiteral("先完成当前截图或标注")); })) << "录屏时回溯热键没被挡回，也没说清出路";
+    pumpFor(200);
+    EXPECT_EQ(countTopLevelWindows<Gui::RewindPickerWindow>(), 0) << "录屏还在跑就叠上了回溯选择器";
+
+    recording.recordingStatusChanged(-1, false);
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Rewind);
+    EXPECT_TRUE(waitUntil([] { return countTopLevelWindows<Gui::RewindPickerWindow>() > 0; }, 3000)) << "录屏收场之后回溯选择器仍打不开：门禁没复位";
+}
+
+/**
+ * @brief 钉住启动时记忆库打不开会弹出一条可见的危险提示
+ * @details 数据库目录被同名文件占着时索引打不开；start() 里的失败提示若早于 Toast 创建就只能进日志，
+ *          用户看不到为什么记忆库是空的。这一格只认屏幕上一个可见气泡的正文。
+ */
+TEST_F(AppControllerFixture, StartupDatabaseFailureIsReportedInAVisibleToast)
+{
+    m_memoryEnabled             = true;
+    const auto blockedDirectory = m_root / "blocked-memory-startup";
+    QFile      blocker{QString::fromStdWString(blockedDirectory.wstring())};
+    ASSERT_TRUE(blocker.open(QIODevice::WriteOnly));
+    blocker.close();
+    m_memoryStoragePath = blockedDirectory / "memory.sqlite";
+
+    makeController(false);
+    EXPECT_FALSE(m_controller->memoryCoordinatorForTesting().index().isOpen()) << "阻挡还在时库不该能打开";
+    EXPECT_TRUE(waitUntil([] { return visibleToastText().contains(QStringLiteral("数据库")) || visibleToastText().contains(QStringLiteral("记忆")); }))
+            << "启动开库失败没有给用户一条可见提示";
+    EXPECT_TRUE(visibleToastDescription().contains(QStringLiteral("无法")) || visibleToastText().contains(QStringLiteral("无法")))
+            << "启动开库失败的提示没写清出了什么事";
+}
+
+/**
+ * @brief 钉住一天内再次进入记忆页不会重复做全表存在性清理
+ * @details 进页清理原图缺失的行曾经每次都 walk 整库；节流后上次清理只过去一分钟时不该再扫。
+ *          旧行必须还在，证明这一格判的是「没清理」而不是「本来就空」。
+ */
+TEST_F(AppControllerFixture, EnteringTheMemoryPageWithinADayDoesNotPruneAgain)
+{
+    m_memoryEnabled = true;
+    makeController();
+    ASSERT_TRUE(m_settings->setValue(Core::kMemoryLastPruneAt, QString::number(QDateTime::currentSecsSinceEpoch() - 60)).has_value());
+    auto &memory = m_controller->memoryCoordinatorForTesting();
+
+    Core::MemoryUpsert gone;
+    gone.filePath   = m_root / "gone-throttled" / "missing.png";
+    gone.capturedAt = QDateTime::currentDateTime();
+    gone.size       = QSize{32, 24};
+    ASSERT_TRUE(memory.index().upsertPending(gone).has_value());
+    ASSERT_EQ(memoryRows().size(), 1);
+
+    m_controller->openMainWindow(Main::MainWindowPage::Memory);
+    pumpFor(100);
+    EXPECT_EQ(memoryRows().size(), 1) << "上次清理才过一分钟就又把全库扫了一遍：进页清理没走节流";
+}
+
+/**
+ * @brief 钉住贴图 F5 刷新优先走非阻塞来源，失败也不回落到阻塞整屏抓帧
+ * @details 有缓存帧的来源（例如 DXGI 最近一帧）应该零等待取图；阻塞整屏抓帧会卡住界面。
+ *          这一格让替身声明支持非阻塞来源，判「走了这条路、没有叫阻塞路、贴图换成了新颜色」；
+ *          再让非阻塞那一路失败一次，判「失败直接报错、没回落阻塞、贴图原样留着」。
+ */
+TEST_F(AppControllerFixture, PinRefreshUsesNonBlockingSourceWithoutBlockingFallback)
+{
+    m_frameScreenName = m_realScreenName;
+    m_seedPinLayout   = true;
+    makeController();
+    m_source->nonBlockingSupported = true;
+    auto *screen = QGuiApplication::primaryScreen();
+    ASSERT_NE(screen, nullptr);
+    Base::CapturedImage fresh = makeFullScreenFrame(*screen);
+    fresh.image.fill(QColor(200, 30, 30));
+    m_source->setFrame(fresh);
+
+    Gui::PinWindow *pinWindow = nullptr;
+    for (auto *widget: QApplication::topLevelWidgets())
+    {
+        auto *candidate = qobject_cast<Gui::PinWindow *>(widget);
+        if (candidate != nullptr && candidate->isVisible())
+        {
+            pinWindow = candidate;
+            break;
+        }
+    }
+    ASSERT_NE(pinWindow, nullptr) << "预置的贴图没摆回桌面，刷新无从测起";
+    const int screenCallsBefore = m_source->screenCalls;
+
+    pinWindow->refreshRequested();
+    EXPECT_TRUE(waitUntil([&] { return pinWindow->image().pixelColor(0, 0).red() > 150 && pinWindow->image().pixelColor(0, 0).green() < 80; }))
+            << "贴图 F5 没走非阻塞来源把画面换成新颜色";
+    EXPECT_EQ(m_source->nonBlockingCalls, 1) << "贴图 F5 没走非阻塞抓帧那一路";
+    EXPECT_EQ(m_source->screenCalls, screenCallsBefore) << "贴图 F5 仍调用了阻塞整屏抓帧";
+
+    const QImage before = pinWindow->image();
+    m_source->failNextNonBlockingGrab(Base::Error{Base::ErrorCode::ScreenUnavailable, "替身：这一帧没抓到"});
+    const int callsBefore = m_source->nonBlockingCalls;
+    pinWindow->refreshRequested();
+    EXPECT_EQ(m_source->nonBlockingCalls, callsBefore + 1) << "第二次 F5 没走非阻塞抓帧";
+    EXPECT_EQ(m_source->screenCalls, screenCallsBefore) << "非阻塞抓帧失败后回落到了阻塞整屏抓帧";
+    EXPECT_EQ(pinWindow->image(), before) << "非阻塞抓帧失败却把贴图换成了别的内容";
 }
 
 } // namespace GyanisScribe

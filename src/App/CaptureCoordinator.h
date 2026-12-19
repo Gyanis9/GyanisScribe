@@ -214,6 +214,16 @@ namespace GyanisScribe::App
         /// 抓一块区域就现在（贴图那条 F5 用的口子）：不弹遮罩、不走意图
         [[nodiscard]] GyanisScribe::Base::Expected<GyanisScribe::Base::CapturedImage> grabRegionNow(const QRect &logicalRegion, const QString &screenName);
 
+        /**
+         * @brief 刷新贴图时抓一块区域：非阻塞来源走 0 超时缓存帧，抓不到就快速失败
+         * @param logicalRegion 屏内逻辑区域
+         * @param screenName 屏幕名
+         * @return 裁好的帧；阻塞来源或非阻塞来源取不到时按既有口径返回原因
+         * @details 只有 supportsNonBlockingGrab() 为真的来源走 tryGrabScreenNonBlocking()，失败不回落会阻塞的抓帧；
+         *          其余来源回退 grabRegionNow() 的既有路径，成功后的光标合成、裁切与冻屏信息都保留。
+         */
+        [[nodiscard]] GyanisScribe::Base::Expected<GyanisScribe::Base::CapturedImage> grabRegionForRefresh(const QRect &logicalRegion, const QString &screenName);
+
     signals:
         /// 要说给用户的一句话（由控制器决定用气泡还是落日志）
         void messageForUser(const QString &message, GyanisScribe::Gui::ToastKind kind);

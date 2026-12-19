@@ -397,7 +397,14 @@ namespace GyanisScribe::Main
          * @return 挡回了为 true；调用方直接返回，不再往下走
          * @details 六项判据只有这一份：铺遮罩之前逐个抄一遍，迟早有一条新入口漏掉其中一项。
          */
-        [[nodiscard]] bool desktopBusy();
+        [[nodiscard]] bool desktopBusy(const QString &message = {});
+
+        /**
+         * @brief 截图、识别、取色与清场这一族入口的统一门禁：步骤记录或桌面占用任一条成立就挡回
+         * @return 挡回了为 true；调用方直接返回，不再往下走
+         * @details 热键、托盘与菜单截图逐屏共用这一道门禁；录屏与步骤记录自身的启停不走这里。
+         */
+        [[nodiscard]] bool rejectCaptureEntryWhileDesktopBusy();
 
         /**
          * @brief 逐屏截图的统一出口：托盘子菜单与主窗口动作条都发一条屏名信号，汇到这里

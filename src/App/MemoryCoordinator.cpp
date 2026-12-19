@@ -16,6 +16,7 @@
 #include <QDateTime>
 #include <QFileInfo>
 #include <QStringList>
+#include <QTimer>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
@@ -180,19 +181,40 @@ namespace GyanisScribe::App
             return;
         }
 
-        // 失效行一天只复查一次：万条条目逐条 stat 要两百多毫秒，全压在窗口出现之前
+        // 开库保留同步以便尽早报错；全表 stat 与待识别恢复排到首帧之后，不挡窗口出现
+        QTimer::singleShot(0, this, &MemoryCoordinator::pruneMissingIfDue);
+        QTimer::singleShot(0, this,
+                         [this]
+                         {
+                             if (isEnabled())
+                             {
+                                 retryPending();
+                             } else
+                             {
+                                 emitStats();
+                             }
+                         });
+    }
+
+    qint64 MemoryCoordinator::nowSeconds() const
+    {
+        return m_clock ? m_clock() : QDateTime::currentSecsSinceEpoch();
+    }
+
+    void MemoryCoordinator::setClockForTesting(std::function<qint64()> nowSeconds)
+    {
+        m_clock = std::move(nowSeconds);
+    }
+
+    void MemoryCoordinator::pruneMissingIfDue()
+    {
+        // 失效行一天只复查一次：万条条目逐条 stat 要两百多毫秒，天天开机都白付一次没有意义
         const qint64 lastPruneAt = m_settings.stringValue(GyanisScribe::Core::kMemoryLastPruneAt, QString{}).toLongLong();
-        if (QDateTime::currentSecsSinceEpoch() - lastPruneAt >= kPruneIntervalSeconds)
+        if (nowSeconds() - lastPruneAt < kPruneIntervalSeconds)
         {
-            pruneMissing();
+            return;
         }
-        if (isEnabled())
-        {
-            retryPending();
-        } else
-        {
-            emitStats();
-        }
+        pruneMissing();
     }
 
     GyanisScribe::Core::MemoryIndex &MemoryCoordinator::index()
@@ -683,7 +705,7 @@ namespace GyanisScribe::App
         }
 
         // 手动清理也算一次：刚查过的表不必在下次启动时再查一遍
-        if (const auto written = m_settings.setValue(GyanisScribe::Core::kMemoryLastPruneAt, QString::number(QDateTime::currentSecsSinceEpoch())); !written)
+        if (const auto written = m_settings.setValue(GyanisScribe::Core::kMemoryLastPruneAt, QString::number(nowSeconds())); !written)
         {
             Base::Logger::warning(std::format("记忆库清理时间没记下来：{}", written.error().message));
         }

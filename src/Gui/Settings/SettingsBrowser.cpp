@@ -16,6 +16,8 @@
 #include <QStackedWidget>
 #include <QVBoxLayout>
 
+#include <utility>
+
 namespace
 {
     using namespace GyanisScribe::Gui;
@@ -134,6 +136,7 @@ namespace GyanisScribe::Gui
         }
         m_pageIds.append(pageId);
         m_pages.append(page);
+        m_builders.emplace_back();
         m_matches.append(true);
         m_stack->addWidget(page);
         m_navigation->addEntry(pageId, section, title, iconName);
@@ -142,6 +145,46 @@ namespace GyanisScribe::Gui
         {
             applySelection(pageId, true);
         }
+    }
+
+    void SettingsBrowser::addLazyPage(const QVariant &pageId, const QString &section, const QString &title, const QString &iconName,
+                                      std::function<SettingsPage *()> buildPage)
+    {
+        if (!pageId.isValid() || !buildPage || entryIndex(pageId) >= 0)
+        {
+            return;
+        }
+        m_pageIds.append(pageId);
+        m_pages.append(nullptr);
+        m_builders.append(std::move(buildPage));
+        m_matches.append(true);
+        m_navigation->addEntry(pageId, section, title, iconName);
+        if (!m_currentId.isValid())
+        {
+            applySelection(pageId, true);
+        }
+    }
+
+    SettingsPage *SettingsBrowser::ensurePage(const qsizetype index)
+    {
+        if (index < 0 || index >= m_pages.size())
+        {
+            return nullptr;
+        }
+        if (m_pages.at(index) != nullptr)
+        {
+            return m_pages.at(index);
+        }
+        const auto &builder = m_builders.at(index);
+        SettingsPage *page   = builder ? builder() : nullptr;
+        if (page == nullptr)
+        {
+            return nullptr;
+        }
+        m_pages[index] = page;
+        m_stack->addWidget(page);
+        page->setCompact(m_compact);
+        return page;
     }
 
     void SettingsBrowser::open(const QVariant &pageId)
@@ -176,7 +219,10 @@ namespace GyanisScribe::Gui
         m_compact = compact;
         for (SettingsPage *page: std::as_const(m_pages))
         {
-            page->setCompact(compact);
+            if (page != nullptr)
+            {
+                page->setCompact(compact);
+            }
         }
     }
 
@@ -213,6 +259,10 @@ namespace GyanisScribe::Gui
         {
             return;
         }
+        if (ensurePage(index) == nullptr)
+        {
+            return;
+        }
         m_currentId = pageId;
         m_stack->setCurrentWidget(m_pages.at(index));
         m_syncing = true;
@@ -229,9 +279,19 @@ namespace GyanisScribe::Gui
     {
         const QString query = m_search->text();
         QPointer<QWidget> focused = QApplication::focusWidget();
+        if (!query.trimmed().isEmpty())
+        {
+            // 搜索要对真实页头与分节做匹配：没打开过的页到这一步才构建
+            for (qsizetype index = 0; index < m_pages.size(); ++index)
+            {
+                [[maybe_unused]] SettingsPage *built = ensurePage(index);
+            }
+        }
         for (qsizetype index = 0; index < m_pages.size(); ++index)
         {
-            const bool matched = m_pages.at(index)->applySearchFilter(query);
+            SettingsPage *page  = m_pages.at(index);
+            // 空查询也要交给已建页面：它们要把上一次搜索藏起来的行与分节放回来；没建过的页面本来就没有过滤状态
+            const bool matched = page != nullptr ? page->applySearchFilter(query) : query.trimmed().isEmpty();
             m_matches[index] = matched;
             m_syncing = true;
             m_navigation->setEntryVisible(m_pageIds.at(index), matched);

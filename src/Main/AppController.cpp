@@ -237,8 +237,9 @@ namespace GyanisScribe::Main
         QObject::connect(m_mainWindow.get(), &MainWindow::memoryPageShown, this,
                          [this]
                          {
-                             m_memory->pruneMissing();
-                             // 一条都没删时 pruneMissing 不发 changed，列表仍按当前索引重读一次
+                             // 与启动同一个 24h 节流：万条逐条 stat 要两百多毫秒，不能每进一次页都全表扫
+                             m_memory->pruneMissingIfDue();
+                             // 一条都没删时 pruneMissingIfDue 不发 changed，列表仍按当前索引重读一次
                              m_mainWindow->refreshMemory();
                          });
         QObject::connect(m_mainWindow.get(), &MainWindow::memoryPinRequested, m_history.get(), &GyanisScribe::App::HistoryCoordinator::requestPin);
@@ -305,6 +306,8 @@ namespace GyanisScribe::Main
         m_mainWindow->setMemoryExcludedProcesses(m_memory->excludedProcesses());
         m_mainWindow->setMemoryOcrAvailability(true, QString{});
         // 窗口与信号都接完再开库：start() 里的 pruneMissing、统计与待识别恢复都会发信号
+        // 气泡先于开库建好：库打不开时 start() 会同步发 Danger，通知要能落到用户眼前而不是只进日志
+        m_toast = std::make_unique<GyanisScribe::Gui::Toast>(*m_icons, *m_theme);
         m_memory->start();
         // 交付这一族也搬进了协调器：控制器只留提示与「命令行那条会话状态」的接线
         m_delivery = std::make_unique<GyanisScribe::App::DeliveryCoordinator>(*m_settings, *m_history);
@@ -312,7 +315,6 @@ namespace GyanisScribe::Main
         // 贴图那一族的地盘：贴到哪儿（光标）由这一层决定，协调器只交图与来源
         QObject::connect(m_history.get(), &GyanisScribe::App::HistoryCoordinator::pinRequested, this,
                          [this](const QImage &image, const QString &sourceFile) { m_pins->addPin(image, QCursor::pos(), sourceFile); });
-        m_toast = std::make_unique<GyanisScribe::Gui::Toast>(*m_icons, *m_theme);
         QObject::connect(m_tray.get(), &GyanisScribe::App::TrayController::actionRequested, this, &AppController::handleTrayAction);
 
         // 上次若在清场态里退出，先把桌面还回去再继续启动：此刻托盘与主窗口都还没对外现身。
@@ -563,7 +565,7 @@ namespace GyanisScribe::Main
         return true;
     }
 
-    bool AppController::desktopBusy()
+    bool AppController::desktopBusy(const QString &message)
     {
         // 整屏、上次选区与空白画布这几路不开流程标志，标注窗已经立起来时同样算没收场；
         // 延时截图还在倒计时时流程标志也还没立，但再过几秒遮罩就会铺满屏；
@@ -573,8 +575,14 @@ namespace GyanisScribe::Main
         {
             return false;
         }
-        notifyUser(desktopBusyMessage(), GyanisScribe::Gui::ToastKind::Information);
+        notifyUser(message.isEmpty() ? desktopBusyMessage() : message, GyanisScribe::Gui::ToastKind::Information);
         return true;
+    }
+
+    bool AppController::rejectCaptureEntryWhileDesktopBusy()
+    {
+        // 两个门禁的先后顺序保持原样：步骤记录在跑时优先提示它，桌面占用其次
+        return rejectWhileStepRecorderBusy() || desktopBusy();
     }
 
     void AppController::handleRecordEntry()
@@ -598,7 +606,7 @@ namespace GyanisScribe::Main
     {
         // 屏名这一路绕开了托盘动作的开关，门禁要在这里补上：录制中它同样会铺出标注窗并截进步骤，
         // 而桌面已被截图/录屏/回溯占着时同样不能再叠一层
-        if (rejectWhileStepRecorderBusy() || desktopBusy())
+        if (rejectCaptureEntryWhileDesktopBusy())
         {
             return;
         }
@@ -610,7 +618,7 @@ namespace GyanisScribe::Main
         switch (action)
         {
             case GyanisScribe::Core::HotkeyAction::Capture:
-                if (rejectWhileStepRecorderBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
@@ -625,14 +633,14 @@ namespace GyanisScribe::Main
                 return;
             case GyanisScribe::Core::HotkeyAction::CaptureLong:
                 // 与托盘那一行同一条路：热键不该有一条自己的截图逻辑
-                if (rejectWhileStepRecorderBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
                 m_capture->startLong();
                 return;
             case GyanisScribe::Core::HotkeyAction::Pick:
-                if (rejectWhileStepRecorderBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
@@ -640,7 +648,7 @@ namespace GyanisScribe::Main
                 return;
             case GyanisScribe::Core::HotkeyAction::Ocr:
                 // 识别热键：截完直接进结果窗口，中间不弹标注窗
-                if (rejectWhileStepRecorderBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
@@ -657,7 +665,7 @@ namespace GyanisScribe::Main
             case GyanisScribe::Core::HotkeyAction::QuickSave:
                 // 快速保存走的就是「截完之后」那一档的实体：热键只是替用户把这一档定死，
                 // 不另写一条截图→存盘的捷径，两条各写一遍就会两边行为漂移
-                if (rejectWhileStepRecorderBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
@@ -670,11 +678,10 @@ namespace GyanisScribe::Main
                 }
                 // 回溯选择器会再铺一层遮罩：当前截图或标注还没收场就打开，
                 // 遮罩会把用户正在标注的那一窗拍进去，所以先挡住并说清出路。
-                // 整屏、上次选区与空白画布这几路不开流程标志，标注窗已经立起来时同样算没收场；
-                // 延时截图还在倒计时时流程标志也还没立，但再过几秒遮罩就会铺满屏，同样要挡
-                if (m_capture->isCaptureFlowActive() || m_capture->isDelayPending() || m_capture->annotationWindow().isVisible())
+                // 判据统一走 desktopBusy：录屏、选区层、回溯选择器都在里；选择器已经开着时这一按是置前，
+                // 不按占用挡回，交给 showPicker() 把它抬到前面
+                if (!m_rewind->isPickerVisible() && desktopBusy(GyanisScribe::App::rewindBusyMessage()))
                 {
-                    notifyUser(GyanisScribe::App::rewindBusyMessage(), GyanisScribe::Gui::ToastKind::Information);
                     return;
                 }
                 m_rewind->showPicker();
@@ -786,28 +793,28 @@ namespace GyanisScribe::Main
         switch (action)
         {
             case GyanisScribe::App::TrayAction::CaptureRegion:
-                if (rejectWhileStepRecorderBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
                 m_capture->startInteractive();
                 return;
             case GyanisScribe::App::TrayAction::CaptureFullScreen:
-                if (rejectWhileStepRecorderBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
                 m_capture->startFullScreen();
                 return;
             case GyanisScribe::App::TrayAction::CaptureLastRegion:
-                if (rejectWhileStepRecorderBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
                 m_capture->startLastRegion();
                 return;
             case GyanisScribe::App::TrayAction::CaptureWindow:
-                if (rejectWhileStepRecorderBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
@@ -815,7 +822,7 @@ namespace GyanisScribe::Main
                 return;
             case GyanisScribe::App::TrayAction::CaptureLongRegion:
                 // 长截图的入口只做「去框那一条区域」，接与收口都在截图服务里
-                if (rejectWhileStepRecorderBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
@@ -823,40 +830,28 @@ namespace GyanisScribe::Main
                 return;
             case GyanisScribe::App::TrayAction::SceneClearCapture:
                 // 清场也是铺同一层框选遮罩：步骤记录在跑时同样要先挡住，免得把遮罩记进步骤
-                if (rejectWhileStepRecorderBusy())
-                {
-                    return;
-                }
                 // 与元素拾取同一套互斥门禁：清场会改桌面并把遮罩铺满屏，
                 // 截图、录屏与回溯任一件没结束都先挡住；选区层还在（含已点开始、等起录的那 100ms）也算占着桌面
-                if (desktopBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
                 m_capture->startSceneClearCapture();
                 return;
             case GyanisScribe::App::TrayAction::BlankCanvas:
-                if (rejectWhileStepRecorderBusy())
-                {
-                    return;
-                }
                 // 空白画布会直接换掉标注窗里的画布并清空撤销栈：正在标注的那张图不能就这么丢了
-                if (desktopBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
                 m_capture->startBlankCanvas();
                 return;
             case GyanisScribe::App::TrayAction::PickElement:
-                if (rejectWhileStepRecorderBusy())
-                {
-                    return;
-                }
                 // 元素拾取会铺满屏一层遮罩并走截图流程：截图、录屏与回溯任一件没结束都先挡住。
                 // 整屏、上次选区与空白画布这几路不开流程标志，标注窗已经立起来时同样算没收场；
                 // 延时截图还在倒计时时流程标志也还没立，但再过几秒遮罩就会铺满屏；
                 // 选区层还在（含已点开始、等起录的那 100ms）也算占着桌面
-                if (desktopBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
@@ -889,7 +884,7 @@ namespace GyanisScribe::Main
                 return;
             case GyanisScribe::App::TrayAction::Recognize:
                 // 识别入口先框选：没有一张图，后端无事可做
-                if (rejectWhileStepRecorderBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
@@ -900,7 +895,7 @@ namespace GyanisScribe::Main
                 m_ocr->pickImageFileAndRecognize();
                 return;
             case GyanisScribe::App::TrayAction::PickColor:
-                if (rejectWhileStepRecorderBusy())
+                if (rejectCaptureEntryWhileDesktopBusy())
                 {
                     return;
                 }
@@ -1023,7 +1018,8 @@ namespace GyanisScribe::Main
         // 全局逻辑坐标换成那一块屏内的坐标：抓帧那一路按「哪块屏 + 屏内区域」取图，与标注窗的 F5 同一个口子
         const QRect   local      = target->translated(-screen->geometry().topLeft());
         const QString screenName = screen->name();
-        const auto    frame      = m_pins->grabWithPinHidden(index, [this, local, screenName] { return m_capture->grabRegionNow(local, screenName); });
+        // 刷新走非阻塞抓帧：有缓存的来源立刻成帧，没有就快速失败，不让 F5 把界面卡在抓屏上
+        const auto    frame      = m_pins->grabWithPinHidden(index, [this, local, screenName] { return m_capture->grabRegionForRefresh(local, screenName); });
         if (!frame)
         {
             notifyUser(QString::fromUtf8(frame.error().message.c_str()), GyanisScribe::Gui::ToastKind::Danger);

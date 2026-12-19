@@ -12,6 +12,8 @@
 #include <QVariant>
 #include <QWidget>
 
+#include <functional>
+
 class QIcon;
 class QStackedWidget;
 class QWidget;
@@ -33,6 +35,12 @@ namespace GyanisScribe::Gui
 
         /** @brief 按目录顺序登记一个现有页面，不取得页面的所有权。 */
         void addPage(const QVariant &pageId, const QString &section, const QString &title, const QString &iconName, SettingsPage *page);
+        /**
+         * @brief 按目录顺序登记一个延迟构建的页面，首次打开或搜索时才调用 buildPage
+         * @details 目录行与身份在登记时就位，构建后的页面留在栈里直到宿主销毁，不重复构建。
+         */
+        void addLazyPage(const QVariant &pageId, const QString &section, const QString &title, const QString &iconName,
+                         std::function<SettingsPage *()> buildPage);
         /** @brief 打开可见页；同一身份不重复通知，已隐藏的页面不会成为当前页。 */
         void open(const QVariant &pageId);
         /** @brief 替换同一个页面的目录图标，不改变当前页面。 */
@@ -56,6 +64,8 @@ namespace GyanisScribe::Gui
 
     private:
         [[nodiscard]] qsizetype entryIndex(const QVariant &pageId) const;
+        /** @brief 尚未构建的页面在这里按需构建并挂进栈；返回空则不选择。 */
+        SettingsPage *ensurePage(qsizetype index);
         /** @brief 以单一入口应用选择与通知，搜索暂时隐藏当前页不通知。 */
         void applySelection(const QVariant &pageId, bool visible);
         /** @brief 持久更新目录可见集合，再按保持／最前／空态选择内容。 */
@@ -70,6 +80,7 @@ namespace GyanisScribe::Gui
         QWidget *m_emptyState = nullptr; ///< 不属于任何业务页的无结果面板。
         QList<QVariant> m_pageIds; ///< 按登记顺序排列的不透明页面身份。
         QList<SettingsPage *> m_pages; ///< 与身份一一对应的真实页面，随栈保活。
+        QList<std::function<SettingsPage *()>> m_builders; ///< 延迟页面的构建器；已构建或直接登记的为空。
         QList<bool> m_matches; ///< 每页在最近一次查询中的名称命中状态。
         QVariant m_currentId; ///< 当前可见页的身份；无结果时仍是上次选中的身份。
         QVariant m_notifiedId; ///< 上次已通知宿主的身份，无结果时与当前身份分离。

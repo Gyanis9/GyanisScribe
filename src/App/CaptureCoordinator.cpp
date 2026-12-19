@@ -80,6 +80,18 @@ namespace
     {
         return GyanisScribe::Base::uiText("当前没有正在编辑的标注，请重新截图后再试");
     }
+
+    /// 整屏冻帧：与 CaptureService 抓帧那一路同形状，裁切后的帧仍带完整原屏供全屏层使用
+    GyanisScribe::Base::FrozenScreen frozenScreenOf(const GyanisScribe::Base::CapturedImage &full)
+    {
+        GyanisScribe::Base::FrozenScreen frozen;
+        frozen.image            = full.image;
+        frozen.logicalSize      = full.logicalSize;
+        frozen.logicalRegion    = QRect{QPoint{0, 0}, full.logicalSize};
+        frozen.screenName       = full.screenName;
+        frozen.devicePixelRatio = full.devicePixelRatio;
+        return frozen;
+    }
 } // namespace
 
 namespace GyanisScribe::App
@@ -1047,6 +1059,41 @@ namespace GyanisScribe::App
     {
         // 贴图那条 F5 从这里取图：抓帧的口子在服务上，枢纽只负责把它露出来
         return m_capture->grabRegionNow(logicalRegion, screenName);
+    }
+
+    GyanisScribe::Base::Expected<GyanisScribe::Base::CapturedImage> CaptureCoordinator::grabRegionForRefresh(const QRect &logicalRegion, const QString &screenName)
+    {
+        const auto &source = m_dependencies.captureSource;
+        if (!source.supportsNonBlockingGrab())
+        {
+            // 阻塞来源走既有路径：Qt 抓帧本来就慢，换成 0 超时只会把静态画面也判成失败
+            return grabRegionNow(logicalRegion, screenName);
+        }
+
+        auto full = source.tryGrabScreenNonBlocking(screenName);
+        if (!full)
+        {
+            // 非阻塞来源只取缓存帧，取不到就快速失败，不回落会阻塞的抓帧
+            return std::unexpected(full.error());
+        }
+        if (m_dependencies.settings.boolValue(GyanisScribe::Core::kCaptureIncludeCursor, GyanisScribe::Core::kDefaultCaptureIncludeCursor))
+        {
+            const auto sprite = source.grabCursor(full->screenName);
+            if (!sprite || sprite->image.isNull())
+            {
+                GyanisScribe::Base::Logger::warning("这一轮要含鼠标指针（设置里那一档，或遮罩上按 P 翻出来的那一档），但这次取不到指针的形状，交出去的图里没有指针");
+            } else
+            {
+                GyanisScribe::Core::drawCursorInto(*full, *sprite);
+            }
+        }
+
+        auto cropped = GyanisScribe::Core::cropToLogicalRect(*full, logicalRegion);
+        if (cropped)
+        {
+            cropped->frozenScreen = frozenScreenOf(*full);
+        }
+        return cropped;
     }
 
 } // namespace GyanisScribe::App

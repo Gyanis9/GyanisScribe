@@ -1001,7 +1001,7 @@ TEST_F(MemoryCoordinator, UnavailableEnginePausesUntilRetry)
 
     coordinator.start();
 
-    ASSERT_GE(availability.count(), 1);
+    ASSERT_TRUE(waitUntil([&] { return availability.count() >= 1; })) << "首个事件循环帧后应复查一次后端可用性";
     EXPECT_FALSE(availability.at(0).at(0).toBool());
     EXPECT_EQ(availability.at(0).at(1).toString(), reason);
 
@@ -1153,10 +1153,15 @@ TEST_F(MemoryCoordinator, StartupPrunesMissingRowsAtMostOnceADay)
     ASSERT_TRUE(settings.setValue(kMemoryEnabled, true).has_value());
 
     const auto missing = root() / "already-gone-today.png";
+    qint64     now     = QDateTime::currentSecsSinceEpoch();
     {
         auto        engine = std::make_unique<FakeOcrEngine>(std::deque<Expected<OcrResult>>{});
         Coordinator seeder{settings, databasePath(), std::move(engine)};
+        seeder.setClockForTesting([&now] { return now; });
         seeder.start();
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+        ASSERT_EQ(settings.stringValue(kMemoryLastPruneAt, QString{}), QString::number(now)) << "第一次启动查过一轮就把时刻记下来";
 
         MemoryUpsert entry;
         entry.filePath   = missing;
@@ -1170,21 +1175,126 @@ TEST_F(MemoryCoordinator, StartupPrunesMissingRowsAtMostOnceADay)
     {
         auto        engine = std::make_unique<FakeOcrEngine>(std::deque<Expected<OcrResult>>{});
         Coordinator coordinator{settings, databasePath(), std::move(engine)};
+        coordinator.setClockForTesting([&now] { return now; });
         coordinator.start();
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
         EXPECT_EQ(resultCount(coordinator.index()), 1) << "一天之内再次启动不该再全表复查缺失行";
+        EXPECT_EQ(settings.stringValue(kMemoryLastPruneAt, QString{}), QString::number(now)) << "清理过就把时刻记下来，下一次从它起算";
     }
 
-    ASSERT_TRUE(settings.setValue(kMemoryLastPruneAt, QString::number(QDateTime::currentSecsSinceEpoch() - (2 * 24 * 60 * 60))).has_value());
+    // 表里没有记录时按「从没清过」算：上面那次清理已经把时刻写进设置，这里把它挪回两天前
+    ASSERT_EQ(settings.stringValue(kMemoryLastPruneAt, QString{}), QString::number(now));
+    now += 2 * 24 * 60 * 60;
     {
         auto        engine = std::make_unique<FakeOcrEngine>(std::deque<Expected<OcrResult>>{});
         Coordinator coordinator{settings, databasePath(), std::move(engine)};
+        coordinator.setClockForTesting([&now] { return now; });
         QSignalSpy   messages(&coordinator, &Coordinator::messageForUser);
         coordinator.start();
 
-        EXPECT_EQ(resultCount(coordinator.index()), 0) << "隔了一天应复查并清掉原图已不在的那一行";
+        EXPECT_TRUE(waitUntil([&] { return resultCount(coordinator.index()) == 0; })) << "隔了一天应复查并清掉原图已不在的那一行";
         ASSERT_EQ(messages.count(), 1);
         EXPECT_EQ(messages.at(0).at(1).value<ToastKind>(), ToastKind::Information);
     }
+}
+
+/**
+ * @brief 启动只同步开库：全表 stat 与待识别恢复都排到事件循环首帧之后
+ * @details 判据是 start() 返回那一刻库已打开、但缺失行还在、识别引擎一次都没被叫；
+ *          事件循环转起来之后两件事都做完。
+ */
+TEST_F(MemoryCoordinator, StartupDefersPruneAndRecoveryUntilAfterFirstEventLoopPass)
+{
+    SettingsStore settings{settingsPath()};
+    ASSERT_TRUE(settings.setValue(kMemoryEnabled, true).has_value());
+    ASSERT_TRUE(settings.setValue(kMemoryConsentAsked, true).has_value());
+
+    const auto missing = root() / "deferred-startup-gone.png";
+    const auto pending = makeShot(QStringLiteral("deferred-startup-pending.png"), Qt::darkGreen);
+    {
+        auto        engine = std::make_unique<FakeOcrEngine>(std::deque<Expected<OcrResult>>{});
+        Coordinator seeder{settings, databasePath(), std::move(engine)};
+        ASSERT_TRUE(seeder.index().open().has_value());
+        for (const auto &path: {missing, pending})
+        {
+            MemoryUpsert entry;
+            entry.filePath   = path;
+            entry.source     = MemorySource::Capture;
+            entry.capturedAt = QDateTime::currentDateTime();
+            entry.size       = QSize{32, 24};
+            ASSERT_TRUE(seeder.index().upsertPending(entry).has_value());
+        }
+        ASSERT_EQ(resultCount(seeder.index()), 2);
+    }
+
+    auto        engine = std::make_unique<FakeOcrEngine>(std::deque<Expected<OcrResult>>{makeResult(QStringLiteral("首帧后恢复"))});
+    auto       *fake   = engine.get();
+    Coordinator coordinator{settings, databasePath(), std::move(engine)};
+    coordinator.setClockForTesting([] { return qint64{10'000} * 24 * 60 * 60; });
+    QSignalSpy  messages(&coordinator, &Coordinator::messageForUser);
+
+    coordinator.start();
+
+    ASSERT_TRUE(coordinator.index().isOpen()) << "开库仍要同步完成，界面才能立刻知道库的状态";
+    EXPECT_EQ(resultCount(coordinator.index()), 2) << "start() 返回时还没轮到全表复查";
+    EXPECT_EQ(fake->calls(), 0) << "start() 返回时还不该开始待识别恢复";
+    EXPECT_FALSE(findResult(coordinator.index(), pending)->ocrSnippet.contains(QStringLiteral("首帧后恢复")));
+    EXPECT_EQ(messages.count(), 0);
+
+    EXPECT_TRUE(waitUntil([&] { return resultCount(coordinator.index()) == 1 && hasStatus(coordinator.index(), pending, QStringLiteral("done")); }));
+    EXPECT_FALSE(findResult(coordinator.index(), missing).has_value());
+    EXPECT_EQ(fake->calls(), 1);
+    ASSERT_EQ(messages.count(), 1);
+    EXPECT_EQ(messages.at(0).at(1).value<ToastKind>(), ToastKind::Information);
+}
+
+/**
+ * @brief 进记忆页用的节流入口一天只复查一次，显式清理入口不受限
+ */
+TEST_F(MemoryCoordinator, MemoryPagePruneIsThrottledButExplicitPruneAlwaysRuns)
+{
+    SettingsStore settings{settingsPath()};
+    ASSERT_TRUE(settings.setValue(kMemoryEnabled, true).has_value());
+    qint64 now = 1'000'000;
+
+    auto        engine = std::make_unique<FakeOcrEngine>(std::deque<Expected<OcrResult>>{});
+    Coordinator coordinator{settings, databasePath(), std::move(engine)};
+    coordinator.setClockForTesting([&now] { return now; });
+    coordinator.start();
+    EXPECT_TRUE(waitUntil([&] { return settings.stringValue(kMemoryLastPruneAt, QString{}) == QString::number(now); })) << "启动那一次复查应当记下时刻";
+
+    const auto addMissing = [&](const QString &name)
+    {
+        MemoryUpsert entry;
+        entry.filePath   = root() / name.toStdWString();
+        entry.source     = MemorySource::Capture;
+        entry.capturedAt = QDateTime::currentDateTime();
+        entry.size       = QSize{32, 24};
+        ASSERT_TRUE(coordinator.index().upsertPending(entry).has_value());
+    };
+
+    addMissing(QStringLiteral("throttled-a.png"));
+    now += 23 * 60 * 60;
+    coordinator.pruneMissingIfDue();
+    EXPECT_EQ(resultCount(coordinator.index()), 1) << "一天之内进页不该全表复查";
+    EXPECT_EQ(settings.stringValue(kMemoryLastPruneAt, QString{}), QString::number(now - 23 * 60 * 60));
+
+    QSignalSpy messages(&coordinator, &Coordinator::messageForUser);
+    coordinator.pruneMissing();
+    EXPECT_EQ(resultCount(coordinator.index()), 0) << "显式清理入口不受节流限制";
+    EXPECT_EQ(messages.count(), 1);
+    EXPECT_EQ(settings.stringValue(kMemoryLastPruneAt, QString{}), QString::number(now)) << "显式清理同样刷新时刻";
+
+    messages.clear();
+    addMissing(QStringLiteral("throttled-b.png"));
+    now += 24 * 60 * 60 - 1;
+    coordinator.pruneMissingIfDue();
+    EXPECT_EQ(resultCount(coordinator.index()), 1) << "差一秒满一天仍不该复查";
+    now += 1;
+    coordinator.pruneMissingIfDue();
+    EXPECT_EQ(resultCount(coordinator.index()), 0) << "满一天后节流入口才复查";
+    EXPECT_EQ(messages.count(), 1);
 }
 
 /**

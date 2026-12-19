@@ -86,6 +86,7 @@
 
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1136,6 +1137,10 @@ namespace
         QObject::connect(&enumerator, &GyanisScribe::Plugins::FfmpegAudioDeviceEnumerator::updated, combo,
                          [combo, stored, title](const QVector<GyanisScribe::Plugins::AudioInputDevice> &devices)
                          {
+                             // 每次清单更新都要从占位项重摆：直接往后 addItem 会把上一轮的设备再列一遍
+                             QSignalBlocker blocker{combo};
+                             combo->clear();
+                             combo->addItem(GyanisScribe::Base::uiText("不录制"), QString());
                              for (const auto &device: devices)
                              {
                                  combo->addItem(device.friendlyName, device.alternativeName);
@@ -1189,6 +1194,10 @@ namespace
         QObject::connect(&enumerator, &GyanisScribe::Plugins::FfmpegVideoEncoderEnumerator::updated, combo,
                          [combo, stored](const QStringList &usable)
                          {
+                             // 同音频设备：重列前先清回「自动」那一项，否则重复探测会叠出重复候选项
+                             QSignalBlocker blocker{combo};
+                             combo->clear();
+                             combo->addItem(GyanisScribe::Base::uiText("自动（逐项检测）"), QString::fromUtf8(std::string{GyanisScribe::Core::kRecordVideoEncoderAutoToken}));
                              for (const auto &name: usable)
                              {
                                  combo->addItem(name, name);
@@ -1196,9 +1205,13 @@ namespace
                              if (const int index = combo->findData(stored); index >= 0)
                              {
                                  combo->setCurrentIndex(index);
-                             } else if (!stored.isEmpty())
+                             } else
                              {
-                                 Logger::warning(std::format("设置页列不出上次钉的编码器 {}：这次没探通，配置原样留着，编码时会按自动档走", stored.toStdString()));
+                                 combo->setCurrentIndex(0);
+                                 if (!stored.isEmpty())
+                                 {
+                                     Logger::warning(std::format("设置页列不出上次钉的编码器 {}：这次没探通，配置原样留着，编码时会按自动档走", stored.toStdString()));
+                                 }
                              }
                          });
         QObject::connect(&enumerator, &GyanisScribe::Plugins::FfmpegVideoEncoderEnumerator::failed, combo,
@@ -1316,22 +1329,25 @@ namespace
     /**
      * @brief 回溯缓冲的开启开关，带一次隐私确认
      * @param settings 配置存储
+     * @param reportError 写失败时把原因交给可见提示的回调（气泡）；日志仍在这里记
      * @return 归调用方所有的复选框
      * @details 打开与关闭不是对称的两步：打开后屏幕画面会留在内存里，所以先把边界摆给用户看，
      *          只有点「是」才写 true；点「否」把勾收回去，配置一个字都不动。关闭正相反，立刻写 false，
-     *          协调器收到变更后清空缓冲并停止抓帧。
+     *          协调器收到变更后清空缓冲并停止抓帧。写失败时把勾摆回配置里的真实状态并把原因挂到提示上，
+     *          否则界面挂着假状态，用户以为已经关了而协调器还在抓屏。
      */
-    QCheckBox *makeRewindEnabledCheck(Core::ISettingsStore &settings)
+    QCheckBox *makeRewindEnabledCheck(Core::ISettingsStore &settings, const std::function<void(const QString &)> &reportError)
     {
         auto *check = new GyanisScribe::Gui::CheckBox;
         check->setObjectName(QStringLiteral("rewindEnabled"));
         check->setText(GyanisScribe::Base::uiText("启用（仅使用内存）"));
         check->setAccessibleName(GyanisScribe::Base::uiText("启用回溯缓冲"));
-        check->setToolTip(GyanisScribe::Base::uiText("仅保存在内存中，不写入磁盘、不上传；锁屏或退出程序时清空。"));
+        const QString defaultTip = GyanisScribe::Base::uiText("仅保存在内存中，不写入磁盘、不上传；锁屏或退出程序时清空。");
+        check->setToolTip(defaultTip);
         check->setChecked(settings.boolValue(Core::kRewindEnabled, false));
 
         QObject::connect(check, &QCheckBox::toggled, check,
-                         [&settings, check](const bool checked)
+                         [&settings, check, reportError, defaultTip](const bool checked)
                          {
                              if (checked)
                              {
@@ -1356,7 +1372,17 @@ namespace
                              if (auto written = settings.setValue(Core::kRewindEnabled, checked); !written)
                              {
                                  Logger::warning(std::format("回溯开关没能写入：{}", written.error().message));
+                                 check->setToolTip(QString::fromStdString(written.error().message));
+                                 // 回滚到配置里的真实值：协调器只认配置，界面必须与它一致
+                                 const QSignalBlocker blocker(check);
+                                 check->setChecked(settings.boolValue(Core::kRewindEnabled, false));
+                                 if (reportError)
+                                 {
+                                     reportError(QString::fromStdString(written.error().message));
+                                 }
+                                 return;
                              }
+                             check->setToolTip(defaultTip);
                          });
         return check;
     }
@@ -1364,10 +1390,12 @@ namespace
     /**
      * @brief 回溯缓冲保留多久（秒）
      * @param settings 配置存储
+     * @param reportError 写失败时把原因交给可见提示的回调（气泡）
      * @return 归调用方所有的数字框
      * @details 范围取 Core 里与读端共用的那两个常量：界面能给出的值，协调器都必须收得下。
+     *          写失败时把数字框摆回配置里的真实值并在提示上说明原因，不让界面挂着一个没存下的数。
      */
-    QSpinBox *makeRewindBufferSecondsSpin(Core::ISettingsStore &settings)
+    QSpinBox *makeRewindBufferSecondsSpin(Core::ISettingsStore &settings, const std::function<void(const QString &)> &reportError)
     {
         auto *spin = new GyanisScribe::Gui::SpinBox;
         spin->setObjectName(QStringLiteral("rewindBufferSeconds"));
@@ -1377,12 +1405,22 @@ namespace
         spin->setValue(settings.intValue(Core::kRewindBufferSeconds, Core::kDefaultRewindBufferSeconds));
 
         QObject::connect(spin, &QSpinBox::valueChanged, spin,
-                         [&settings](const int value)
+                         [&settings, spin, reportError](const int value)
                          {
                              if (auto written = settings.setValue(Core::kRewindBufferSeconds, value); !written)
                              {
                                  Logger::warning(std::format("回溯时长没能写入：{}", written.error().message));
+                                 const QString reason = QString::fromStdString(written.error().message);
+                                 spin->setToolTip(reason);
+                                 const QSignalBlocker blocker(spin);
+                                 spin->setValue(settings.intValue(Core::kRewindBufferSeconds, Core::kDefaultRewindBufferSeconds));
+                                 if (reportError)
+                                 {
+                                     reportError(reason);
+                                 }
+                                 return;
                              }
+                             spin->setToolTip(QString{});
                          });
         return spin;
     }
@@ -1390,10 +1428,12 @@ namespace
     /**
      * @brief 回溯缓冲的目标帧率
      * @param settings 配置存储
+     * @param reportError 写失败时把原因交给可见提示的回调（气泡）
      * @return 归调用方所有的下拉框
      * @details 只摆三档：回溯是回看，过密的帧只会更快吃满固定的内存预算。
+     *          写失败时把下拉框摆回配置里的真实值并说明原因。
      */
-    QComboBox *makeRewindFrameRateCombo(Core::ISettingsStore &settings)
+    QComboBox *makeRewindFrameRateCombo(Core::ISettingsStore &settings, const std::function<void(const QString &)> &reportError)
     {
         auto *combo = new GyanisScribe::Gui::ComboBox;
         combo->setObjectName(QStringLiteral("rewindFrameRate"));
@@ -1408,12 +1448,24 @@ namespace
         combo->setCurrentIndex(index >= 0 ? index : combo->findData(Core::kDefaultRewindFrameRate));
 
         QObject::connect(combo, &QComboBox::currentIndexChanged, combo,
-                         [&settings, combo]
+                         [&settings, combo, reportError]
                          {
                              if (auto written = settings.setValue(Core::kRewindFrameRate, combo->currentData()); !written)
                              {
                                  Logger::warning(std::format("回溯帧率没能写入：{}", written.error().message));
+                                 const QString reason = QString::fromStdString(written.error().message);
+                                 combo->setToolTip(reason);
+                                 const QSignalBlocker blocker(combo);
+                                 const int actual = settings.intValue(Core::kRewindFrameRate, Core::kDefaultRewindFrameRate);
+                                 const int actualIndex = combo->findData(actual);
+                                 combo->setCurrentIndex(actualIndex >= 0 ? actualIndex : combo->findData(Core::kDefaultRewindFrameRate));
+                                 if (reportError)
+                                 {
+                                     reportError(reason);
+                                 }
+                                 return;
                              }
+                             combo->setToolTip(QString{});
                          });
         return combo;
     }
@@ -1421,21 +1473,24 @@ namespace
     /**
      * @brief 回溯缓冲的排除程序名单
      * @param settings 配置存储
+     * @param reportError 写失败时把原因交给可见提示的回调（气泡）
      * @return 归调用方所有的输入框
      * @details 写入前先按协调器读配置用的同一个解析函数校验：非法项不落盘并当场说明正确写法，
      *          否则协调器下一次启动会因这份名单拒绝启动，而用户只在日志里看得到原因。
+     *          写失败时把输入框摆回配置里的真实名单并说明原因。
      */
-    QLineEdit *makeRewindExclusionEdit(Core::ISettingsStore &settings)
+    QLineEdit *makeRewindExclusionEdit(Core::ISettingsStore &settings, const std::function<void(const QString &)> &reportError)
     {
         auto *edit = new GyanisScribe::Gui::LineEdit;
         edit->setObjectName(QStringLiteral("rewindExcludeProcesses"));
         edit->setPlaceholderText(GyanisScribe::Base::uiText("keepass.exe, 1password.exe"));
         edit->setAccessibleName(GyanisScribe::Base::uiText("排除的程序"));
-        edit->setToolTip(GyanisScribe::Base::uiText("以逗号分隔的可执行文件名；名单中的程序有可见窗口时暂停抓取画面。"));
+        const QString defaultTip = GyanisScribe::Base::uiText("以逗号分隔的可执行文件名；名单中的程序有可见窗口时暂停抓取画面。");
+        edit->setToolTip(defaultTip);
         edit->setText(settings.stringValue(Core::kRewindExcludeProcesses, QString{}));
 
         QObject::connect(edit, &QLineEdit::editingFinished, edit,
-                         [&settings, edit]
+                         [&settings, edit, reportError, defaultTip]
                          {
                              const auto parsed = Core::parseRewindExclusions(edit->text());
                              if (!parsed)
@@ -1449,7 +1504,17 @@ namespace
                              if (auto written = settings.setValue(Core::kRewindExcludeProcesses, edit->text()); !written)
                              {
                                  Logger::warning(std::format("回溯排除名单没能写入：{}", written.error().message));
+                                 const QString reason = QString::fromStdString(written.error().message);
+                                 edit->setToolTip(reason);
+                                 const QSignalBlocker blocker(edit);
+                                 edit->setText(settings.stringValue(Core::kRewindExcludeProcesses, QString{}));
+                                 if (reportError)
+                                 {
+                                     reportError(reason);
+                                 }
+                                 return;
                              }
+                             edit->setToolTip(defaultTip);
                          });
         return edit;
     }
@@ -1566,8 +1631,8 @@ namespace GyanisScribe::Main
                            GyanisScribe::Core::HistoryStore &historyStore, GyanisScribe::Core::MemoryIndex &memoryIndex, GyanisScribe::Platform::PlatformCapabilities capabilities,
                            GyanisScribe::Platform::IPlatformIntegration &integration, QWidget *parent, QNetworkAccessManager *updateNetwork) :
         QWidget(parent), m_settings(settings), m_theme(theme), m_icons(icons), m_capabilities(capabilities),
-        m_audioDevices(std::make_unique<GyanisScribe::Plugins::FfmpegAudioDeviceEnumerator>()),
-        m_videoEncoders(std::make_unique<GyanisScribe::Plugins::FfmpegVideoEncoderEnumerator>()), m_integration(integration), m_historyStore(historyStore),
+        m_audioDevices(std::make_unique<GyanisScribe::Plugins::FfmpegAudioDeviceEnumerator>(this)),
+        m_videoEncoders(std::make_unique<GyanisScribe::Plugins::FfmpegVideoEncoderEnumerator>(this)), m_integration(integration), m_historyStore(historyStore),
         m_memoryIndex(memoryIndex), m_updateNetwork(updateNetwork)
     {
         setWindowTitle(GyanisScribe::Base::uiText("智录 设置"));
@@ -1584,14 +1649,11 @@ namespace GyanisScribe::Main
         root->addWidget(m_actionBar);
         m_settingsBrowser = new GyanisScribe::Gui::SettingsBrowser{this};
         root->addWidget(m_settingsBrowser, 1);
+        // 目录条目按原顺序一次登记齐；页面体等第一次打开或搜索时才建，避免首帧前把 11 页连同设备枚举一起拉起来
         for (const auto &choice: kPages)
         {
-            auto *content = buildPage(choice.page);
-            if (content == nullptr)
-            {
-                continue;
-            }
-            m_settingsBrowser->addPage(QVariant::fromValue(static_cast<int>(choice.page)), uiText(choice.section), uiText(choice.label), uiText(choice.icon), content);
+            m_settingsBrowser->addLazyPage(QVariant::fromValue(static_cast<int>(choice.page)), uiText(choice.section), uiText(choice.label), uiText(choice.icon),
+                                           [this, page = choice.page] { return buildPage(page); });
         }
         QObject::connect(&m_theme, &GyanisScribe::Gui::ThemeManager::themeChanged, this,
                          [this]
@@ -1744,20 +1806,53 @@ namespace GyanisScribe::Main
             return;
         }
 
-        QFile file{filePath};
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        const auto text = GyanisScribe::Core::paletteFileText(*palette);
+        if (const auto saved = writePaletteFile(filePath, text.toUtf8()); !saved)
         {
             const auto reason = GyanisScribe::Base::uiText("无法写入色板文件：目标路径不可写。请选择可写目录后重试。");
-            Logger::warning(std::format("色板写不下去：{}（{}）", reason.toStdString(), filePath.toStdString()));
+            Logger::warning(std::format("色板没能导出：{}（{}）", saved.error().message, filePath.toStdString()));
             emit messageForUser(reason, GyanisScribe::Gui::ToastKind::Danger);
             return;
         }
-        const auto text = GyanisScribe::Core::paletteFileText(*palette);
-        file.write(text.toUtf8());
-        file.close();
 
         Logger::info(std::format("色板已导出：{} 格写到 {}", palette->size(), filePath.toStdString()));
         emit messageForUser(GyanisScribe::Base::uiText("已导出色板：%1 种颜色").arg(static_cast<int>(palette->size())), GyanisScribe::Gui::ToastKind::Success);
+    }
+
+    Expected<void> MainWindow::writePaletteFile(const QString &filePath, const QByteArray &bytes)
+    {
+        QFile file{filePath};
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        {
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::FileWriteFailed,
+                                                              std::format("无法打开色板文件写入：{}", file.errorString().toStdString())});
+        }
+        const qint64 written = file.write(bytes);
+        if (written != static_cast<qint64>(bytes.size()))
+        {
+            QString why = file.errorString();
+            if (why.isEmpty())
+            {
+                why = QStringLiteral("写入字节数不足");
+            }
+            file.close();
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::FileWriteFailed,
+                                                              std::format("色板文件没有写满：{} 字节只写了 {} 字节（{}）", bytes.size(), written, why.toStdString())});
+        }
+        if (!file.flush())
+        {
+            const QString why = file.errorString();
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::FileWriteFailed,
+                                                              std::format("色板文件冲刷失败：{}", why.toStdString())});
+        }
+        file.close();
+        if (file.error() != QFileDevice::NoError)
+        {
+            const QString why = file.errorString();
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::FileWriteFailed,
+                                                              std::format("色板文件关闭后仍报错：{}", why.toStdString())});
+        }
+        return {};
     }
 
     void MainWindow::importPaletteFromFile(const QString &filePath)
@@ -2411,10 +2506,12 @@ namespace GyanisScribe::Main
                                           uiText("关闭后输出为 #3c78c8 形式；仅影响十六进制写法，其它格式不受影响。")));
 
         section = page->addSection(uiText("回溯缓冲"));
-        section->addRow(uiText("回溯缓冲"), uiText("启用（仅使用内存）"), makeRewindEnabledCheck(m_settings));
-        section->addRow(uiText("缓冲保留时长"), {}, makeRewindBufferSecondsSpin(m_settings));
-        section->addRow(uiText("缓冲帧率"), {}, makeRewindFrameRateCombo(m_settings));
-        section->addRow(uiText("排除的程序"), {}, makeRewindExclusionEdit(m_settings), SettingsRowPlacement::Below);
+        // 写盘失败时把原因弹成气泡并留在控件的提示里：整组回溯设置共用同一条可见反馈路径
+        const auto reportRewindWriteError = [this](const QString &reason) { emit messageForUser(reason, GyanisScribe::Gui::ToastKind::Danger); };
+        section->addRow(uiText("回溯缓冲"), uiText("启用（仅使用内存）"), makeRewindEnabledCheck(m_settings, reportRewindWriteError));
+        section->addRow(uiText("缓冲保留时长"), {}, makeRewindBufferSecondsSpin(m_settings, reportRewindWriteError));
+        section->addRow(uiText("缓冲帧率"), {}, makeRewindFrameRateCombo(m_settings, reportRewindWriteError));
+        section->addRow(uiText("排除的程序"), {}, makeRewindExclusionEdit(m_settings, reportRewindWriteError), SettingsRowPlacement::Below);
         auto *rewindNote = new QLabel{uiText("仅保存在内存中，不写入磁盘、不上传；锁屏或退出程序时清空。"), page};
         rewindNote->setObjectName(QStringLiteral("rewindPrivacyNote"));
         rewindNote->setWordWrap(true);
@@ -2793,6 +2890,20 @@ namespace GyanisScribe::Main
         QObject::connect(m_memory, &GyanisScribe::Gui::MemoryView::retryPendingRequested, this, &MainWindow::memoryRetryPendingRequested);
         QObject::connect(m_memory, &GyanisScribe::Gui::MemoryView::importCancelRequested, this, &MainWindow::memoryImportCancelRequested);
         QObject::connect(m_memory, &GyanisScribe::Gui::MemoryView::messageForUser, this, &MainWindow::messageForUser);
+        // 控制器在窗口刚建好时就会推状态，那时这一页还没建：把最后一份状态补放进来，免得首开时挂着默认值
+        m_memory->setMemoryEnabled(m_memoryEnabled);
+        m_memory->setOcrAvailability(m_memoryOcrAvailable, m_memoryOcrReason);
+        m_memory->setDatabaseError(m_memoryDatabaseError);
+        m_memory->setExcludedProcesses(m_memoryExcludedProcesses);
+        if (m_memoryImportProgress)
+        {
+            m_memory->setImportProgress(*m_memoryImportProgress);
+        }
+        if (m_memoryRefreshPending)
+        {
+            m_memoryRefreshPending = false;
+            m_memory->requestRefresh();
+        }
         return page;
     }
 
@@ -2802,7 +2913,9 @@ namespace GyanisScribe::Main
         {
             // 页藏着时只更新统计，整表重查等它会露面那一次：识别完成后每条都会推到这里
             m_memory->requestRefresh();
+            return;
         }
+        m_memoryRefreshPending = true;
     }
 
     void MainWindow::setMemoryEnabled(const bool enabled)
@@ -2822,6 +2935,8 @@ namespace GyanisScribe::Main
 
     void MainWindow::setMemoryOcrAvailability(const bool available, const QString &reason)
     {
+        m_memoryOcrAvailable = available;
+        m_memoryOcrReason    = reason;
         if (m_memory != nullptr)
         {
             m_memory->setOcrAvailability(available, reason);
@@ -2830,6 +2945,7 @@ namespace GyanisScribe::Main
 
     void MainWindow::setMemoryDatabaseError(const QString &reason)
     {
+        m_memoryDatabaseError = reason;
         if (m_memory != nullptr)
         {
             m_memory->setDatabaseError(reason);
@@ -2838,6 +2954,7 @@ namespace GyanisScribe::Main
 
     void MainWindow::setMemoryImportProgress(const Core::MemoryImportProgress &progress)
     {
+        m_memoryImportProgress = progress;
         if (m_memory != nullptr)
         {
             m_memory->setImportProgress(progress);
@@ -2846,6 +2963,7 @@ namespace GyanisScribe::Main
 
     void MainWindow::hideMemoryImportProgress()
     {
+        m_memoryImportProgress.reset();
         if (m_memory != nullptr)
         {
             m_memory->hideImportProgress();
@@ -2854,9 +2972,10 @@ namespace GyanisScribe::Main
 
     void MainWindow::setMemoryExcludedProcesses(QStringList processes)
     {
+        m_memoryExcludedProcesses = std::move(processes);
         if (m_memory != nullptr)
         {
-            m_memory->setExcludedProcesses(std::move(processes));
+            m_memory->setExcludedProcesses(m_memoryExcludedProcesses);
         }
     }
 

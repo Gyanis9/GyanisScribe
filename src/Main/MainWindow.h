@@ -10,11 +10,14 @@
 #pragma once
 
 #include "App/UpdateCheck.h"
+#include "Base/Types.h"
+#include "Core/Memory/MemoryTypes.h"
 #include "Platform/PlatformCapabilities.h"
 #include "Gui/Theme/Language.h"
 #include "Gui/Theme/ThemeKind.h"
 #include "Gui/Controls/Toast.h"
 
+#include <QByteArray>
 #include <QString>
 #include <QStringList>
 #include <QWidget>
@@ -43,7 +46,6 @@ namespace GyanisScribe::Core
 {
     class HistoryStore;
     class MemoryIndex;
-    struct MemoryImportProgress;
 } // namespace GyanisScribe::Core
 
 namespace GyanisScribe::Gui
@@ -465,6 +467,15 @@ namespace GyanisScribe::Main
     protected:
         void resizeEvent(QResizeEvent *event) override;
 
+        /**
+         * @brief 把色板文件内容写满目标文件
+         * @param filePath 目标路径
+         * @param bytes 要写入的字节
+         * @return 写满、冲刷成功且无设备错误时成功；否则返回带原因的 FileWriteFailed
+         * @details 写入的最后一环单列出来，测试可以在这里注入半写或设备错误；默认实现走 QFile。
+         */
+        [[nodiscard]] virtual GyanisScribe::Base::Expected<void> writePaletteFile(const QString &filePath, const QByteArray &bytes);
+
     private:
         /**
          * @brief 搭某一页
@@ -537,6 +548,13 @@ namespace GyanisScribe::Main
         GyanisScribe::Gui::MemoryView                    *m_memory        = nullptr; ///< 记忆库页控件，重读索引与各条横幅都在它身上
         QCheckBox                                        *m_memoryToggle  = nullptr; ///< 通用页的「截图记忆」勾选
         bool                                              m_memoryEnabled = false;   ///< 记忆功能开关的当前状态，勾选与横幅都以它为准
+        // 记忆页延迟构建：构建前来自控制器的状态先记在这里，页面搭好时一次补上
+        bool                                              m_memoryRefreshPending = false; ///< 页面搭好前就来过刷新请求，搭好时补一次
+        bool                                              m_memoryOcrAvailable = true; ///< 最近一次上报的识别后端可用性
+        QString                                           m_memoryOcrReason; ///< 最近一次上报的不可用原因
+        QString                                           m_memoryDatabaseError; ///< 最近一次上报的数据库错误，空串表示已恢复
+        std::optional<GyanisScribe::Core::MemoryImportProgress> m_memoryImportProgress; ///< 最近一次导入进度，未开始时为空
+        QStringList                                       m_memoryExcludedProcesses; ///< 最近一次上报的排除应用名单
     };
 
 } // namespace GyanisScribe::Main
