@@ -8,6 +8,8 @@ set_property(GLOBAL APPEND PROPERTY GyanisScribeCoreSources
         ${CMAKE_CURRENT_LIST_DIR}/RecordingTiming.cpp
         ${CMAKE_CURRENT_LIST_DIR}/RecordingSinks.h
         ${CMAKE_CURRENT_LIST_DIR}/RecordingSinks.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/AudioTimeline.h
+        ${CMAKE_CURRENT_LIST_DIR}/AudioTimeline.cpp
         ${CMAKE_CURRENT_LIST_DIR}/CursorHighlight.h
         ${CMAKE_CURRENT_LIST_DIR}/CursorHighlight.cpp
         ${CMAKE_CURRENT_LIST_DIR}/IRecordingEncoder.h)

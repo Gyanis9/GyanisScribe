@@ -3,6 +3,7 @@
 // 只有真跑三帧到 null 输出的成功才算。
 
 #include "Base/Paths.h"
+#include "Base/Logger.h"
 #include "Base/Types.h"
 #include "Plugins/Recording/FfmpegCommand.h"
 #include "Plugins/Recording/FfmpegRecordingEncoder.h"
@@ -581,6 +582,91 @@ namespace
 
         ASSERT_TRUE(static_cast<bool>(encoder.selectEncoderForTesting(config, frameSize)));
         EXPECT_EQ(probes, 2) << "复用的探测结果在 MP4 失败后没有失效：下一轮会继续撞同一堵墙";
+        static_cast<void>(restore);
+        std::filesystem::remove_all(scratchDirectory, ignored);
+#else
+        GTEST_SKIP() << "这一条用 Windows 的系统程序造 ffmpeg 替身";
+#endif
+    }
+
+    /// 编码失败时界面只留 400 字摘要，日志必须留下完整原文（限长）：首行真正错因在开头，摘要只取末尾够不着它
+    TEST_F(VideoEncoderEndToEndFixture, FailedEncodeLogsTheFullFfmpegOutputAndKeepsAShortSummaryForTheUi)
+    {
+#ifdef Q_OS_WIN
+        // 替身是随测试一起构建的 FfmpegFailureStub：固定写一段带首行错因的长文本并以非零码退出，
+        // 不用系统程序的用法输出（系统程序换了实现甚至不打印用法，这条用例就会自己变红）
+        const QFileInfo fakeSource{QDir{QCoreApplication::applicationDirPath()}.filePath(QStringLiteral("FfmpegFailureStub.exe"))};
+        if (!fakeSource.exists())
+        {
+            GTEST_SKIP() << "找不到随测试构建的 ffmpeg 失败替身：" << fakeSource.absoluteFilePath().toStdString();
+        }
+
+        std::error_code ignored;
+        const auto      scratchDirectory = processScratchRoot("GyanisScribe-encoder-log-output");
+        const auto      fakeBin          = scratchDirectory / "fake-bin";
+        const auto      frameDirectory   = scratchDirectory / "frames";
+        const auto      outputDirectory  = scratchDirectory / "out";
+        const auto      logDirectory     = scratchDirectory / "logs";
+        std::filesystem::remove_all(scratchDirectory, ignored);
+        std::filesystem::create_directories(fakeBin, ignored);
+        std::filesystem::create_directories(frameDirectory, ignored);
+        std::filesystem::create_directories(outputDirectory, ignored);
+        ASSERT_FALSE(ignored) << "工作目录建不出来：" << scratchDirectory.string();
+        std::filesystem::copy_file(std::filesystem::path{fakeSource.absoluteFilePath().toStdWString()}, fakeBin / "ffmpeg.exe", ignored);
+        ASSERT_FALSE(ignored) << "ffmpeg 替身没复制出来";
+
+        const auto oldPath     = qEnvironmentVariable("PATH");
+        const auto restore     = qScopeGuard([oldPath] { qputenv("PATH", oldPath.toLocal8Bit()); });
+        const auto fakeBinText = QString::fromStdWString(fakeBin.wstring());
+        qputenv("PATH", (fakeBinText + QDir::listSeparator() + oldPath).toLocal8Bit());
+        const auto located    = GyanisScribe::Plugins::locateFfmpeg();
+        const auto fakeFfmpeg = QFileInfo{fakeBinText + QStringLiteral("/ffmpeg.exe")};
+        if (!located || QFileInfo{*located}.canonicalFilePath() != fakeFfmpeg.canonicalFilePath())
+        {
+            GTEST_SKIP() << "locateFfmpeg 解析到的不是替身目录里的那一份，这一条要能确定跑到替身程序上";
+        }
+
+        // 同一份替身、同一组参数先跑一遍拿到原始输出的参照，再让产品跑：日志里留的是不是完整原文就有得比
+        GyanisScribe::Core::RecorderConfig config;
+        config.format          = GyanisScribe::Core::OutputFormat::Gif;
+        config.frameRate       = 15;
+        config.outputDirectory = outputDirectory;
+        const auto referenceArgs = GyanisScribe::Plugins::gifPaletteArguments(config, 3, 1000, frameDirectory, frameDirectory / "palette.png");
+        QProcess reference;
+        reference.setProcessChannelMode(QProcess::MergedChannels);
+        reference.start(*located, referenceArgs);
+        ASSERT_TRUE(reference.waitForStarted(5000));
+        ASSERT_TRUE(reference.waitForFinished(15000));
+        ASSERT_NE(reference.exitCode(), 0) << "替身程序这次居然成功退出了，造不出失败出口";
+        const auto referenceRaw = QString::fromUtf8(reference.readAll()).trimmed();
+        ASSERT_GT(referenceRaw.size(), 400) << "替身程序输出不够长，摘要与原文的差别验不出来：" << referenceRaw.toStdString();
+
+        GyanisScribe::Base::Logger::shutdown();
+        ASSERT_TRUE(GyanisScribe::Base::Logger::initialize(logDirectory, GyanisScribe::Base::Severity::Error).has_value());
+        const auto shutdownLog = qScopeGuard([] { GyanisScribe::Base::Logger::shutdown(); });
+
+        GyanisScribe::Plugins::FfmpegRecordingEncoder encoder;
+        const auto encoded = encoder.encode(config, frameDirectory, 3, 1000, {});
+        ASSERT_FALSE(static_cast<bool>(encoded)) << "替身程序非零退出，encode 却报成功";
+        const auto message = QString::fromStdString(encoded.error().message);
+        EXPECT_EQ(encoded.error().code, ErrorCode::InternalError);
+
+        // 界面拿到的：400 字末段摘要 + 提示去日志看全文，不该把整段原文塞进提示
+        EXPECT_TRUE(message.contains(referenceRaw.right(400))) << message.toStdString();
+        EXPECT_TRUE(message.contains(QStringLiteral("完整输出在日志里"))) << message.toStdString();
+        EXPECT_LT(message.size(), 700) << "界面摘要跟着原始输出一起变长了：" << message.toStdString();
+        EXPECT_FALSE(message.contains(QStringLiteral("ERROR:  Unrecognized command"))) << "原文首行被塞进了界面摘要：" << message.toStdString();
+
+        // 日志拿到的：完整原文（含只出现在开头的错因行）；不超限时不该有省略标记
+        QFile logFile{QString::fromStdWString((logDirectory / "GyanisScribe.log").wstring())};
+        ASSERT_TRUE(logFile.open(QIODevice::ReadOnly)) << logFile.errorString().toStdString();
+        const auto logText = QString::fromUtf8(logFile.readAll());
+        EXPECT_TRUE(logText.contains(QStringLiteral("ERROR:  Unrecognized command"))) << "日志里没有原文首行的真正错因";
+        EXPECT_TRUE(logText.contains(referenceRaw)) << "日志里留的输出不是完整原文（或首尾被截了）";
+        EXPECT_TRUE(logText.contains(QStringLiteral("GIF 调色板"))) << "日志没写清是哪一步的完整输出";
+        EXPECT_FALSE(logText.contains(QStringLiteral("中段省略"))) << "五千字的输出不该被截断";
+
+        static_cast<void>(shutdownLog);
         static_cast<void>(restore);
         std::filesystem::remove_all(scratchDirectory, ignored);
 #else

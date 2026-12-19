@@ -18,7 +18,9 @@
 #include <QPoint>
 #include <QRect>
 #include <QEventLoop>
+#include <QFileInfo>
 #include <QImage>
+#include <QStringList>
 #include <QSize>
 #include <QString>
 #include <QStandardPaths>
@@ -29,6 +31,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -401,6 +405,7 @@ namespace
         std::filesystem::path frameDirectory;         ///< 交给它的那一份帧目录（快照，不是服务的成员）
         int                   frameCount         = 0; ///< 交过去的帧数
         qint64                recordedDurationMs = 0; ///< 交过去的这一轮时长，毫秒（成品时长就按它与帧数铺开）
+        std::filesystem::path audioWav;               ///< 交过去的那一条对齐后的音轨；没声时为空
     };
 
     /**
@@ -411,11 +416,11 @@ namespace
     {
     public:
         [[nodiscard]] Expected<std::filesystem::path> encode(const RecorderConfig &, const std::filesystem::path &frameDirectory, const int frameCount,
-                                                             const qint64 recordedDurationMs, const std::filesystem::path &) override
+                                                             const qint64 recordedDurationMs, const std::filesystem::path &audioWav) override
         {
             {
                 const std::lock_guard guard{m_mutex};
-                m_calls.push_back(EncodeCall{std::this_thread::get_id(), frameDirectory, frameCount, recordedDurationMs});
+                m_calls.push_back(EncodeCall{std::this_thread::get_id(), frameDirectory, frameCount, recordedDurationMs, audioWav});
             }
 
             const auto released = m_gate.try_acquire_for(kGatePatience);
@@ -1398,4 +1403,237 @@ namespace
 
         encoder->release();
     }
+
+    /// 合成一段 16 位 PCM 立体声 48k 的 RIFF/WAVE：真实取声的产物就是这种形状
+    [[nodiscard]] std::vector<char> fakeWavBytes(const quint16 channels, const quint32 sampleRate, const std::size_t frames)
+    {
+        const auto blockAlign = static_cast<quint16>(channels * 2);
+        const auto dataBytes  = static_cast<quint32>(frames * blockAlign);
+        std::vector<char> bytes(44, 0);
+        auto put16 = [&bytes](const std::size_t at, const quint32 value)
+        {
+            bytes[at]     = static_cast<char>(value & 0xFFu);
+            bytes[at + 1] = static_cast<char>((value >> 8) & 0xFFu);
+        };
+        auto put32 = [&bytes](const std::size_t at, const quint32 value)
+        {
+            for (int i = 0; i < 4; ++i)
+            {
+                bytes[at + i] = static_cast<char>((value >> (8 * i)) & 0xFFu);
+            }
+        };
+        std::memcpy(bytes.data(), "RIFF", 4);
+        put32(4, 36u + dataBytes);
+        std::memcpy(bytes.data() + 8, "WAVEfmt ", 8);
+        put32(16, 16);
+        put16(20, 1);
+        put16(22, channels);
+        put32(24, sampleRate);
+        put32(28, sampleRate * blockAlign);
+        put16(32, blockAlign);
+        put16(34, 16);
+        std::memcpy(bytes.data() + 36, "data", 4);
+        put32(40, dataBytes);
+        for (std::size_t i = 0; i < frames * blockAlign / 2; ++i)
+        {
+            bytes.push_back(static_cast<char>(0x34));
+            bytes.push_back(static_cast<char>(0x12));
+        }
+        return bytes;
+    }
+
+    /// 真 ffmpeg 的位置：测试环境没给也没随包放，就跳过那几条要真进程的用例
+    [[nodiscard]] QString findRealFfmpegForAudioTests()
+    {
+        if (const auto located = locateFfmpeg(); located)
+        {
+            return *located;
+        }
+        return {};
+    }
+
+    /**
+     * @brief 钉住取声进程只在会话真正录制时才起：倒计时里不占声卡
+     * @details 倒计时里起进程会让用户以为还没开始录，麦克风却已经被占着；这里从注入的参数装配口数进程被起过几次。
+     *          进程用 robocopy 立即退出的假程序，只为了数调用；不需要真声卡。
+     */
+    TEST_F(RecordingServiceFixture, AudioStartsOnlyAfterTheCountdownReachesRecording)
+    {
+        StubCaptureSource       source;
+        const auto              encoder = std::make_shared<GatedRecordingEncoder>();
+        StubPlatformIntegration platform;
+        std::atomic<int>        starts{0};
+        std::mutex              seenMutex;
+        QStringList             seenPrograms;
+        const auto              builder = [&](const RecorderConfig &, const std::filesystem::path &wavFile) -> Expected<QStringList>
+        {
+            ++starts;
+            const std::lock_guard guard{seenMutex};
+            seenPrograms << QString::fromStdWString(wavFile.filename().wstring());
+            return QStringList{QStringLiteral("does-not-matter"), QStringLiteral("/R:0"), QStringLiteral("/W:0")};
+        };
+        auto locator = []() -> Expected<QString> { return QStringLiteral("C:/Windows/System32/robocopy.exe"); };
+        RecordingService service{source, encoder, platform, nullptr, 5000, locator, builder};
+
+        ASSERT_TRUE(static_cast<bool>(service.start(serviceConfig(OutputFormat::Mp4, true), 1)));
+        ASSERT_EQ(service.state(), RecordingState::Countdown);
+        spinFor(250);
+        EXPECT_EQ(service.state(), RecordingState::Countdown) << "倒计时应在 1 秒之后才走完";
+        EXPECT_EQ(starts.load(), 0) << "倒计时里就把取声进程起了：声卡被提前占用";
+
+        // 倒计时走到录制之后必须自己起第一段
+        ASSERT_TRUE(spinUntil([&] { return starts.load() == 1; })) << "录制开始后一直没起取声进程";
+        {
+            const std::lock_guard guard{seenMutex};
+            ASSERT_EQ(seenPrograms.size(), 1);
+            EXPECT_EQ(seenPrograms.front(), QStringLiteral("audio_0.wav"));
+        }
+        service.pause();
+        spinFor(150);
+        EXPECT_EQ(starts.load(), 1) << "倒计时那一次不算，录制开始只该起一段";
+        ASSERT_TRUE(static_cast<bool>(service.cancel()));
+    }
+
+    /**
+     * @brief 钉住暂停停取、恢复续取：暂停时收掉当前段，恢复后另起下一段并继续同一个录制时间轴
+     * @details 取声进程用真 ffmpeg 的测试信号源（无设备依赖、按实时速率写 wav），从注入的参数装配口喂进去；
+     *          不需要真实声卡。检查段名与合并后的音轨长度同录制时长对齐（暂停不占时长）。
+     */
+    TEST_F(RecordingServiceFixture, PauseStopsAudioAndResumeStartsTheNextSegmentAligned)
+    {
+        const auto ffmpeg = findRealFfmpegForAudioTests();
+        if (ffmpeg.isEmpty())
+        {
+            GTEST_SKIP() << "找不到 ffmpeg：这一条要按实时速率写 wav 的真进程";
+        }
+
+        StubCaptureSource       source;
+        const auto              encoder = std::make_shared<GatedRecordingEncoder>();
+        StubPlatformIntegration platform;
+        std::atomic<int>        starts{0};
+        std::mutex              seenMutex;
+        QStringList             seenPrograms;
+        const auto              builder = [&](const RecorderConfig &, const std::filesystem::path &wavFile) -> Expected<QStringList>
+        {
+            ++starts;
+            {
+                const std::lock_guard guard{seenMutex};
+                seenPrograms << QString::fromStdWString(wavFile.filename().wstring());
+            }
+            return QStringList{QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"), QStringLiteral("error"), QStringLiteral("-y"),
+                               QStringLiteral("-re"), QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"), QStringLiteral("anullsrc=r=48000:cl=stereo"),
+                               QStringLiteral("-acodec"), QStringLiteral("pcm_s16le"), QStringLiteral("-ar"), QStringLiteral("48000"), QStringLiteral("-ac"), QStringLiteral("2"),
+                               QString::fromStdWString(wavFile.wstring())};
+        };
+        auto             locator = [ffmpeg]() -> Expected<QString> { return ffmpeg; };
+        RecordingService service{source, encoder, platform, nullptr, 5000, locator, builder};
+
+        ASSERT_TRUE(static_cast<bool>(service.start(serviceConfig(OutputFormat::Mp4, true), 0)));
+        ASSERT_TRUE(spinUntil([&] { return starts.load() == 1; })) << "录制一开始没起第一段取声";
+        // 给真进程一点时间按实时速率写出可读的 wav 头与数据
+        spinFor(450);
+        service.pause();
+        EXPECT_EQ(service.state(), RecordingState::Paused);
+        spinFor(150);
+        // 暂停中不应再起新的取声进程
+        EXPECT_EQ(starts.load(), 1) << "暂停之后又多起了一段取声";
+
+        spinFor(350);
+        service.resume();
+        EXPECT_EQ(service.state(), RecordingState::Recording);
+        ASSERT_TRUE(spinUntil([&] { return starts.load() == 2; })) << "恢复之后没起下一段取声";
+        spinFor(450);
+        ASSERT_TRUE(static_cast<bool>(service.stop()));
+
+        ASSERT_TRUE(spinUntil([&] { return encoder->callCount() == 1; }));
+        const auto call = encoder->callAt(0);
+        EXPECT_EQ(service.audioOutcome(), AudioCaptureOutcome::Captured) << "两段都正常收尾时导出应带着对齐后的音轨";
+        ASSERT_FALSE(call.audioWav.empty()) << "编码器没拿到合并后的音轨";
+        EXPECT_EQ(call.audioWav.filename(), std::filesystem::path{"audio.wav"});
+        EXPECT_EQ(call.audioWav.parent_path(), call.frameDirectory) << "合并后的音轨要放进这一轮的帧目录，编码完按同一处清理";
+        const auto alignedBytes = std::filesystem::file_size(call.audioWav);
+        // 48k 立体声 16 位：每毫秒 192 字节；音轨长度必须按录制时长（不含暂停）铺，而不是墙钟
+        const auto expectedAudioBytes = 44u + static_cast<std::uintmax_t>(call.recordedDurationMs) * 48000u / 1000u * 4u;
+        EXPECT_NEAR(static_cast<double>(alignedBytes), static_cast<double>(expectedAudioBytes), 4.0)
+                << "音轨长度与录制时长不一致：合并时没按单调时钟偏移对齐 recordedMs=" << call.recordedDurationMs;
+
+        {
+            const std::lock_guard guard{seenMutex};
+            ASSERT_EQ(seenPrograms.size(), 2);
+            EXPECT_EQ(seenPrograms.at(0), QStringLiteral("audio_0.wav"));
+            EXPECT_EQ(seenPrograms.at(1), QStringLiteral("audio_1.wav"));
+        }
+        encoder->release();
+    }
+
+    /**
+     * @brief 钉住「残余 wav 但进程非零退出」不能算取到了声
+     * @details 坏设备或假程序会先写出几十 KB 合法形状的 wav 再非零退出；只按文件大小判会把杂音当声音，
+     *          必须看 NormalExit 且退出码为 0。这里用 robocopy 把预置的一段 wav 复制到约定路径并以 1 退出。
+     */
+    TEST_F(RecordingServiceFixture, NonZeroExitWithLeftoverWavFailsTheAudioAndDropsTheSilentProduct)
+    {
+        const auto robocopy = QStringLiteral("C:/Windows/System32/robocopy.exe");
+        if (!QFileInfo::exists(robocopy))
+        {
+            GTEST_SKIP() << "没有 robocopy.exe，跳过残余 wav 的假取声程序";
+        }
+        const auto      sourceDir = processScratchRoot("GyanisScribe-FakeAudioSource");
+        std::error_code ignored;
+        std::filesystem::remove_all(sourceDir, ignored);
+        std::filesystem::create_directories(sourceDir);
+        {
+            const auto    bytes = fakeWavBytes(1, 1000, 100);
+            std::ofstream out{sourceDir / "audio_0.wav", std::ios::binary | std::ios::trunc};
+            out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        }
+        std::mutex            seenMutex;
+        std::filesystem::path seenSegment;
+        const auto            builder = [&](const RecorderConfig &, const std::filesystem::path &wavFile) -> Expected<QStringList>
+        {
+            {
+                const std::lock_guard guard{seenMutex};
+                seenSegment = wavFile;
+            }
+            // robocopy <源目录> <目标目录> <文件名>：复制到 wavFile 同名的目标后以 1 退出（robocopy 的「已复制」约定）
+            return QStringList{QString::fromStdWString(sourceDir.wstring()), QString::fromStdWString(wavFile.parent_path().wstring()),
+                               QString::fromStdWString(wavFile.filename().wstring()), QStringLiteral("/R:0"), QStringLiteral("/W:0"), QStringLiteral("/NJH"),
+                               QStringLiteral("/NJS"), QStringLiteral("/NP"), QStringLiteral("/NS"), QStringLiteral("/NC")};
+        };
+        auto locator = [robocopy]() -> Expected<QString> { return robocopy; };
+
+        StubCaptureSource       source;
+        const auto              encoder = std::make_shared<GatedRecordingEncoder>();
+        StubPlatformIntegration platform;
+        RecordingService        service{source, encoder, platform, nullptr, 5000, locator, builder};
+
+        ASSERT_TRUE(static_cast<bool>(service.start(serviceConfig(OutputFormat::Mp4, true), 0)));
+        // 等假程序确实把残余 wav 写出来并退出（非零），再停：这才测到「有 wav 但退出码不对」
+        ASSERT_TRUE(spinUntil([&]
+                              {
+                                  std::error_code error;
+                                  std::lock_guard guard{seenMutex};
+                                  return !seenSegment.empty() && std::filesystem::exists(seenSegment, error) &&
+                                         std::filesystem::file_size(seenSegment, error) > 44 && !error;
+                              }))
+                << "假取声程序没留下残余 wav，这一条测不到目标路径";
+        spinFor(150);
+
+        ASSERT_TRUE(static_cast<bool>(service.stop()));
+        ASSERT_TRUE(spinUntil([&] { return encoder->callCount() == 1; }));
+        const auto call = encoder->callAt(0);
+        EXPECT_EQ(service.audioOutcome(), AudioCaptureOutcome::Failed) << "非零退出留下的残余 wav 被当成了取到的声";
+        EXPECT_TRUE(call.audioWav.empty()) << "失败时不应交一条音轨给编码器";
+        EXPECT_GT(call.frameCount, 0) << "取声失败不该把画面也丢了，成品按无声交回";
+        {
+            std::error_code       error;
+            const std::lock_guard guard{seenMutex};
+            EXPECT_FALSE(std::filesystem::exists(seenSegment, error)) << "残余的段 wav 应当被清掉";
+            EXPECT_FALSE(std::filesystem::exists(call.frameDirectory / "audio.wav", error)) << "失败时不应留下合并后的音轨";
+        }
+        std::filesystem::remove_all(sourceDir, ignored);
+        encoder->release();
+    }
+
 } // namespace
+

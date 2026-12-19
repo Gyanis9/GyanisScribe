@@ -67,17 +67,36 @@ namespace GyanisScribe::Plugins
         return devices;
     }
 
-    FfmpegAudioDeviceEnumerator::FfmpegAudioDeviceEnumerator(QObject *parent) : QObject(parent)
+    FfmpegAudioDeviceEnumerator::FfmpegAudioDeviceEnumerator(QObject *parent, Locator locator) : QObject(parent), m_locator(std::move(locator))
     {
     }
 
     FfmpegAudioDeviceEnumerator::~FfmpegAudioDeviceEnumerator()
     {
-        if (m_process != nullptr && m_process->state() != QProcess::NotRunning)
+        dropProcess();
+    }
+
+    void FfmpegAudioDeviceEnumerator::dropProcess()
+    {
+        // 先断信号再收进程：被杀掉的那一个随后回来的 finished 不能落到已经结束的这一轮上
+        if (m_process == nullptr)
+        {
+            return;
+        }
+        m_process->disconnect(this);
+        if (m_process->state() != QProcess::NotRunning)
         {
             m_process->kill();
             m_process->waitForFinished(1000);
         }
+        m_process.reset();
+    }
+
+    void FfmpegAudioDeviceEnumerator::failCurrent(const Base::Error &error)
+    {
+        dropProcess();
+        m_busy = false;
+        emit failed(error);
     }
 
     void FfmpegAudioDeviceEnumerator::refresh()
@@ -87,39 +106,52 @@ namespace GyanisScribe::Plugins
         {
             return;
         }
+        dropProcess();
 
-        const auto program = locateFfmpeg();
+        const auto program = m_locator ? m_locator() : locateFfmpeg();
         if (!program)
         {
             emit failed(program.error());
             return;
         }
 
-        m_process = std::make_unique<QProcess>();
-        m_busy    = true;
+        auto       process = std::make_unique<QProcess>();
+        QProcess  *raw     = process.get();
         // 这份输出就是判据本身，退出码不算：dummy 这个"输入"注定打不开，ffmpeg 一定以非零退出
-        m_process->setProcessChannelMode(QProcess::MergedChannels);
-        QObject::connect(m_process.get(), &QProcess::finished, this, [this] { handleFinished(); });
-        QObject::connect(m_process.get(), &QProcess::errorOccurred, this,
-                         [this](QProcess::ProcessError)
+        process->setProcessChannelMode(QProcess::MergedChannels);
+        QObject::connect(raw, &QProcess::finished, this, [this, raw]
                          {
-                             m_busy = false;
-                             emit failed(GyanisScribe::Base::Error{.code    = GyanisScribe::Base::ErrorCode::InternalError,
+                             if (!m_busy || m_process.get() != raw)
+                             {
+                                 return;
+                             }
+                             handleFinished();
+                         });
+        QObject::connect(raw, &QProcess::errorOccurred, this, [this, raw](QProcess::ProcessError)
+                         {
+                             if (!m_busy || m_process.get() != raw)
+                             {
+                                 return;
+                             }
+                             failCurrent(GyanisScribe::Base::Error{.code    = GyanisScribe::Base::ErrorCode::InternalError,
                                                                    .message = GyanisScribe::Base::uiTextUtf8("列音频设备的那一步起不动 ffmpeg。请确认它还能运行，或重新安装")});
                          });
-        m_process->start(*program, {QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"), QStringLiteral("info"), QStringLiteral("-f"), QStringLiteral("dshow"),
-                                    QStringLiteral("-list_devices"), QStringLiteral("true"), QStringLiteral("-i"), QStringLiteral("dummy")});
+        m_process = std::move(process);
+        m_busy    = true;
+        raw->start(*program, {QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"), QStringLiteral("info"), QStringLiteral("-f"), QStringLiteral("dshow"),
+                              QStringLiteral("-list_devices"), QStringLiteral("true"), QStringLiteral("-i"), QStringLiteral("dummy")});
     }
 
     void FfmpegAudioDeviceEnumerator::handleFinished()
     {
-        m_busy = false;
-        if (m_process == nullptr)
+        if (!m_busy || m_process == nullptr)
         {
             return;
         }
-
+        // 先收这一轮的身份再报结果：回调里若有人立刻 refresh，新一轮不会被这里随后清掉 busy
         const auto output = QString::fromUtf8(m_process->readAll());
+        dropProcess();
+        m_busy = false;
         // 空清单不当成「这台机没有设备」交回界面：判据在 audioDevicesFromListing 那一条里
         const auto parsed = audioDevicesFromListing(output);
         if (!parsed)

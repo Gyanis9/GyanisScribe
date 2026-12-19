@@ -1,4 +1,5 @@
 #include "Plugins/Recording/FfmpegCommand.h"
+#include "Core/Record/AudioTimeline.h"
 #include "Core/Record/RecorderConfig.h"
 #include "Core/Record/RecordingSession.h"
 #include "Core/Record/RecordingSinks.h"
@@ -22,7 +23,10 @@
 #include <QtGlobal>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <iterator>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -915,3 +919,233 @@ TEST(RecordingFfmpeg, ArgumentsKeepNonLocalCodePagePathCharacters)
     EXPECT_TRUE(arguments.value(4).startsWith(expectedDir)) << arguments.value(4).toStdString();
     EXPECT_EQ(arguments.last(), expectedFile) << arguments.last().toStdString();
 }
+
+namespace
+{
+    std::filesystem::path audioTimelineScratchDir(const QString &stem)
+    {
+        const auto dir = std::filesystem::temp_directory_path() /
+                         std::format("{}-{}-{}", stem.toStdString(), QCoreApplication::applicationPid(),
+                                     QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
+        std::filesystem::create_directories(dir);
+        return dir;
+    }
+
+    /// 合成一段 16 位 PCM 的 RIFF/WAVE：样本已按声道交错排好
+    std::vector<char> pcmWavBytes(const quint16 channels, const quint32 sampleRate, const std::vector<quint16> &samples)
+    {
+        const auto blockAlign = static_cast<quint16>(channels * 2);
+        const auto dataBytes  = static_cast<quint32>(samples.size() * 2);
+        std::vector<char> bytes(44, 0);
+        auto put16 = [&bytes](const std::size_t at, const quint32 value)
+        {
+            bytes[at]     = static_cast<char>(value & 0xFFu);
+            bytes[at + 1] = static_cast<char>((value >> 8) & 0xFFu);
+        };
+        auto put32 = [&bytes](const std::size_t at, const quint32 value)
+        {
+            for (int i = 0; i < 4; ++i)
+            {
+                bytes[at + i] = static_cast<char>((value >> (8 * i)) & 0xFFu);
+            }
+        };
+        std::memcpy(bytes.data(), "RIFF", 4);
+        put32(4, 36u + dataBytes);
+        std::memcpy(bytes.data() + 8, "WAVEfmt ", 8);
+        put32(16, 16);
+        put16(20, 1);
+        put16(22, channels);
+        put32(24, sampleRate);
+        put32(28, sampleRate * blockAlign);
+        put16(32, blockAlign);
+        put16(34, 16);
+        std::memcpy(bytes.data() + 36, "data", 4);
+        put32(40, dataBytes);
+        for (const auto sample: samples)
+        {
+            bytes.push_back(static_cast<char>(sample & 0xFFu));
+            bytes.push_back(static_cast<char>((sample >> 8) & 0xFFu));
+        }
+        return bytes;
+    }
+
+    void writeBytes(const std::filesystem::path &path, const std::vector<char> &bytes)
+    {
+        std::ofstream out{path, std::ios::binary | std::ios::trunc};
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+
+    std::vector<char> readBytes(const std::filesystem::path &path)
+    {
+        std::ifstream in{path, std::ios::binary};
+        return std::vector<char>{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+    }
+
+    std::string chunkTag(const std::vector<char> &bytes, const std::size_t at)
+    {
+        return at + 4 <= bytes.size() ? std::string{bytes.data() + at, 4} : std::string{};
+    }
+
+    quint32 le32(const std::vector<char> &bytes, const std::size_t at)
+    {
+        quint32 value = 0;
+        for (int i = 0; i < 4 && at + i < bytes.size(); ++i)
+        {
+            value |= static_cast<quint32>(static_cast<unsigned char>(bytes[at + i])) << (8 * i);
+        }
+        return value;
+    }
+
+    quint16 le16(const std::vector<char> &bytes, const std::size_t at)
+    {
+        if (at + 1 >= bytes.size())
+        {
+            return 0;
+        }
+        return static_cast<quint16>(static_cast<unsigned char>(bytes[at]) | (static_cast<unsigned char>(bytes[at + 1]) << 8));
+    }
+} // namespace
+
+/**
+ * @brief 取声各段按单调时钟偏移对齐进同一条 16 位 PCM 时间轴
+ * @details 录屏暂停再恢复会得到两段独立 wav：暂停那段既没有视频帧也不该有声音。
+ *          合并时按偏移把第二段放到录制时间轴上，段首与段尾空出来的部分补静音，
+ *          最终长度只由录制时长（不含暂停）决定。输入乱序也应按时间排好。
+ */
+TEST(AudioTimeline, GapsAndPauseAreFilledWithSilenceAndLengthFollowsRecordedDuration)
+{
+    const auto dir = audioTimelineScratchDir(QStringLiteral("GyanisScribe-AudioTimeline-align"));
+    const auto first  = dir / "audio_0.wav";
+    const auto second = dir / "audio_1.wav";
+    const auto out    = dir / "audio.wav";
+    // 1000 Hz 单声道：1 毫秒正好一个 16 位样本（2 字节），偏移可以按样本数直接核对
+    writeBytes(first, pcmWavBytes(1, 1000, {0x1111, 0x1111, 0x1111, 0x1111}));
+    writeBytes(second, pcmWavBytes(1, 1000, {0x2222, 0x2222}));
+
+    const auto written = GyanisScribe::Core::writeAlignedAudio(
+        {GyanisScribe::Core::AudioSegment{second, 10}, GyanisScribe::Core::AudioSegment{first, 0}}, 20, out);
+    ASSERT_TRUE(static_cast<bool>(written)) << written.error().message;
+
+    const auto bytes = readBytes(out);
+    ASSERT_EQ(bytes.size(), 44u + 20u * 2u);
+    EXPECT_EQ(chunkTag(bytes, 0), std::string("RIFF"));
+    EXPECT_EQ(chunkTag(bytes, 8), std::string("WAVE"));
+    EXPECT_EQ(le32(bytes, 4), 36u + 40u);
+    EXPECT_EQ(le32(bytes, 40), 40u);
+    EXPECT_EQ(le16(bytes, 20), 1) << "输出必须是 PCM";
+    EXPECT_EQ(le16(bytes, 22), 1);
+    EXPECT_EQ(le32(bytes, 24), 1000u);
+    EXPECT_EQ(le16(bytes, 34), 16);
+    for (std::size_t i = 0; i < 20; ++i)
+    {
+        const auto expected = i < 4 ? 0x1111 : (i == 10 || i == 11 ? 0x2222 : 0);
+        EXPECT_EQ(le16(bytes, 44 + i * 2), expected) << "样本 " << i;
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+}
+
+/**
+ * @brief 段首超到下一段起点之外的部分截掉，尾部不足录制时长的部分补静音
+ * @details 取声收尾时进程会多吐一小段缓冲（实测比视频长），直接拼会把下一段的声音顶后；
+ *          最后一句话没覆盖到的录制尾巴也必须是静音而不是让 wav 比视频短。
+ */
+TEST(AudioTimeline, LaterSegmentIsCutAtTheNextStartAndTheTailIsPadded)
+{
+    const auto dir = audioTimelineScratchDir(QStringLiteral("GyanisScribe-AudioTimeline-cut"));
+    const auto first  = dir / "first.wav";
+    const auto second = dir / "second.wav";
+    const auto out    = dir / "aligned.wav";
+    std::vector<quint16> longData;
+    for (int i = 0; i < 20; ++i)
+    {
+        longData.push_back(static_cast<quint16>(0x1000 + i));
+    }
+    writeBytes(first, pcmWavBytes(1, 1000, longData));
+    writeBytes(second, pcmWavBytes(1, 1000, {0x2222, 0x2222}));
+
+    const auto written = GyanisScribe::Core::writeAlignedAudio(
+        {GyanisScribe::Core::AudioSegment{first, 0}, GyanisScribe::Core::AudioSegment{second, 8}}, 12, out);
+    ASSERT_TRUE(static_cast<bool>(written)) << written.error().message;
+
+    const auto bytes = readBytes(out);
+    ASSERT_EQ(bytes.size(), 44u + 12u * 2u);
+    for (std::size_t i = 0; i < 12; ++i)
+    {
+        const auto expected = i < 8 ? static_cast<quint16>(0x1000 + i) : (i < 10 ? 0x2222 : 0);
+        EXPECT_EQ(le16(bytes, 44 + i * 2), expected) << "样本 " << i;
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+}
+
+/**
+ * @brief 段数据比头里声明的短时按文件实际字节读，不把越界部分当声音
+ * @details 被强杀的 ffmpeg 留下的 data 长度可能没写实（0 或 0xFFFFFFFF）；读的时候只能信文件里真有的。
+ */
+TEST(AudioTimeline, TrustsTheBytesActuallyPresentWhenTheDataChunkIsOverstated)
+{
+    const auto dir = audioTimelineScratchDir(QStringLiteral("GyanisScribe-AudioTimeline-short"));
+    const auto seg = dir / "cut.wav";
+    const auto out = dir / "aligned.wav";
+    auto bytes = pcmWavBytes(1, 1000, {0x3333, 0x3333, 0x3333});
+    const auto fullSize = static_cast<quint32>(36u + 6u);
+    // 只留两样本（4 字节）的文件，头里却写着三样本；总长仍按 5 毫秒来
+    bytes.resize(44 + 4);
+    bytes[4] = static_cast<char>(fullSize & 0xFF);
+    writeBytes(seg, bytes);
+
+    const auto written = GyanisScribe::Core::writeAlignedAudio({GyanisScribe::Core::AudioSegment{seg, 0}}, 5, out);
+    ASSERT_TRUE(static_cast<bool>(written)) << written.error().message;
+    const auto aligned = readBytes(out);
+    ASSERT_EQ(aligned.size(), 44u + 5u * 2u);
+    EXPECT_EQ(le16(aligned, 44), 0x3333);
+    EXPECT_EQ(le16(aligned, 46), 0x3333);
+    EXPECT_EQ(le16(aligned, 48), 0);
+    EXPECT_EQ(le16(aligned, 50), 0);
+    EXPECT_EQ(le16(aligned, 52), 0);
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+}
+
+/**
+ * @brief 坏输入明确报错且不留下半截输出：空表、打不开、不是 wav、格式不一致、时长越界
+ */
+TEST(AudioTimeline, RejectsBadSegmentsAndLeavesNoOutputBehind)
+{
+    using GyanisScribe::Core::AudioSegment;
+    using GyanisScribe::Core::writeAlignedAudio;
+
+    const auto dir = audioTimelineScratchDir(QStringLiteral("GyanisScribe-AudioTimeline-reject"));
+    const auto good = dir / "good.wav";
+    const auto stereo = dir / "stereo.wav";
+    const auto garbage = dir / "garbage.wav";
+    const auto out = dir / "aligned.wav";
+    writeBytes(good, pcmWavBytes(1, 1000, {0x1111, 0x1111}));
+    writeBytes(stereo, pcmWavBytes(2, 1000, {0x1111, 0x1111, 0x1111, 0x1111}));
+    writeBytes(garbage, {'n', 'o', 't', ' ', 'a', ' ', 'w', 'a', 'v', 'e'});
+
+    const auto expectRejected = [&](const std::vector<AudioSegment> &segments, const qint64 durationMs, const char *what)
+    {
+        std::ofstream stale{out, std::ios::binary | std::ios::trunc};
+        stale << "old";
+        stale.close();
+        const auto result = writeAlignedAudio(segments, durationMs, out);
+        EXPECT_FALSE(static_cast<bool>(result)) << what;
+        if (!result)
+        {
+            EXPECT_EQ(result.error().code, GyanisScribe::Base::ErrorCode::InvalidArgument) << what;
+            EXPECT_FALSE(result.error().message.empty()) << what;
+        }
+        EXPECT_FALSE(std::filesystem::exists(out)) << what;
+    };
+
+    expectRejected({}, 10, "空段表");
+    expectRejected({AudioSegment{dir / "missing.wav", 0}}, 10, "段文件不存在");
+    expectRejected({AudioSegment{garbage, 0}}, 10, "不是 RIFF/WAVE");
+    expectRejected({AudioSegment{good, 0}, AudioSegment{stereo, 2}}, 10, "声道数不一致");
+    expectRejected({AudioSegment{good, 0}}, 3000000000LL, "总字节超出 wav 长度字段");
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+}
+

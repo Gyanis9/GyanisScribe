@@ -11,6 +11,7 @@
 
 #include "Core/Capture/IScreenCaptureSource.h"
 #include "Platform/IPlatformIntegration.h"
+#include "Core/Record/AudioTimeline.h"
 #include "Core/Record/IRecordingEncoder.h"
 #include "Core/Record/RecorderConfig.h"
 #include "Core/Record/RecordingSession.h"
@@ -22,8 +23,10 @@
 #include <QPoint>
 #include <QObject>
 #include <QSize>
+#include <QStringList>
 #include <QTimer>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -82,6 +85,11 @@ namespace GyanisScribe::Plugins
         Q_OBJECT
 
     public:
+        /// 找取声程序的步骤：默认 locateFfmpeg()，用例注入替身程序后不依赖真 ffmpeg 与真声卡
+        using AudioProgramLocator = std::function<Base::Expected<QString>()>;
+        /// 拼一段取声命令的步骤：默认 audioCaptureArguments(mic, sys, wavFile)
+        using AudioArgumentsBuilder = std::function<Base::Expected<QStringList>(const Core::RecorderConfig &config, const std::filesystem::path &wavFile)>;
+
         /**
          * @brief 建服务
          * @param source 抓帧来源，所有权在宿主
@@ -89,9 +97,12 @@ namespace GyanisScribe::Plugins
          * @param integration 平台集成，用来问「录的这扇窗在屏幕上的哪儿」，所有权在宿主
          * @param parent Qt 父对象
          * @param encodeShutdownWaitMs 析构时等手上编码的总预算，毫秒；到点记 warning 并返回
+         * @param locateAudioProgram 找取声程序的替身；空表示用 locateFfmpeg()
+         * @param buildAudioArguments 拼取声参数的替身；空表示用 audioCaptureArguments()
          */
         RecordingService(Core::IScreenCaptureSource &source, std::shared_ptr<Core::IRecordingEncoder> encoder, Platform::IPlatformIntegration &integration,
-                         QObject *parent = nullptr, int encodeShutdownWaitMs = 5000);
+                         QObject *parent = nullptr, int encodeShutdownWaitMs = 5000, AudioProgramLocator locateAudioProgram = {},
+                         AudioArgumentsBuilder buildAudioArguments = {});
 
         /**
          * @brief 析构：收掉还在跑的取声进程，并在预算内等手上的编码
@@ -199,7 +210,7 @@ namespace GyanisScribe::Plugins
         void overlayCursorHighlight(Base::CapturedImage &frame, const QPoint &frameGlobalOriginLogical);
 
         /**
-         * @brief 起取声进程（一路或两路）
+         * @brief 起一段取声进程（一路或两路），段起点按录制虚拟时间记下
          * @return 成功返回空载荷；起不动时返回原因，本轮录屏就地拒绝开始
          * @details 宁可在开始时拒绝，也不要在结束时交出一个安静的成品。等 started 是有界的
          *          （几秒），设备被别的程序独占时 ffmpeg 会立刻退掉。
@@ -207,12 +218,24 @@ namespace GyanisScribe::Plugins
         [[nodiscard]] Base::Expected<void> startAudioCapture();
 
         /**
-         * @brief 收尾取声进程
-         * @return 取到声时返回 wav 路径，否则返回空路径
-         * @details 用 stdin 里一个 q 让 ffmpeg 正常收尾（它自己写 wav 的长度头），
-         *          强杀会留下一个头信息不对的 wav。
+         * @brief 收尾当前取声段：进程须正常退出且退出码为 0、wav 里有采样才算有效段
+         * @details 暂停、停止、取消都走这里，所以暂停时进程立刻收尾、不再占用声卡；
+         *          用 stdin 里一个 q 让 ffmpeg 正常收尾（它自己写 wav 的长度头）。
          */
-        [[nodiscard]] std::filesystem::path finishAudioCapture();
+        void stopAudioSegment();
+
+        /**
+         * @brief 收尾当前段并把各有效段按录制虚拟时间合并成一条对齐成品时长的 wav
+         * @param recordedDurationMs 这一轮录了多久，毫秒（不含倒计时与暂停）
+         * @return 合并成功返回对齐后的 wav 路径；没有可交的音频返回空路径，取声结果置为 Failed
+         */
+        [[nodiscard]] std::filesystem::path finishAudioCapture(qint64 recordedDurationMs);
+
+        /// 丢掉本轮取声：停进程、删各段与合并文件，并把「本轮要取声」复位
+        void discardAudioCapture();
+
+        /// 删掉已完成的各段 wav 并清表
+        void removeAudioSegments();
 
         /// 一次编码的结果：成品路径，或原因
         using EncodeOutcome = Base::Expected<std::filesystem::path>;
@@ -260,9 +283,16 @@ namespace GyanisScribe::Plugins
         std::unique_ptr<QProcess>                m_audio;                                            ///< 取声进程，空表示本轮不取声
         Core::RecorderConfig                     m_config;                                           ///< 本轮参数
         std::filesystem::path                    m_frameDirectory;                                   ///< 本轮临时帧目录
-        std::filesystem::path                    m_audioWav;                                         ///< 本轮取声落在哪份 wav 上
+        std::filesystem::path                    m_audioWav;                                         ///< 本轮对齐合并后交给编码器的 wav；空表示没有音轨
+        std::filesystem::path                    m_audioSegmentWav;                                  ///< 正在取的那一段 wav 路径
+        std::vector<Core::AudioSegment>          m_audioSegments;                                    ///< 已经收好、等待合并的各段及其在录制时间轴上的偏移
+        int                                      m_audioSegmentCount = 0;                            ///< 本轮已经起过几段取声（给分段文件编号）
+        qint64                                   m_audioSegmentOffsetMs = 0;                         ///< 当前段起点在录制虚拟时间上的偏移
+        bool                                     m_audioRequested = false;                           ///< 本轮既选了设备、容器又带得了音轨
         QSize                                    m_frameSize;                                        ///< 本轮第一张落下的帧的物理尺寸，成品进历史按它记，start 时清空
         AudioCaptureOutcome                      m_audioOutcome = AudioCaptureOutcome::NotRequested; ///< 取声结果，stop 之后读
+        AudioProgramLocator                      m_locateAudioProgram;                               ///< 找取声程序，空表示 locateFfmpeg()
+        AudioArgumentsBuilder                    m_buildAudioArguments;                              ///< 拼取声参数，空表示 audioCaptureArguments()
         std::vector<QFuture<EncodeOutcome>>      m_runningEncodes;                                   ///< 还在编码的那几份，析构前要等完
         /// 还在回接的那几份：watcher 挂在本对象下随它一起析构，析构前要先拆线再等编码（与 RecognitionRunner 同一条理由）
         std::vector<QFutureWatcher<EncodeOutcome> *> m_runningDeliveries;

@@ -167,3 +167,52 @@ TEST_F(FfmpegAudioDevicesEndToEndFixture, ListsThisMachineDevicesWithTheFfmpegTh
     EXPECT_TRUE(std::any_of(listed.begin(), listed.end(), [](const AudioInputDevice &device) { return !device.alternativeName.isEmpty(); }))
             << "全表都没有稳定标识，取声就只能按友好名匹配——换台机器或换个驱动就对不上号";
 }
+
+/// 列设备那一步根本起不来：必须只报一次失败并释放「正在列」的状态，不能既报错又等一个永远不来的 finished
+TEST_F(FfmpegAudioDevicesEndToEndFixture, MissingProgramFailsOnceAndReleasesTheEnumerator)
+{
+    FfmpegAudioDeviceEnumerator enumerator{nullptr,
+                                              []() -> GyanisScribe::Base::Expected<QString>
+                                              {
+                                                  return QDir::tempPath() +
+                                                         QStringLiteral("/no-such-ffmpeg-%1.exe").arg(QCoreApplication::applicationPid());
+                                              }};
+    int                         updatedCount = 0;
+    int                         failedCount  = 0;
+    GyanisScribe::Base::Error lastFailure;
+    QObject::connect(&enumerator, &FfmpegAudioDeviceEnumerator::updated, [&updatedCount](const QVector<AudioInputDevice> &) { ++updatedCount; });
+    QObject::connect(&enumerator, &FfmpegAudioDeviceEnumerator::failed,
+                     [&failedCount, &lastFailure](const GyanisScribe::Base::Error &error)
+                     {
+                         ++failedCount;
+                         lastFailure = error;
+                     });
+
+    enumerator.refresh();
+    const QDeadlineTimer deadline{kWaitMilliseconds};
+    while (failedCount == 0 && !deadline.hasExpired())
+    {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    ASSERT_EQ(failedCount, 1) << lastFailure.message;
+    EXPECT_EQ(updatedCount, 0);
+    EXPECT_EQ(lastFailure.code, ErrorCode::InternalError);
+    EXPECT_NE(lastFailure.message.find("ffmpeg"), std::string::npos) << lastFailure.message;
+
+    // 起不来时 QProcess 的 errorOccurred 与 finished 可能都到：多报一次或把 busy 留死都算这里没修好
+    const QDeadlineTimer settle{kWaitMilliseconds};
+    while (!settle.hasExpired())
+    {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    EXPECT_EQ(failedCount, 1);
+    EXPECT_EQ(updatedCount, 0);
+
+    enumerator.refresh();
+    const QDeadlineTimer second{kWaitMilliseconds};
+    while (failedCount < 2 && !second.hasExpired())
+    {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    EXPECT_EQ(failedCount, 2) << "上一次起不来之后 busy 没复位，再点一次刷新就永远没回话";
+}

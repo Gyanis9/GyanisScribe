@@ -28,6 +28,24 @@ namespace
         return trimmed.right(400).toStdString();
     }
 
+    /// 一条失败日志里最多带多少字符的 ffmpeg 原文：首行（真正的错因）常在开头，末字面在主位，两头都留
+    constexpr qsizetype kMaximumLoggedOutputChars = 65536;
+
+    /// 日志用的完整输出：保留原样的首尾，中段超限时省略并写明省了多少，免得一屏日志把磁盘吃满
+    QString loggedOutputOf(const QString &text)
+    {
+        const auto trimmed = text.trimmed();
+        if (trimmed.size() <= kMaximumLoggedOutputChars)
+        {
+            return trimmed;
+        }
+        const auto head = kMaximumLoggedOutputChars / 2;
+        const auto tail = kMaximumLoggedOutputChars - head;
+        return QString::fromStdString(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("{}…（中段省略 {} 字符）…{}"),
+                                                                   trimmed.left(head).toStdString(), trimmed.size() - head - tail,
+                                                                   trimmed.right(tail).toStdString()));
+    }
+
     /// 一个候选编码器的探测上限，毫秒：本机实测最慢的一档 1.6 秒（缺硬件运行库的那一类要等它自己失败），
     /// 15 秒是留给磁盘冷启动的余量
     constexpr int kEncoderProbeTimeoutMs = 15000;
@@ -238,9 +256,13 @@ namespace GyanisScribe::Plugins
 
         if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
         {
-            const auto output  = tailOf(QString::fromUtf8(process.readAll()));
+            const auto raw     = QString::fromUtf8(process.readAll());
+            const auto output  = tailOf(raw);
             const auto message = GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("{} 失败（退出码 {}）：{}。完整输出在日志里，也可以手动执行一遍同样的命令看细节"),
                                                               std::string{stepName}, process.exitCode(), output);
+            // 界面只拿得下末段摘要，首行那份真正的错因得留在日志里，排障时才能看到整段原文
+            Base::Logger::error(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("{} 的完整输出（最多 {} 字符）：\n{}"), std::string{stepName},
+                                                               kMaximumLoggedOutputChars, loggedOutputOf(raw).toStdString()));
             Base::Logger::error(message);
             return std::unexpected(Base::Error{Base::ErrorCode::InternalError, message});
         }

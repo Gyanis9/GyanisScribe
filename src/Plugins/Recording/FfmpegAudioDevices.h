@@ -15,6 +15,7 @@
 #include <QString>
 #include <QVector>
 
+#include <functional>
 #include <memory>
 
 class QProcess;
@@ -63,11 +64,15 @@ namespace GyanisScribe::Plugins
         Q_OBJECT
 
     public:
+        /// 找 ffmpeg 的那一步：默认走 locateFfmpeg()，用例注入了替身路径就能确定地走到失败出口
+        using Locator = std::function<Base::Expected<QString>()>;
+
         /**
          * @brief 建枚举器
          * @param parent QObject 父对象，默认无
+         * @param locator 找 ffmpeg 的步骤；空表示用 locateFfmpeg()
          */
-        explicit FfmpegAudioDeviceEnumerator(QObject *parent = nullptr);
+        explicit FfmpegAudioDeviceEnumerator(QObject *parent = nullptr, Locator locator = {});
 
         /**
          * @brief 析构：收掉还在跑的 ffmpeg
@@ -100,8 +105,15 @@ namespace GyanisScribe::Plugins
         /// 进程收尾：按输出解析，退出码在这里不作判据
         void handleFinished();
 
-        std::unique_ptr<QProcess> m_process;      ///< 正在跑的 ffmpeg；空表示没在查
-        bool                      m_busy = false; ///< 是否已有一次查询在飞
+        /// 断开信号并收掉当前进程；不收 busy
+        void dropProcess();
+
+        /// 一次查询只报一个终态：断开并清掉当前进程，再把 busy 让回给下一次 refresh
+        void failCurrent(const Base::Error &error);
+
+        Locator m_locator;                       ///< 找 ffmpeg 的那一步，空表示用 locateFfmpeg()
+        std::unique_ptr<QProcess> m_process;     ///< 正在跑的 ffmpeg；空表示没在查
+        bool m_busy = false;                     ///< 是否已有一次查询在飞
     };
 
 } // namespace GyanisScribe::Plugins

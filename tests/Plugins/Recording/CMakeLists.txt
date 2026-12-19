@@ -1,6 +1,14 @@
+# 给日志/摘要用例用的 ffmpeg 失败替身：固定输出一段长文本并以非零码退出，不依赖系统程序的行为
+add_executable(FfmpegFailureStub FfmpegFailureStub.cpp)
+if (MSVC)
+    target_compile_options(FfmpegFailureStub PRIVATE /utf-8 /W4 /WX)
+endif ()
+
 add_executable(TestPluginsRecording
         TestFfmpegAudioDevices.cpp
         TestFfmpegVideoEncoders.cpp)
+
+add_dependencies(TestPluginsRecording FfmpegFailureStub)
 
 target_link_libraries(TestPluginsRecording PRIVATE
         Plugins

@@ -82,8 +82,10 @@ namespace GyanisScribe::Plugins
     }
 
     RecordingService::RecordingService(Core::IScreenCaptureSource &source, std::shared_ptr<Core::IRecordingEncoder> encoder, Platform::IPlatformIntegration &integration,
-                                       QObject *parent, const int encodeShutdownWaitMs) :
-        QObject(parent), m_source(source), m_encoder(std::move(encoder)), m_integration(integration)
+                                       QObject *parent, const int encodeShutdownWaitMs, AudioProgramLocator locateAudioProgram,
+                                       AudioArgumentsBuilder buildAudioArguments) :
+        QObject(parent), m_source(source), m_encoder(std::move(encoder)), m_integration(integration), m_locateAudioProgram(std::move(locateAudioProgram)),
+        m_buildAudioArguments(std::move(buildAudioArguments))
     {
         // 编码那一步是这一轮录屏的唯一出口：没接上时后续每一处都只是空转，当场在开发档点出来
         Q_ASSERT(m_encoder != nullptr);
@@ -160,12 +162,19 @@ namespace GyanisScribe::Plugins
         m_cursorHighlightWarned = false;
         m_sink                  = std::make_unique<Core::PngSequenceSink>(directory);
 
-        // 取声起不动就整轮拒绝开始：交出一个安静的成品，比根本不录更容易让人误会
-        if (const auto audio = startAudioCapture(); !audio)
+        // 取声的资格在这里定，进程要等会话真正进入录制档才起：倒计时里不得占着声卡（隐私），
+        // 暂停中也不得继续取声；每段起点按同一只单调时钟记，导出时再按录制虚拟时间对齐
+        const bool hasAudioDevices = !config.microphoneDevice.isEmpty() || !config.systemSoundDevice.isEmpty();
+        m_audioRequested           = hasAudioDevices && Core::outputFormatCarriesAudio(config.format);
+        m_audioOutcome             = AudioCaptureOutcome::NotRequested;
+        m_audioWav.clear();
+        m_audioSegmentWav.clear();
+        m_audioSegments.clear();
+        m_audioSegmentCount    = 0;
+        m_audioSegmentOffsetMs = 0;
+        if (hasAudioDevices && !m_audioRequested)
         {
-            std::error_code cleanup;
-            std::filesystem::remove_all(directory, cleanup);
-            return std::unexpected(audio.error());
+            Base::Logger::info("录屏取声跳过：GIF 容器带不了声音。要留声就把输出格式改成 MP4");
         }
         // 节拍从这一刻起算：会话拿到的所有时间都是同一个单调时钟的读数
         m_clock.start();
@@ -173,6 +182,16 @@ namespace GyanisScribe::Plugins
 
         // 间隔按理论节拍排：多出来的跳由会话的闸门控制，只抓不算
         m_timer.start(recordingTimerIntervalMs(config.frameRate));
+        // 倒计时为 0 就是已经开始录：取声现在起；起不动就整轮拒绝开始，不交安静的成品
+        if (m_session->state() == Core::RecordingState::Recording && m_audioRequested)
+        {
+            if (const auto audio = startAudioCapture(); !audio)
+            {
+                const auto failure = audio.error();
+                abortRound();
+                return std::unexpected(failure);
+            }
+        }
         Base::Logger::info(
                 std::format("录屏开始：帧率 {}，上限 {} 秒，临时帧目录 {}", config.frameRate, config.maximumDurationSeconds, Base::Paths::toDisplayText(directory).toStdString()));
         return {};
@@ -189,6 +208,8 @@ namespace GyanisScribe::Plugins
         if (m_session->state() == Core::RecordingState::Paused)
         {
             m_timer.stop();
+            // 暂停就是不取声：把当前这段正常收尾，进程退出、声卡释放，恢复时再起下一段
+            stopAudioSegment();
         }
     }
 
@@ -198,11 +219,22 @@ namespace GyanisScribe::Plugins
         {
             return;
         }
+        const bool wasPaused = m_session->state() == Core::RecordingState::Paused;
         m_session->resume(m_clock.elapsed());
         // 只认会话真回到录制档：不在暂停里的那次 resume 是空操作，这时起表会白白照抓整屏
         if (m_session->state() == Core::RecordingState::Recording)
         {
             m_timer.start(recordingTimerIntervalMs(m_config.frameRate));
+            // 只有从暂停恢复才起新的一段取声；录制中的重复 resume 不能多起一个 ffmpeg
+            if (wasPaused && m_audioRequested && m_audio == nullptr && m_audioOutcome != AudioCaptureOutcome::Failed)
+            {
+                if (const auto audio = startAudioCapture(); !audio)
+                {
+                    const auto reason = audio.error().message;
+                    abortRound();
+                    emit failed(QString::fromUtf8(reason.c_str()));
+                }
+            }
         }
     }
 
@@ -236,7 +268,7 @@ namespace GyanisScribe::Plugins
 
         // 收尾这一串里只有编码要几秒到几十秒，所以只把那一段搬走：帧序列已经写完、取声进程也已经收尸，
         // 剩下的「编成成品 + 处置中间文件」由 deliverEncoding 在界面线程上接着做
-        startEncoding(m_config, m_frameDirectory, frames, recordedMs, finishAudioCapture(), m_frameSize);
+        startEncoding(m_config, m_frameDirectory, frames, recordedMs, finishAudioCapture(recordedMs), m_frameSize);
         return {};
     }
 
@@ -254,16 +286,11 @@ namespace GyanisScribe::Plugins
         }
 
         m_timer.stop();
-        // 取声的进程照常收尸：留着一个还在写盘的 ffmpeg，删掉的文件会被它重新造出来
-        const auto      discardedWav = finishAudioCapture();
+        // 取声的进程照常收尸、各段与中间 wav 一并删掉：留着一个还在写盘的 ffmpeg，删掉的文件会被它重新造出来
+        discardAudioCapture();
         std::error_code ignored;
-        if (!discardedWav.empty())
-        {
-            std::filesystem::remove(discardedWav, ignored);
-        }
         std::filesystem::remove_all(m_frameDirectory, ignored);
         m_frameDirectory.clear();
-        m_audioWav.clear();
         // 会话先走、去处再走：会话拿着那一份的引用。两者都交回去之后 state() 回到 Idle，
         // 控制条与托盘的读数才不说谎，下一轮也不会被「上一轮还没收尾」拦住
         m_session.reset();
@@ -432,7 +459,8 @@ namespace GyanisScribe::Plugins
             return;
         }
 
-        const auto now   = m_clock.elapsed();
+        const auto stateBefore = m_session->state();
+        const auto now         = m_clock.elapsed();
         const auto frame = grabFrame();
         if (!frame)
         {
@@ -445,6 +473,17 @@ namespace GyanisScribe::Plugins
         }
 
         const auto tick = m_session->tick(now, frame->image);
+        // 倒计时结束这一跳画面才开始落帧，取声也只在此时才起：倒计时里进程与声卡都不该被占用
+        if (stateBefore == Core::RecordingState::Countdown && tick.state == Core::RecordingState::Recording && m_audioRequested)
+        {
+            if (const auto audio = startAudioCapture(); !audio)
+            {
+                const auto reason = audio.error().message;
+                abortRound();
+                emit failed(QString::fromUtf8(reason.c_str()));
+                return;
+            }
+        }
         if (tick.countdownRemainingSeconds > 0)
         {
             emit countdownChanged(tick.countdownRemainingSeconds);
@@ -483,18 +522,8 @@ namespace GyanisScribe::Plugins
     void RecordingService::abortRound()
     {
         m_timer.stop();
-        // 取声进程先收尸：留着一个还在写盘的 ffmpeg，刚删掉的 wav 会被它重新造出来。
-        // 交回的 wav 路径这一轮用不上：中止的一轮不出成品
-        static_cast<void>(finishAudioCapture());
-        if (!m_audioWav.empty())
-        {
-            std::error_code wavError;
-            std::filesystem::remove(m_audioWav, wavError);
-            if (wavError)
-            {
-                Base::Logger::warning(std::format("中止录屏时中间音频没删掉：{}（{}）", Base::Paths::toDisplayText(m_audioWav).toStdString(), wavError.message()));
-            }
-        }
+        // 取声进程先收尸、各段与中间 wav 一并删掉：留着一个还在写盘的 ffmpeg，刚删掉的 wav 会被它重新造出来
+        discardAudioCapture();
 
         std::error_code frameError;
         std::filesystem::remove_all(m_frameDirectory, frameError);
@@ -503,71 +532,66 @@ namespace GyanisScribe::Plugins
             Base::Logger::warning(std::format("中止录屏时临时帧目录没清干净：{}（{}）", Base::Paths::toDisplayText(m_frameDirectory).toStdString(), frameError.message()));
         }
         m_frameDirectory.clear();
-        m_audioWav.clear();
         m_frameSize = {};
         // 会话先走、去处再走：会话拿着那一份的引用。两者都交回去之后 state() 回到 Idle，
         // 控制条与托盘的读数才不会停在录制中，下一轮也不会被「上一轮还没收尾」拦住
         m_session.reset();
         m_sink.reset();
-        m_audioOutcome = AudioCaptureOutcome::NotRequested;
         Base::Logger::info("录屏这一轮已中止：临时帧与中间音频都删掉了，这一轮不出成品");
     }
 
     Base::Expected<void> RecordingService::startAudioCapture()
     {
-        m_audioOutcome = AudioCaptureOutcome::NotRequested;
-        m_audioWav.clear();
-        if (m_config.microphoneDevice.isEmpty() && m_config.systemSoundDevice.isEmpty())
+        if (!m_audioRequested)
         {
             return {};
         }
 
-        // 存的是 MP4 才谈得上取声：GIF 容器没有音轨，起了进程只会得到一份没人用的 wav 还占着磁盘。
-        // 设置页选 GIF 时已经把两格置灰，这里兜的是「导入的配置里两格有值而格式是 GIF」那一路
-        if (!Core::outputFormatCarriesAudio(m_config.format))
-        {
-            Base::Logger::info("录屏取声跳过：GIF 容器带不了声音。要留声就把输出格式改成 MP4");
-            return {};
-        }
-
-        const auto program = locateFfmpeg();
+        const auto program = m_locateAudioProgram ? m_locateAudioProgram() : locateFfmpeg();
         if (!program)
         {
             return std::unexpected(program.error());
         }
 
-        m_audioWav           = m_frameDirectory / "audio.wav";
-        const auto arguments = audioCaptureArguments(m_config.microphoneDevice, m_config.systemSoundDevice, m_audioWav);
+        // 每段各写一份 wav：暂停时把当前段收尾，恢复后再起下一段，导出时按段起点合并
+        const auto segmentWav = m_frameDirectory / std::format("audio_{}.wav", m_audioSegmentCount);
+        const auto arguments  = m_buildAudioArguments ? m_buildAudioArguments(m_config, segmentWav)
+                                                       : audioCaptureArguments(m_config.microphoneDevice, m_config.systemSoundDevice, segmentWav);
         if (!arguments)
         {
             return std::unexpected(arguments.error());
         }
 
-        m_audio = std::make_unique<QProcess>();
-        m_audio->setProcessChannelMode(QProcess::MergedChannels);
-        m_audio->start(*program, *arguments);
-        if (!m_audio->waitForStarted(kAudioStartTimeoutMs))
+        auto process = std::make_unique<QProcess>();
+        process->setProcessChannelMode(QProcess::MergedChannels);
+        process->start(*program, *arguments);
+        if (!process->waitForStarted(kAudioStartTimeoutMs))
         {
-            m_audio.reset();
             return std::unexpected(Base::Error{
                     Base::ErrorCode::DependencyMissing,
                     GyanisScribe::Base::uiTextUtf8("音频采集进程无法启动。设备可能正被其他程序占用；请关闭占用程序后重试，或在设置中关闭音频采集。"),
             });
         }
+        m_audioSegmentWav      = segmentWav;
+        // 段起点取录制虚拟时间（不含倒计时与暂停）：暂停被折叠成零长度后，恢复的这一段正好接在暂停前那一格
+        m_audioSegmentOffsetMs = m_session != nullptr ? std::max<qint64>(0, m_session->recordedDurationMs(m_clock.elapsed())) : 0;
+        ++m_audioSegmentCount;
+        m_audio                = std::move(process);
         m_audioOutcome = AudioCaptureOutcome::Captured;
         Base::Logger::info(std::format("录屏开始取声：麦克风 {}，系统声音 {}", m_config.microphoneDevice.isEmpty() ? "未选" : m_config.microphoneDevice.toStdString(),
                                        m_config.systemSoundDevice.isEmpty() ? "未选" : m_config.systemSoundDevice.toStdString()));
         return {};
     }
 
-    std::filesystem::path RecordingService::finishAudioCapture()
+    void RecordingService::stopAudioSegment()
     {
         if (m_audio == nullptr)
         {
-            return {};
+            return;
         }
 
         // 一个 q 走 stdin 就是 ffmpeg 自己的「收尾退出」：它会正常关掉 wav 的长度头，强杀留下的文件读不出时长
+        bool timedOut = false;
         if (m_audio->state() != QProcess::NotRunning)
         {
             m_audio->write(ffmpegStopCommand());
@@ -576,21 +600,110 @@ namespace GyanisScribe::Plugins
             {
                 m_audio->kill();
                 m_audio->waitForFinished(1000);
+                timedOut = true;
             }
         }
 
+        // 退出码与退出状态都要看：假程序/坏设备可能在写上几十 KB 之后非零退掉，那种残余 wav 不是声音
+        const auto exitStatus = m_audio->exitStatus();
+        const auto exitCode   = m_audio->exitCode();
         std::error_code sizeError;
-        const auto      bytes = std::filesystem::file_size(m_audioWav, sizeError);
-        const auto      took  = !sizeError && bytes > kWavHeaderBytes;
-        if (!took)
+        const auto      bytes         = std::filesystem::file_size(m_audioSegmentWav, sizeError);
+        const auto      hasSamples    = !sizeError && bytes > kWavHeaderBytes;
+        const auto      exitedCleanly = !timedOut && exitStatus == QProcess::NormalExit && exitCode == 0;
+        const auto      segmentWav    = m_audioSegmentWav;
+        m_audio.reset();
+        m_audioSegmentWav.clear();
+        if (!exitedCleanly || !hasSamples)
         {
-            Base::Logger::warning(std::format("取声没留下可读的 wav（退出码 {}）：成品按无声交回", m_audio->exitCode()));
+            Base::Logger::warning(std::format("取声这一段没成功（退出码 {}，{}，{}）：成品按无声交回", exitCode,
+                                               timedOut ? "收尾超时被强制结束" : (exitStatus == QProcess::NormalExit ? "正常退出" : "异常终止"),
+                                               sizeError ? std::string{"wav 不存在"} : std::format("{} 字节", bytes)));
             m_audioOutcome = AudioCaptureOutcome::Failed;
-            m_audio.reset();
+            std::error_code ignored;
+            if (!segmentWav.empty())
+            {
+                std::filesystem::remove(segmentWav, ignored);
+            }
+            return;
+        }
+        m_audioSegments.push_back(Core::AudioSegment{segmentWav, m_audioSegmentOffsetMs});
+    }
+
+    std::filesystem::path RecordingService::finishAudioCapture(const qint64 recordedDurationMs)
+    {
+        stopAudioSegment();
+        if (!m_audioRequested)
+        {
             return {};
         }
-        m_audio.reset();
+        // 任何一段失败就整轮按无声交回：只并成功的那几段会让人以为没丢声，起点也说不清
+        if (m_audioOutcome == AudioCaptureOutcome::Failed || recordedDurationMs <= 0 || m_audioSegments.empty())
+        {
+            if (recordedDurationMs <= 0 || m_audioSegments.empty())
+            {
+                Base::Logger::warning("没有可交的取声段：成品按无声交回");
+            }
+            m_audioOutcome = AudioCaptureOutcome::Failed;
+            removeAudioSegments();
+            return {};
+        }
+
+        // 合并成与录制虚拟时间等长的一条 wav：段间空档补静音、段尾按下一段起点/总长裁齐，
+        // 视频那一半按同样的 recordedDurationMs 铺帧率，暂停折叠后音画仍对齐
+        const auto alignedWav = m_frameDirectory / "audio.wav";
+        if (const auto merged = Core::writeAlignedAudio(m_audioSegments, recordedDurationMs, alignedWav); !merged)
+        {
+            Base::Logger::warning(std::format("取声对齐合并失败：{}。成品按无声交回", merged.error().message));
+            m_audioOutcome = AudioCaptureOutcome::Failed;
+            removeAudioSegments();
+            std::error_code ignored;
+            std::filesystem::remove(alignedWav, ignored);
+            return {};
+        }
+        removeAudioSegments();
+        m_audioWav     = alignedWav;
+        m_audioOutcome = AudioCaptureOutcome::Captured;
         return m_audioWav;
+    }
+
+    void RecordingService::discardAudioCapture()
+    {
+        if (m_audio != nullptr)
+        {
+            if (m_audio->state() != QProcess::NotRunning)
+            {
+                m_audio->kill();
+                m_audio->waitForFinished(1000);
+            }
+            m_audio.reset();
+        }
+        std::error_code ignored;
+        if (!m_audioSegmentWav.empty())
+        {
+            std::filesystem::remove(m_audioSegmentWav, ignored);
+        }
+        m_audioSegmentWav.clear();
+        removeAudioSegments();
+        if (!m_audioWav.empty())
+        {
+            std::filesystem::remove(m_audioWav, ignored);
+        }
+        m_audioWav.clear();
+        m_audioSegmentCount    = 0;
+        m_audioSegmentOffsetMs = 0;
+        m_audioRequested       = false;
+        m_audioOutcome         = AudioCaptureOutcome::NotRequested;
+    }
+
+    void RecordingService::removeAudioSegments()
+    {
+        for (const auto &segment: m_audioSegments)
+        {
+            std::error_code ignored;
+            std::filesystem::remove(segment.wavFile, ignored);
+        }
+        m_audioSegments.clear();
     }
 
     AudioCaptureOutcome RecordingService::audioOutcome() const noexcept
