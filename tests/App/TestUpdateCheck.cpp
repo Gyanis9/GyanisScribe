@@ -6,24 +6,32 @@
 #include <gtest/gtest.h>
 
 #include <QByteArray>
+#include <QCryptographicHash>
 #include <QCoreApplication>
+#include <QFile>
 #include <QIODevice>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QString>
+#include <QTemporaryDir>
 #include <QUrl>
 
 #include <algorithm>
+#include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 using GyanisScribe::App::failureMessageFor;
 using GyanisScribe::App::failureVerdictFor;
 using GyanisScribe::App::parseLatestRelease;
+using GyanisScribe::App::UpdateAsset;
+using GyanisScribe::App::UpdateDownloader;
 using GyanisScribe::App::UpdateRelease;
 using GyanisScribe::App::UpdateChecker;
 using GyanisScribe::App::UpdateVerdict;
@@ -40,7 +48,7 @@ namespace
     {
     public:
         explicit FakeReply(const QByteArray &payload = {}, QNetworkReply::NetworkError error = QNetworkReply::NoError, int httpStatus = 200, QObject *parent = nullptr) :
-            QNetworkReply(parent), m_payload(payload)
+            QNetworkReply(parent), m_payload(payload), m_available(0)
         {
             setAttribute(QNetworkRequest::HttpStatusCodeAttribute, httpStatus);
             open(ReadOnly | Unbuffered);
@@ -52,12 +60,19 @@ namespace
 
         void abort() override
         {
+            if (isFinished())
+            {
+                return;
+            }
             m_aborted = true;
+            setError(QNetworkReply::OperationCanceledError, QStringLiteral("替身：回应被取消"));
+            setFinished(true);
+            emit finished();
         }
 
         [[nodiscard]] qint64 bytesAvailable() const override
         {
-            return (m_payload.size() - m_offset) + QNetworkReply::bytesAvailable();
+            return (m_available - m_offset) + QNetworkReply::bytesAvailable();
         }
 
         [[nodiscard]] bool isSequential() const override
@@ -68,8 +83,31 @@ namespace
         /// 把这一条回应按真实回应的次序收场
         void finish()
         {
+            if (isFinished())
+            {
+                return;
+            }
+            m_available = static_cast<qint64>(m_payload.size());
+            if (m_available > m_offset)
+            {
+                emit readyRead();
+            }
             setFinished(true);
             emit finished();
+        }
+
+        /// 让回应只交出接下来的一小段：模拟分块到达，readyRead 只覆盖已经到达的字节
+        void deliver(const qint64 count)
+        {
+            if (isFinished() || count <= 0)
+            {
+                return;
+            }
+            m_available = std::min<qint64>(static_cast<qint64>(m_payload.size()), m_available + count);
+            if (m_available > m_offset)
+            {
+                emit readyRead();
+            }
         }
 
         [[nodiscard]] bool aborted() const noexcept
@@ -80,7 +118,7 @@ namespace
     protected:
         [[nodiscard]] qint64 readData(char *data, const qint64 maxSize) override
         {
-            const qint64 left = m_payload.size() - m_offset;
+            const qint64 left = m_available - m_offset;
             const qint64 take = std::min(left, maxSize);
             if (take <= 0)
             {
@@ -94,6 +132,7 @@ namespace
     private:
         QByteArray m_payload;
         qint64     m_offset  = 0;
+        qint64     m_available = 0;
         bool       m_aborted = false;
     };
 
@@ -415,4 +454,580 @@ TEST_F(UpdateCheckerFixture, InjectedNetworkIsUsedButNotOwned)
     EXPECT_EQ(got.link, QStringLiteral("https://example.invalid/release"));
     // 检查器析构后替身仍归用例：还能接着用自己、也没有跟着被删
     EXPECT_EQ(borrowed->replies().size(), 1u);
+}
+
+namespace
+{
+    constexpr auto kReleasePage = "https://github.com/Gyanis9/GyanisScribe/releases/tag/v0.0.2";
+    constexpr auto kAssetHex    = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    [[nodiscard]] QByteArray releasePayloadWithAssets(const QString &assetsJson)
+    {
+        return QStringLiteral(R"({"tag_name":"v0.0.2","html_url":"%1","assets":%2})").arg(QString::fromLatin1(kReleasePage), assetsJson).toUtf8();
+    }
+
+    [[nodiscard]] QString assetJson(const QString &name, const QString &url, const QString &sizeJson, const QString &digestJson)
+    {
+        return QStringLiteral(R"({"name":"%1","browser_download_url":"%2","size":%3,"digest":%4})").arg(name, url, sizeJson, digestJson);
+    }
+
+    [[nodiscard]] QString quotedDigest(const QString &hex = QString::fromLatin1(kAssetHex))
+    {
+        return QStringLiteral("\"sha256:%1\"").arg(hex);
+    }
+} // namespace
+
+/**
+ * @brief 钉住能从 latest 回应的 assets 里认出属于本标签的 Windows 安装包
+ * @details 名字必须精确是 GyanisScribe-<去掉前导 v 的标签>-win64.exe：带 v 的、别的后缀都不能算；
+ *          摘要统一存小写 hex；JSON 数字一律按 double 解析，写成 268435456.0 的整数大小也要认。
+ */
+TEST(UpdateReleaseParsing, ReadsTheMatchingInstallerAssetFromTheLatestRelease)
+{
+    const QString url = QStringLiteral("https://github.com/Gyanis9/GyanisScribe/releases/download/v0.0.2/GyanisScribe-0.0.2-win64.exe");
+    const QString assets = QStringLiteral("[%1,%2]").arg(
+        assetJson(QStringLiteral("GyanisScribe-0.0.2-win64.exe.sig"), QStringLiteral("https://example.invalid/sig"), QStringLiteral("10"), quotedDigest()),
+        assetJson(QStringLiteral("GyanisScribe-0.0.2-win64.exe"), url, QStringLiteral("268435456"), quotedDigest(QString::fromLatin1(kAssetHex).toUpper())));
+
+    const auto parsed = parseLatestRelease(releasePayloadWithAssets(assets));
+    ASSERT_TRUE(parsed.has_value()) << parsed.error().message;
+    ASSERT_TRUE(parsed->installer.has_value()) << "合格的安装包资产没被认出来";
+    EXPECT_EQ(parsed->installer->name, QStringLiteral("GyanisScribe-0.0.2-win64.exe"));
+    EXPECT_EQ(parsed->installer->url, url);
+    EXPECT_EQ(parsed->installer->size, 268435456);
+    EXPECT_EQ(parsed->installer->sha256, QString::fromLatin1(kAssetHex)) << "sha256 统一存小写 hex";
+
+    const auto integral = parseLatestRelease(releasePayloadWithAssets(QStringLiteral("[%1]").arg(assetJson(QStringLiteral("GyanisScribe-0.0.2-win64.exe"), url, QStringLiteral("268435456.0"), quotedDigest()))));
+    ASSERT_TRUE(integral.has_value()) << integral.error().message;
+    ASSERT_TRUE(integral->installer.has_value()) << "JSON 的整数读出来是 double，取整数值也要认";
+    EXPECT_EQ(integral->installer->size, 268435456);
+
+    const QString tagWithoutV = QStringLiteral("0.0.2");
+    const auto    plainTag    = parseLatestRelease(QStringLiteral(R"({"tag_name":"%1","html_url":"%2","assets":[%3]})").arg(tagWithoutV, QString::fromLatin1(kReleasePage), assetJson(QStringLiteral("GyanisScribe-0.0.2-win64.exe"), url, QStringLiteral("268435456"), quotedDigest())).toUtf8());
+    ASSERT_TRUE(plainTag.has_value()) << plainTag.error().message;
+    EXPECT_TRUE(plainTag->installer.has_value()) << "标签不带 v 时，资产名里的版本同样不带 v";
+}
+
+/**
+ * @brief 钉住任何一项不满足的资产都只是「没得在软件里更新」，不会连发布信息一起判坏
+ * @details 解析失败会把整次检查降成一句错误；资产不合格只该退回旧做法：提示有新版本并给发布页链接。
+ */
+TEST(UpdateReleaseParsing, UnusableInstallersAreLeftOutWithoutFailingTheRelease)
+{
+    const QString name   = QStringLiteral("GyanisScribe-0.0.2-win64.exe");
+    const QString url    = QStringLiteral("https://example.invalid/dl/GyanisScribe-0.0.2-win64.exe");
+    const QString hex    = QString::fromLatin1(kAssetHex);
+    const QString digest = quotedDigest();
+
+    std::vector<std::pair<QString, QByteArray>> cases;
+    const auto addAsset = [&](const QString &label, const QString &asset)
+    {
+        cases.emplace_back(label, releasePayloadWithAssets(QStringLiteral("[%1]").arg(asset)));
+    };
+    const auto addRaw = [&](const QString &label, const QByteArray &payload)
+    {
+        cases.emplace_back(label, payload);
+    };
+
+    addAsset(QStringLiteral("版本对不上的文件名"), assetJson(QStringLiteral("GyanisScribe-0.0.3-win64.exe"), url, QStringLiteral("100"), digest));
+    addAsset(QStringLiteral("文件名带着 v"), assetJson(QStringLiteral("GyanisScribe-v0.0.2-win64.exe"), url, QStringLiteral("100"), digest));
+    addAsset(QStringLiteral("别的后缀"), assetJson(QStringLiteral("GyanisScribe-0.0.2-win64.zip"), url, QStringLiteral("100"), digest));
+    addRaw(QStringLiteral("缺 digest 字段"), releasePayloadWithAssets(QStringLiteral("[%1]").arg(QStringLiteral(R"({"name":"%1","browser_download_url":"%2","size":100})").arg(name, url))));
+    addAsset(QStringLiteral("digest 没有算法前缀"), assetJson(name, url, QStringLiteral("100"), QStringLiteral("\"%1\"").arg(hex)));
+    addAsset(QStringLiteral("digest 少一位"), assetJson(name, url, QStringLiteral("100"), quotedDigest(hex.left(63))));
+    addAsset(QStringLiteral("digest 带非 hex 字符"), assetJson(name, url, QStringLiteral("100"), quotedDigest(hex.left(63) + QStringLiteral("g"))));
+    addAsset(QStringLiteral("digest 用了别的算法"), assetJson(name, url, QStringLiteral("100"), QStringLiteral("\"md5:%1\"").arg(hex)));
+    addAsset(QStringLiteral("digest 不是字符串"), assetJson(name, url, QStringLiteral("100"), QStringLiteral("123")));
+    addRaw(QStringLiteral("缺 size 字段"), releasePayloadWithAssets(QStringLiteral("[%1]").arg(QStringLiteral(R"({"name":"%1","browser_download_url":"%2","digest":%3})").arg(name, url, digest))));
+    addAsset(QStringLiteral("size 为 0"), assetJson(name, url, QStringLiteral("0"), digest));
+    addAsset(QStringLiteral("size 为负"), assetJson(name, url, QStringLiteral("-1"), digest));
+    addAsset(QStringLiteral("size 不是数字"), assetJson(name, url, QStringLiteral("\"100\""), digest));
+    addAsset(QStringLiteral("size 带小数"), assetJson(name, url, QStringLiteral("100.5"), digest));
+    addAsset(QStringLiteral("下载地址是 http"), assetJson(name, QStringLiteral("http://example.invalid/dl/GyanisScribe-0.0.2-win64.exe"), QStringLiteral("100"), digest));
+    addAsset(QStringLiteral("下载地址没有主机名"), assetJson(name, QStringLiteral("https:///GyanisScribe-0.0.2-win64.exe"), QStringLiteral("100"), digest));
+    addRaw(QStringLiteral("下载地址不是字符串"), releasePayloadWithAssets(QStringLiteral("[%1]").arg(QStringLiteral(R"({"name":"%1","browser_download_url":7,"size":100,"digest":%2})").arg(name, digest))));
+    addRaw(QStringLiteral("assets 不是数组"), releasePayloadWithAssets(QStringLiteral("{}")));
+    addRaw(QStringLiteral("assets 是空数组"), releasePayloadWithAssets(QStringLiteral("[]")));
+    addRaw(QStringLiteral("没有 assets 字段"), QStringLiteral(R"({"tag_name":"v0.0.2","html_url":"%1"})").arg(QString::fromLatin1(kReleasePage)).toUtf8());
+
+    for (const auto &[label, payload]: cases)
+    {
+        const auto parsed = parseLatestRelease(payload);
+        ASSERT_TRUE(parsed.has_value()) << label.toStdString() << ": " << parsed.error().message;
+        EXPECT_FALSE(parsed->installer.has_value()) << label.toStdString();
+        EXPECT_EQ(parsed->tagName, QStringLiteral("v0.0.2")) << label.toStdString();
+        EXPECT_EQ(parsed->pageUrl, QString::fromLatin1(kReleasePage)) << label.toStdString();
+
+        const auto verdict = verdictFor(QStringLiteral("0.0.1"), *parsed);
+        EXPECT_TRUE(verdict.hasNewer) << label.toStdString();
+        EXPECT_FALSE(verdict.installer.has_value()) << label.toStdString();
+        EXPECT_EQ(verdict.link, parsed->pageUrl) << label.toStdString() << "：没有可用的安装包时应回到发布页";
+        EXPECT_NE(verdict.message.indexOf(QStringLiteral("点击该行打开下载页")), -1) << label.toStdString() << ": " << verdict.message.toStdString();
+    }
+}
+
+/**
+ * @brief 钉住有新版本且带合格安装包时给出「可直接在软件里下载并安装」的判定
+ * @details 判定要带上安装包本身；已是最新时即便发布里挂了安装包也不能给出；
+ *          有新版但没有合格安装包时仍走旧的发布页链接那一档。
+ */
+TEST(UpdateVerdict, NewerReleaseWithAVerifiedInstallerOffersInPlaceInstall)
+{
+    const UpdateAsset asset{QStringLiteral("GyanisScribe-0.0.2-win64.exe"), QStringLiteral("https://example.invalid/dl/GyanisScribe-0.0.2-win64.exe"), 268435456, QString::fromLatin1(kAssetHex)};
+    const UpdateRelease newer{.tagName = QStringLiteral("v0.0.2"), .pageUrl = QString::fromLatin1(kReleasePage), .installer = asset};
+
+    const auto fresh = verdictFor(QStringLiteral("0.0.1"), newer);
+    EXPECT_TRUE(fresh.hasNewer);
+    ASSERT_TRUE(fresh.installer.has_value()) << "有新版且有合格安装包时判定里必须带上它";
+    EXPECT_EQ(fresh.installer->name, asset.name);
+    EXPECT_EQ(fresh.installer->url, asset.url);
+    EXPECT_EQ(fresh.installer->size, asset.size);
+    EXPECT_EQ(fresh.installer->sha256, asset.sha256);
+    EXPECT_EQ(fresh.link, newer.pageUrl) << "发布页链接仍保留";
+    EXPECT_NE(fresh.message.indexOf(QStringLiteral("可以直接在软件里下载并安装")), -1) << fresh.message.toStdString();
+    EXPECT_NE(fresh.message.indexOf(QStringLiteral("0.0.2")), -1);
+    EXPECT_NE(fresh.message.indexOf(QStringLiteral("0.0.1")), -1);
+
+    const auto same = verdictFor(QStringLiteral("0.0.2"), newer);
+    EXPECT_FALSE(same.hasNewer);
+    EXPECT_FALSE(same.installer.has_value()) << "已是最新时不该给出安装包";
+
+    const UpdateRelease withoutInstaller{.tagName = QStringLiteral("v0.0.2"), .pageUrl = QString::fromLatin1(kReleasePage)};
+    const auto          oldWay = verdictFor(QStringLiteral("0.0.1"), withoutInstaller);
+    EXPECT_TRUE(oldWay.hasNewer);
+    EXPECT_FALSE(oldWay.installer.has_value());
+    EXPECT_NE(oldWay.message.indexOf(QStringLiteral("点击该行打开下载页")), -1) << oldWay.message.toStdString();
+    EXPECT_EQ(oldWay.link, withoutInstaller.pageUrl);
+}
+
+
+
+namespace
+{
+    [[nodiscard]] UpdateAsset downloadAsset(const QByteArray &payload, const QString &name = QStringLiteral("GyanisScribe-0.0.2-win64.exe"))
+    {
+        return UpdateAsset{name, QStringLiteral("https://example.invalid/dl/") + name, static_cast<qint64>(payload.size()), QString::fromLatin1(QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex())};
+    }
+
+    [[nodiscard]] std::filesystem::path pathOf(const QTemporaryDir &directory)
+    {
+        return std::filesystem::path{directory.path().toStdWString()};
+    }
+
+    [[nodiscard]] std::filesystem::path partPathOf(const std::filesystem::path &finalPath)
+    {
+        std::filesystem::path part = finalPath;
+        part += L".part";
+        return part;
+    }
+
+    [[nodiscard]] QString displayPath(const std::filesystem::path &path)
+    {
+        return QString::fromStdWString(path.wstring());
+    }
+} // namespace
+
+/**
+ * @brief 钉住下载成功的完整形状：分块进度、校验后落盘、先报满进度再发 finished
+ * @details 替身按真实回应的次序先 readyRead 再 finished；同名旧安装包要先被替换掉；
+ *          收场时 isRunning() 已经为假，.part 不留在缓存目录里，请求地址就是资产给的地址。
+ */
+TEST_F(UpdateCheckerFixture, DownloaderWritesVerifiedInstallerAndReportsProgress)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::filesystem::path target    = pathOf(directory);
+    const std::filesystem::path finalPath = target / L"GyanisScribe-0.0.2-win64.exe";
+    const std::filesystem::path partPath  = partPathOf(finalPath);
+
+    // 上一次留下的同名旧包：成功路径要先删旧再换新
+    {
+        QFile stale{displayPath(finalPath)};
+        ASSERT_TRUE(stale.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(stale.write("old installer"), 13);
+    }
+
+    FakeNetwork      network;
+    UpdateDownloader downloader{&network, target};
+    const QByteArray payload{"MZ fake installer payload bytes"};
+    const UpdateAsset asset = downloadAsset(payload);
+
+    std::vector<std::pair<qint64, qint64>> progresses;
+    QString                                finishedPath;
+    QString                                failedMessage;
+    int                                    cancelledCount     = 0;
+    bool                                   runningInFinished  = true;
+    bool                                   runningInProgress  = true;
+    QObject::connect(&downloader, &UpdateDownloader::progress, &downloader, [&](const qint64 received, const qint64 total)
+                     {
+                         progresses.emplace_back(received, total);
+                         if (received > 0)
+                         {
+                             runningInProgress = downloader.isRunning();
+                         }
+                     });
+    QObject::connect(&downloader, &UpdateDownloader::finished, &downloader, [&](const QString &path)
+                     {
+                         finishedPath      = path;
+                         runningInFinished = downloader.isRunning();
+                     });
+    QObject::connect(&downloader, &UpdateDownloader::failed, &downloader, [&](const QString &message) { failedMessage = message; });
+    QObject::connect(&downloader, &UpdateDownloader::cancelled, &downloader, [&]() { ++cancelledCount; });
+
+    network.queueReply(payload);
+    downloader.start(asset);
+    EXPECT_TRUE(downloader.isRunning());
+    ASSERT_EQ(network.replies().size(), 1u);
+    EXPECT_EQ(network.lastRequest().url().toString(), asset.url);
+    EXPECT_EQ(network.lastRequest().attribute(QNetworkRequest::RedirectPolicyAttribute).value<QNetworkRequest::RedirectPolicy>(), QNetworkRequest::NoLessSafeRedirectPolicy);
+    ASSERT_FALSE(progresses.empty()) << "start 要立即报一次 0 进度";
+    EXPECT_EQ(progresses.front(), (std::pair<qint64, qint64>{0, static_cast<qint64>(payload.size())}));
+
+    FakeReply *reply = network.replies().front();
+    reply->deliver(8);
+    ASSERT_GE(progresses.size(), 2u);
+    EXPECT_EQ(progresses.back(), (std::pair<qint64, qint64>{8, static_cast<qint64>(payload.size())})) << "分块到达时进度应增量更新";
+    EXPECT_TRUE(std::filesystem::exists(partPath)) << "下载中应写在 .part 里";
+    {
+        // 校验通过前不能动最终路径：同名旧安装包先原样留着，新包验完才替换
+        QFile old{displayPath(finalPath)};
+        ASSERT_TRUE(old.open(QIODevice::ReadOnly));
+        EXPECT_EQ(old.readAll(), QByteArray("old installer"));
+    }
+
+    EXPECT_TRUE(finishedPath.isEmpty());
+    EXPECT_TRUE(failedMessage.isEmpty());
+
+    reply->deliver(payload.size());
+    EXPECT_EQ(progresses.back(), (std::pair<qint64, qint64>{static_cast<qint64>(payload.size()), static_cast<qint64>(payload.size())}));
+    EXPECT_TRUE(finishedPath.isEmpty()) << "响应还没收场，不能提前宣布下载完成";
+    EXPECT_TRUE(runningInProgress) << "进度回调里下载器应仍在运行";
+
+    reply->finish();
+    EXPECT_FALSE(downloader.isRunning()) << "finished 发出前就要清掉在飞状态";
+    EXPECT_FALSE(runningInFinished);
+    EXPECT_TRUE(failedMessage.isEmpty()) << failedMessage.toStdString();
+    EXPECT_EQ(cancelledCount, 0);
+    EXPECT_EQ(finishedPath, displayPath(finalPath));
+    EXPECT_EQ(progresses.back(), (std::pair<qint64, qint64>{static_cast<qint64>(payload.size()), static_cast<qint64>(payload.size())})) << "收场前要报满进度";
+    EXPECT_FALSE(std::filesystem::exists(partPath)) << ".part 要改名成最终文件";
+    ASSERT_TRUE(std::filesystem::exists(finalPath));
+    QFile saved{displayPath(finalPath)};
+    ASSERT_TRUE(saved.open(QIODevice::ReadOnly));
+    EXPECT_EQ(saved.readAll(), payload) << "最终文件的内容必须与响应字节一致";
+    saved.close();
+
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_EQ(network.aliveReplies(), 0) << "成功收场后回应要 deleteLater 掉";
+}
+
+/**
+ * @brief 钉住大小不符时删 .part、报中文原因、保持可重试，且重试仍能成功
+ * @details 大小是下载完整性的第一道闸；坏包绝不能改名成最终文件，也不能把下载器卡在 running。
+ */
+TEST_F(UpdateCheckerFixture, DownloaderRejectsSizeMismatchAndAllowsRetry)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::filesystem::path target    = pathOf(directory);
+    const QByteArray           payload{"short body"};
+    const UpdateAsset          good      = downloadAsset(payload);
+    const std::filesystem::path finalPath = target / good.name.toStdWString();
+    const std::filesystem::path partPath  = partPathOf(finalPath);
+
+    FakeNetwork      network;
+    UpdateDownloader downloader{&network, target};
+    QString          finishedPath;
+    QString          failedMessage;
+    QObject::connect(&downloader, &UpdateDownloader::finished, &downloader, [&](const QString &path) { finishedPath = path; });
+    QObject::connect(&downloader, &UpdateDownloader::failed, &downloader, [&](const QString &message) { failedMessage = message; });
+
+    UpdateAsset oversized = good;
+    oversized.size        = good.size + 5;
+    network.queueReply(payload);
+    downloader.start(oversized);
+    ASSERT_EQ(network.replies().size(), 1u);
+    network.replies().front()->deliver(3);
+    ASSERT_TRUE(std::filesystem::exists(partPath));
+    network.replies().front()->finish();
+
+    EXPECT_FALSE(downloader.isRunning());
+    EXPECT_TRUE(finishedPath.isEmpty()) << "大小不符不能报成功";
+    EXPECT_NE(failedMessage.indexOf(QStringLiteral("大小不符")), -1) << failedMessage.toStdString();
+    EXPECT_NE(failedMessage.indexOf(QStringLiteral("字节")), -1) << failedMessage.toStdString();
+    EXPECT_NE(failedMessage.indexOf(QStringLiteral("重试")), -1) << failedMessage.toStdString();
+    EXPECT_FALSE(std::filesystem::exists(partPath)) << "大小不符要删掉 .part";
+    EXPECT_FALSE(std::filesystem::exists(finalPath)) << "大小不符不能留下最终文件";
+
+    failedMessage.clear();
+    network.queueReply(payload);
+    downloader.start(good);
+    ASSERT_EQ(network.replies().size(), 2u) << "失败后应允许再次 start";
+    EXPECT_TRUE(downloader.isRunning());
+    network.replies().back()->finish();
+    EXPECT_EQ(failedMessage, QString());
+    EXPECT_EQ(finishedPath, displayPath(finalPath));
+    EXPECT_TRUE(std::filesystem::exists(finalPath));
+}
+
+/**
+ * @brief 钉住哈希不符时删 .part、报中文原因、保持可重试，且重试仍能成功
+ * @details 大小一样但内容被换掉的包只能靠 SHA-256 拦住；残留的 .part 既占空间也可能被误用。
+ */
+TEST_F(UpdateCheckerFixture, DownloaderRejectsHashMismatchRemovesPartAndRetries)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::filesystem::path target    = pathOf(directory);
+    const QByteArray           payload{"installer bytes"};
+    UpdateAsset                tampered  = downloadAsset(payload);
+    tampered.sha256                       = QString(64, QLatin1Char('0'));
+    ASSERT_NE(tampered.sha256, downloadAsset(payload).sha256);
+    const std::filesystem::path finalPath = target / tampered.name.toStdWString();
+    const std::filesystem::path partPath  = partPathOf(finalPath);
+
+    FakeNetwork      network;
+    UpdateDownloader downloader{&network, target};
+    QString          finishedPath;
+    QString          failedMessage;
+    QObject::connect(&downloader, &UpdateDownloader::finished, &downloader, [&](const QString &path) { finishedPath = path; });
+    QObject::connect(&downloader, &UpdateDownloader::failed, &downloader, [&](const QString &message) { failedMessage = message; });
+
+    network.queueReply(payload);
+    downloader.start(tampered);
+    ASSERT_EQ(network.replies().size(), 1u);
+    network.replies().front()->deliver(4);
+    ASSERT_TRUE(std::filesystem::exists(partPath));
+    network.replies().front()->finish();
+
+    EXPECT_FALSE(downloader.isRunning());
+    EXPECT_TRUE(finishedPath.isEmpty()) << "哈希不符不能报成功";
+    EXPECT_NE(failedMessage.indexOf(QStringLiteral("校验失败")), -1) << failedMessage.toStdString();
+    EXPECT_NE(failedMessage.indexOf(QStringLiteral("SHA-256")), -1) << failedMessage.toStdString();
+    EXPECT_FALSE(std::filesystem::exists(partPath)) << "哈希不符要删掉 .part";
+    EXPECT_FALSE(std::filesystem::exists(finalPath)) << "哈希不符不能留下最终文件";
+
+    failedMessage.clear();
+    UpdateAsset corrected = tampered;
+    corrected.sha256      = downloadAsset(payload).sha256;
+    network.queueReply(payload);
+    downloader.start(corrected);
+    ASSERT_EQ(network.replies().size(), 2u) << "失败后应允许再次 start";
+    network.replies().back()->finish();
+    EXPECT_EQ(failedMessage, QString()) << failedMessage.toStdString();
+    EXPECT_EQ(finishedPath, displayPath(finalPath));
+    ASSERT_TRUE(std::filesystem::exists(finalPath));
+    QFile saved{displayPath(finalPath)};
+    ASSERT_TRUE(saved.open(QIODevice::ReadOnly));
+    EXPECT_EQ(saved.readAll(), payload);
+}
+
+/**
+ * @brief 钉住网络失败走中文原因、删掉半截文件且可重试
+ * @details 网络层报错时不能把 Qt 的英文 errorString 直接摆给用户，也不能悄悄把半截包装成成品。
+ */
+TEST_F(UpdateCheckerFixture, DownloaderReportsNetworkFailureInChineseAndCanRetry)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::filesystem::path target    = pathOf(directory);
+    const QByteArray           payload{"installer bytes"};
+    const UpdateAsset          asset     = downloadAsset(payload);
+    const std::filesystem::path finalPath = target / asset.name.toStdWString();
+    const std::filesystem::path partPath  = partPathOf(finalPath);
+
+    FakeNetwork      network;
+    UpdateDownloader downloader{&network, target};
+    QString          finishedPath;
+    QString          failedMessage;
+    QObject::connect(&downloader, &UpdateDownloader::finished, &downloader, [&](const QString &path) { finishedPath = path; });
+    QObject::connect(&downloader, &UpdateDownloader::failed, &downloader, [&](const QString &message) { failedMessage = message; });
+
+    network.queueReply(QByteArray{}, QNetworkReply::HostNotFoundError, 0);
+    downloader.start(asset);
+    ASSERT_EQ(network.replies().size(), 1u);
+    network.replies().front()->finish();
+
+    EXPECT_FALSE(downloader.isRunning());
+    EXPECT_TRUE(finishedPath.isEmpty());
+    EXPECT_NE(failedMessage.indexOf(QStringLiteral("下载更新失败")), -1) << failedMessage.toStdString();
+    EXPECT_NE(failedMessage.indexOf(QStringLiteral("域名解析失败")), -1) << failedMessage.toStdString();
+    EXPECT_NE(failedMessage.indexOf(QStringLiteral("重试")), -1) << failedMessage.toStdString();
+    EXPECT_EQ(failedMessage.indexOf(QStringLiteral("Error")), -1) << "不该把 Qt 的英文原句交给用户：" << failedMessage.toStdString();
+    EXPECT_FALSE(std::filesystem::exists(partPath));
+    EXPECT_FALSE(std::filesystem::exists(finalPath));
+
+    failedMessage.clear();
+    network.queueReply(payload);
+    downloader.start(asset);
+    ASSERT_EQ(network.replies().size(), 2u);
+    network.replies().back()->finish();
+    EXPECT_EQ(failedMessage, QString()) << failedMessage.toStdString();
+    EXPECT_EQ(finishedPath, displayPath(finalPath));
+    ASSERT_TRUE(std::filesystem::exists(finalPath));
+}
+
+/**
+ * @brief 钉住 cancel() 立即中止回应、删 .part、只发一次 cancelled，且之后还能重新下载
+ * @details 取消走的是 abort 路径，不能再冒出一个 failed 或 finished 把界面文案盖掉。
+ */
+TEST_F(UpdateCheckerFixture, DownloaderCancelAbortsRemovesPartAndAllowsRestart)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::filesystem::path target    = pathOf(directory);
+    const QByteArray           payload{"installer bytes to cancel"};
+    const UpdateAsset          asset     = downloadAsset(payload);
+    const std::filesystem::path finalPath = target / asset.name.toStdWString();
+    const std::filesystem::path partPath  = partPathOf(finalPath);
+
+    FakeNetwork      network;
+    UpdateDownloader downloader{&network, target};
+    QString          finishedPath;
+    QString          failedMessage;
+    int              cancelledCount = 0;
+    QObject::connect(&downloader, &UpdateDownloader::finished, &downloader, [&](const QString &path) { finishedPath = path; });
+    QObject::connect(&downloader, &UpdateDownloader::failed, &downloader, [&](const QString &message) { failedMessage = message; });
+    QObject::connect(&downloader, &UpdateDownloader::cancelled, &downloader, [&]() { ++cancelledCount; });
+
+    network.queueReply(payload);
+    downloader.start(asset);
+    ASSERT_EQ(network.replies().size(), 1u);
+    FakeReply *reply = network.replies().front();
+    reply->deliver(5);
+    ASSERT_TRUE(std::filesystem::exists(partPath));
+
+    downloader.cancel();
+    EXPECT_FALSE(downloader.isRunning());
+    EXPECT_TRUE(reply->aborted()) << "取消要真的 abort 回应";
+    EXPECT_EQ(cancelledCount, 1);
+    EXPECT_TRUE(finishedPath.isEmpty()) << "取消不能当成下载完成";
+    EXPECT_TRUE(failedMessage.isEmpty()) << "取消不该报错：" << failedMessage.toStdString();
+    EXPECT_FALSE(std::filesystem::exists(partPath)) << "取消要删掉 .part";
+    EXPECT_FALSE(std::filesystem::exists(finalPath));
+
+    downloader.cancel();
+    EXPECT_EQ(cancelledCount, 1) << "没在下载时再取消不应重复通知";
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_EQ(network.aliveReplies(), 0) << "被取消的回应要释放";
+
+    network.queueReply(payload);
+    downloader.start(asset);
+    ASSERT_EQ(network.replies().size(), 2u) << "取消后应允许重新下载";
+    EXPECT_TRUE(downloader.isRunning());
+    network.replies().back()->finish();
+    EXPECT_EQ(failedMessage, QString()) << failedMessage.toStdString();
+    EXPECT_EQ(finishedPath, displayPath(finalPath));
+    ASSERT_TRUE(std::filesystem::exists(finalPath));
+}
+
+/**
+ * @brief 钉住运行中重复 start 被忽略，不能起第二个请求把第一份 .part 盖掉
+ */
+TEST_F(UpdateCheckerFixture, DownloaderIgnoresStartWhileRunning)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::filesystem::path target = pathOf(directory);
+    const QByteArray           payload{"one installer"};
+    const UpdateAsset          asset   = downloadAsset(payload);
+    const UpdateAsset          another = downloadAsset(payload, QStringLiteral("GyanisScribe-9.9.9-win64.exe"));
+
+    FakeNetwork      network;
+    UpdateDownloader downloader{&network, target};
+    int              zeroProgress = 0;
+    QObject::connect(&downloader, &UpdateDownloader::progress, &downloader, [&](const qint64 received, qint64) {
+        if (received == 0)
+        {
+            ++zeroProgress;
+        }
+    });
+
+    network.queueReply(payload);
+    downloader.start(asset);
+    ASSERT_EQ(network.replies().size(), 1u);
+    downloader.start(another);
+    EXPECT_EQ(network.replies().size(), 1u) << "运行中的 start 不能发第二个请求";
+    EXPECT_EQ(zeroProgress, 1);
+    EXPECT_TRUE(downloader.isRunning());
+    EXPECT_EQ(network.lastRequest().url().toString(), asset.url) << "请求地址应仍是第一次的资产";
+
+    QString finishedPath;
+    QObject::connect(&downloader, &UpdateDownloader::finished, &downloader, [&](const QString &path) { finishedPath = path; });
+    network.replies().front()->finish();
+    EXPECT_EQ(finishedPath, displayPath(target / asset.name.toStdWString()));
+    EXPECT_FALSE(std::filesystem::exists(target / another.name.toStdWString()));
+}
+
+/**
+ * @brief 钉住目录建不起来时当场失败、不发请求、不进入运行态，同时仍可再次尝试
+ * @details 缓存目录被一个同名文件占住时，应先报「无法准备更新下载目录」，而不是让请求发出去再莫名失败。
+ */
+TEST_F(UpdateCheckerFixture, DownloaderReportsUnusableDirectoryWithoutIssuingRequest)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::filesystem::path blocker = pathOf(directory) / L"NotADirectory";
+    {
+        QFile file{displayPath(blocker)};
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(file.write("x"), 1);
+    }
+
+    FakeNetwork      network;
+    UpdateDownloader downloader{&network, blocker};
+    QString          failedMessage;
+    QString          finishedPath;
+    QObject::connect(&downloader, &UpdateDownloader::finished, &downloader, [&](const QString &path) { finishedPath = path; });
+    QObject::connect(&downloader, &UpdateDownloader::failed, &downloader, [&](const QString &message) { failedMessage = message; });
+
+    const QByteArray payload{"installer bytes"};
+    downloader.start(downloadAsset(payload));
+    EXPECT_FALSE(downloader.isRunning());
+    EXPECT_TRUE(finishedPath.isEmpty());
+    EXPECT_NE(failedMessage.indexOf(QStringLiteral("无法准备更新下载目录")), -1) << failedMessage.toStdString();
+    EXPECT_EQ(network.replies().size(), 0u) << "目录都没准备好就不该发请求";
+}
+
+/**
+ * @brief 钉住析构时中止在飞回应、删 .part，且不接管注入网络的所有权
+ * @details 窗口关闭或重建时下载器可能正在写半截文件；析构后既不能留垃圾，也不能让回调打到已析构对象。
+ */
+TEST_F(UpdateCheckerFixture, DownloaderDestructorAbortsRemovesPartialAndKeepsNetworkAlive)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::filesystem::path target    = pathOf(directory);
+    const QByteArray           payload{"installer bytes in flight"};
+    const UpdateAsset          asset     = downloadAsset(payload);
+    const std::filesystem::path finalPath = target / asset.name.toStdWString();
+    const std::filesystem::path partPath  = partPathOf(finalPath);
+
+    auto        network  = std::make_unique<FakeNetwork>();
+    FakeNetwork *borrowed = network.get();
+    {
+        UpdateDownloader downloader{borrowed, target};
+        borrowed->queueReply(payload);
+        downloader.start(asset);
+        ASSERT_EQ(borrowed->replies().size(), 1u);
+        borrowed->replies().front()->deliver(6);
+        ASSERT_TRUE(std::filesystem::exists(partPath));
+    }
+    EXPECT_FALSE(std::filesystem::exists(partPath)) << "析构要删掉未完成的临时文件";
+    EXPECT_FALSE(std::filesystem::exists(finalPath)) << "析构不能留下最终文件";
+    EXPECT_TRUE(borrowed->replies().front()->aborted()) << "析构要先 abort 在飞回应";
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_EQ(borrowed->aliveReplies(), 0) << "被中止的回应要 deleteLater 释放";
+
+    // 注入的网络仍归用例：能继续用，也没有跟着下载器一起析构
+    borrowed->queueReply(payload);
+    UpdateDownloader second{borrowed, target};
+    QString          finishedPath;
+    QObject::connect(&second, &UpdateDownloader::finished, &second, [&](const QString &path) { finishedPath = path; });
+    second.start(asset);
+    ASSERT_EQ(borrowed->replies().size(), 2u);
+    borrowed->replies().back()->finish();
+    EXPECT_EQ(finishedPath, displayPath(finalPath));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_EQ(borrowed->aliveReplies(), 0) << "被取消的与成功的回应都要释放";
 }

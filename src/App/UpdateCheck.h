@@ -17,9 +17,14 @@
 #include <QPointer>
 #include <QString>
 
+#include <filesystem>
+#include <memory>
+#include <optional>
 #include <string_view>
 
 class QNetworkAccessManager;
+class QCryptographicHash;
+class QFile;
 
 namespace GyanisScribe::App
 {
@@ -27,6 +32,19 @@ namespace GyanisScribe::App
     /// 数据源：本仓的 GitHub Releases。仓址一搬家，这两条要成对改（一个问、一个给用户点）
     inline constexpr std::string_view kReleaseApiUrl  = "https://api.github.com/repos/Gyanis9/GyanisScribe/releases/latest";
     inline constexpr std::string_view kReleasePageUrl = "https://github.com/Gyanis9/GyanisScribe/releases";
+
+    /**
+     * @brief 最新正式版里可供软件内下载安装的 Windows 安装包
+     * @details 只有名称、地址、大小与摘要四项都通过校验的资产才会出现在这里；
+     *          任何一项不满足都当作「没有可用的安装包」，让界面退回打开下载页的旧路径。
+     */
+    struct UpdateAsset
+    {
+        QString name;     ///< 资产文件名，同时也是缓存目录里的落盘文件名
+        QString url;      ///< browser_download_url，https 且带主机名
+        qint64  size = 0; ///< 资产字节数，必须为正
+        QString sha256;   ///< GitHub digest 去掉前缀后的 64 位小写十六进制 SHA-256
+    };
 
     /**
      * @brief 最新一个正式版的摘要
@@ -37,12 +55,13 @@ namespace GyanisScribe::App
     {
         QString tagName; ///< 形如 v0.0.2 的标签
         QString pageUrl; ///< 发布页地址，点一下去下载
+        std::optional<UpdateAsset> installer; ///< 清单里名称、地址、大小与摘要都合格的安装包；没有时为空
     };
 
     /**
      * @brief 解析 GitHub Releases 的 latest 响应
      * @param payload 响应正文（JSON）
-     * @return 成功返回标签与发布页；不是对象、缺字段或字段不是字符串时返回 InvalidArgument 并点名缺了什么
+     * @return 成功返回标签、发布页与合格的安装包（没有就为空）；不是对象、缺字段或字段不是字符串时返回 InvalidArgument 并点名缺了什么
      */
     [[nodiscard]] Base::Expected<UpdateRelease> parseLatestRelease(const QByteArray &payload);
 
@@ -56,6 +75,7 @@ namespace GyanisScribe::App
         bool    hasNewer = false; ///< 有没有比本机版本新的正式版
         QString message;          ///< 一行中文状态
         QString link;             ///< 要给用户点的时候给发布页：有新版本或检查失败；其余情况为空
+        std::optional<UpdateAsset> installer; ///< 有新版本且清单里有合格安装包时带上它，供软件内下载
     };
 
     /**
@@ -88,8 +108,8 @@ namespace GyanisScribe::App
 
     /**
      * @brief 去 GitHub 问一次最新正式版
-     * @details 只做「查」，不做「换」：下载与替换可执行体要先有签名与原子替换那一套，
-     *          那是另一个量级的活；这里把发布页交给用户自己去点。
+     * @details 只做「查」：有新版本且清单里有合格安装包时，判定里会带上它供 UpdateDownloader 下载；
+     *          没有合格安装包就退回发布页让用户自己去点。
      *          失败不重试也不弹窗，原因同时进日志与回调——检查更新失败不该打断任何正事。
      */
     class UpdateChecker : public QObject
@@ -130,6 +150,90 @@ namespace GyanisScribe::App
     private:
         QNetworkAccessManager  *m_network = nullptr; ///< 网络入口；默认构造里归本对象，注入构造里不拥有
         QPointer<QNetworkReply> m_reply;             ///< 正在飞的那一条，重入与析构都要看它
+    };
+
+    /**
+     * @brief 把已经下载并校验通过的安装包交给系统启动，参数固定为静默更新模式
+     * @param installerPath 安装包路径（通常是缓存目录下那个 exe）
+     * @return QProcess::startDetached 是否成功把进程交出去
+     */
+    [[nodiscard]] bool launchUpdateInstaller(const QString &installerPath);
+
+    /**
+     * @brief 把清单里的安装包下到本地并校验大小与 SHA-256
+     * @details 目标目录是 Base::Paths::cacheDirectory() / "Updates"；下载先写 <name>.part，
+     *          校验通过才改名为最终文件。网络错误、校验失败、取消与析构都会清掉 .part；
+     *          失败或取消之后可以再次 start() 重试。网络入口只借用，不拥有。
+     */
+    class UpdateDownloader : public QObject
+    {
+        Q_OBJECT
+
+    public:
+        /**
+         * @brief 构造下载器，落盘目录取生产缓存目录
+         * @param network 网络入口，所有权仍归使用方，寿命必须盖过本对象
+         * @param parent Qt 父对象
+         */
+        explicit UpdateDownloader(QNetworkAccessManager *network, QObject *parent = nullptr);
+
+        /**
+         * @brief 用指定目录构造下载器，供用例把落盘位置换到临时目录
+         * @param network 网络入口，所有权仍归使用方
+         * @param directory 落盘目录；为空时退回 Base::Paths::cacheDirectory() / "Updates"
+         * @param parent Qt 父对象
+         */
+        UpdateDownloader(QNetworkAccessManager *network, std::filesystem::path directory, QObject *parent = nullptr);
+
+        /// 析构：掐掉还在飞的请求并清理未完成的临时文件
+        ~UpdateDownloader() override;
+
+        /**
+         * @brief 开始下载一份安装包
+         * @param asset 已通过清单校验的资产
+         * @details 下载中忽略再次调用；一开始就发 progress(0, size)；失败或取消后可再次调用重试。
+         */
+        void start(const UpdateAsset &asset);
+
+        /// 取消当前下载：中止请求、删掉 .part、发 cancelled()；没有在下载时什么也不做
+        void cancel();
+
+        /**
+         * @brief 当前是否有下载在飞
+         * @return true 表示请求已发出、尚未收场
+         */
+        [[nodiscard]] bool isRunning() const noexcept;
+
+    signals:
+        /// 收到更多字节：received 为累计已写盘字节数，total 为清单里的大小
+        void progress(qint64 received, qint64 total);
+
+        /// 下载、大小与 SHA-256 全部通过并把临时文件改名成最终文件之后发出
+        void finished(const QString &installerPath);
+
+        /// 下载或校验失败：正文是中文原因与下一步做法，发出前已清掉 .part
+        void failed(const QString &message);
+
+        /// 用户取消或析构中止了下载：.part 已清理
+        void cancelled();
+
+    private:
+        /// 把刚读到的字节写盘并计入哈希，同时发出累计进度；写盘失败时中止并清理
+        void appendData(const QByteArray &data);
+        /// 回应结束：读尾、校验、改名或清理失败，再通知界面
+        void finishReply(QNetworkReply *reply);
+        /// 关文件、清哈希、删临时文件并清空在飞的下载状态
+        void discardPartial();
+
+        QNetworkAccessManager        *m_network = nullptr; ///< 网络入口；不拥有
+        QPointer<QNetworkReply>       m_reply;            ///< 正在飞的那一条
+        std::optional<UpdateAsset>    m_asset;            ///< 当前下载的资产
+        std::filesystem::path         m_directory;        ///< 用例指定的落盘目录；空表示默认缓存目录
+        std::filesystem::path         m_partPath;         ///< 正在写的 .part 路径
+        std::filesystem::path         m_finalPath;        ///< 校验通过后要改名到的最终路径
+        std::unique_ptr<QFile>        m_file;             ///< 正在写的临时文件
+        std::unique_ptr<QCryptographicHash> m_hash;       ///< 增量 SHA-256
+        qint64                        m_received = 0;     ///< 已写盘的累计字节数
     };
 
 } // namespace GyanisScribe::App

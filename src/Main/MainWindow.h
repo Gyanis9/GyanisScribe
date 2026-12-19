@@ -18,11 +18,14 @@
 #include "Gui/Controls/Toast.h"
 
 #include <QByteArray>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 #include <QWidget>
 
 #include <filesystem>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -38,6 +41,7 @@ namespace GyanisScribe::Core
 
 namespace GyanisScribe::Gui
 {
+    class Button;
     class IconProvider;
     class ThemeManager;
 } // namespace GyanisScribe::Gui
@@ -345,6 +349,19 @@ namespace GyanisScribe::Main
          */
         void importPaletteFromFile(const QString &filePath);
 
+        /**
+         * @brief 注入「现在能不能安装更新」的就绪检查
+         * @param check 返回空串表示可以安装；返回非空则作为暂时不能安装的原因展示，等用户再点安装时重新询问
+         * @details 供启动安装前检查录屏、标注等未保存工作；默认不设置，等同于就绪。
+         */
+        void setUpdateReadinessCheck(std::function<QString()> check);
+
+        /**
+         * @brief 换掉启动更新安装包的那一步，供用例捕获路径而不真的拉起安装程序
+         * @param launcher 接收校验通过的安装包路径，返回是否已成功启动；为空时退回 launchUpdateInstaller
+         */
+        void setUpdateInstallLauncherForTesting(std::function<bool(const QString &)> launcher);
+
     signals:
         /**
          * @brief 动作条或「更多」菜单里点了一步
@@ -544,6 +561,12 @@ namespace GyanisScribe::Main
         // 排在历史后面只为照声明次序初始化（它默认是空的，构造列表里没写它；夹在中间会让后两项的初始化次序与声明不符）
         QNetworkAccessManager *m_updateNetwork = nullptr;                             ///< 关于页的更新请求入口：为空时自建，注入时只借用
         std::unique_ptr<GyanisScribe::App::UpdateChecker> m_updateChecker;           ///< 检查更新那一条：关于页按一下才发请求，不是启动就联网
+        std::unique_ptr<GyanisScribe::App::UpdateDownloader> m_updateDownloader;     ///< 下载并校验安装包那一条：关于页点「下载并安装」才发请求
+        std::optional<GyanisScribe::App::UpdateAsset> m_pendingUpdate;               ///< 最近一次检查给出的可安装更新；重新检查或没有时为空
+        QString m_verifiedUpdatePath;                                                ///< 已下载并校验通过的安装包路径；等就绪检查通过或重试启动时复用
+        std::function<QString()> m_updateReadinessCheck;                             ///< 安装前问一次现在能不能装：空或返回空串表示就绪
+        std::function<bool(const QString &)> m_updateInstallLauncher;                ///< 启动安装程序的那一步；为空时用 launchUpdateInstaller
+        QPointer<GyanisScribe::Gui::Button> m_updateInstallButton;                   ///< 关于页的下载/安装按钮；页未建时为空
         GyanisScribe::Gui::HistoryView                   *m_history       = nullptr; ///< 历史页控件，重读清单时刷新它
         GyanisScribe::Gui::MemoryView                    *m_memory        = nullptr; ///< 记忆库页控件，重读索引与各条横幅都在它身上
         QCheckBox                                        *m_memoryToggle  = nullptr; ///< 通用页的「截图记忆」勾选

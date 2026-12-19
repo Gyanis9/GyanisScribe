@@ -1893,6 +1893,16 @@ namespace GyanisScribe::Main
                             GyanisScribe::Gui::ToastKind::Success);
     }
 
+    void MainWindow::setUpdateReadinessCheck(std::function<QString()> check)
+    {
+        m_updateReadinessCheck = std::move(check);
+    }
+
+    void MainWindow::setUpdateInstallLauncherForTesting(std::function<bool(const QString &)> launcher)
+    {
+        m_updateInstallLauncher = std::move(launcher);
+    }
+
     QWidget *MainWindow::buildTransferRow()
     {
         auto *row    = new QWidget{this};
@@ -3017,6 +3027,12 @@ namespace GyanisScribe::Main
         auto *checkButton = new GyanisScribe::Gui::Button{uiText("检查更新"), content};
         checkButton->setOutlineVisible(true);
         checkButton->setAccessibleName(uiText("检查更新"));
+        auto *installButton = new GyanisScribe::Gui::Button{uiText("下载并安装"), content};
+        installButton->setObjectName(QStringLiteral("updateInstallButton"));
+        installButton->setAccessibleName(uiText("下载并安装更新"));
+        installButton->setOutlineVisible(true);
+        installButton->setVisible(false);
+        m_updateInstallButton = installButton;
         auto *status = new QLabel{content};
         status->setObjectName(QStringLiteral("pageHint"));
         status->setAccessibleName(uiText("检查更新"));
@@ -3026,19 +3042,111 @@ namespace GyanisScribe::Main
         QObject::connect(status, &QLabel::linkActivated, status, [](const QString &link) { QDesktopServices::openUrl(QUrl{link}); });
         auto *updateRequests = m_updateNetwork != nullptr ? m_updateNetwork : new QNetworkAccessManager{this};
         m_updateChecker = std::make_unique<GyanisScribe::App::UpdateChecker>(updateRequests, this);
+        m_updateDownloader = std::make_unique<GyanisScribe::App::UpdateDownloader>(updateRequests, this);
+        // 启动安装前先问就绪检查：录屏、标注等未保存工作没结束时只提示原因并留着已校验的路径，等用户再点
+        const auto startInstaller = [this, installButton, status]
+        {
+            const QString reason = m_updateReadinessCheck ? m_updateReadinessCheck() : QString{};
+            if (!reason.isEmpty())
+            {
+                status->setText(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("更新已下载并通过校验，但现在还不能安装：{}"), reason.toStdString()).c_str()));
+                installButton->setText(uiText("安装更新"));
+                return;
+            }
+            const bool started = m_updateInstallLauncher ? m_updateInstallLauncher(m_verifiedUpdatePath)
+                                                         : GyanisScribe::App::launchUpdateInstaller(m_verifiedUpdatePath);
+            if (started)
+            {
+                status->setText(uiText("正在启动安装程序…智录会关闭，安装完成后自动重新打开。"));
+                QCoreApplication::quit();
+                return;
+            }
+            status->setText(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("安装程序没能启动（可能取消了管理员授权）。请重试，或手动运行：{}"), m_verifiedUpdatePath.toStdString()).c_str()));
+            installButton->setText(uiText("重试安装"));
+        };
+
         QObject::connect(m_updateChecker.get(), &GyanisScribe::App::UpdateChecker::finished, status,
-                         [checkButton, status](const GyanisScribe::App::UpdateVerdict &verdict)
+                         [this, checkButton, status, installButton](const GyanisScribe::App::UpdateVerdict &verdict)
                          {
                              checkButton->setEnabled(true);
+                             m_pendingUpdate.reset();
+                             m_verifiedUpdatePath.clear();
+                             if (verdict.hasNewer && verdict.installer.has_value())
+                             {
+                                 m_pendingUpdate = verdict.installer;
+                                 installButton->setText(uiText("下载并安装"));
+                                 installButton->setVisible(true);
+                             }
+                             else
+                             {
+                                 installButton->setVisible(false);
+                             }
                              status->setText(updateStatusHtml(verdict));
                          });
+        QObject::connect(m_updateDownloader.get(), &GyanisScribe::App::UpdateDownloader::progress, status,
+                         [status](const qint64 received, const qint64 total)
+                         {
+                             const auto megabytes = [](const qint64 bytes)
+                             { return QString::number(static_cast<double>(bytes) / (1024.0 * 1024.0), 'f', 1) + QStringLiteral(" MB"); };
+                             status->setText(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("正在下载更新… {}%（{} / {}）"), received * 100 / std::max<qint64>(total, 1),
+                                                                      megabytes(received).toStdString(), megabytes(total).toStdString()).c_str()));
+                         });
+        QObject::connect(m_updateDownloader.get(), &GyanisScribe::App::UpdateDownloader::finished, status,
+                         [this, status, startInstaller](const QString &installerPath)
+                         {
+                             m_verifiedUpdatePath = installerPath;
+                             status->setText(uiText("更新包已下载并通过校验，正在启动安装…"));
+                             startInstaller();
+                         });
+        QObject::connect(m_updateDownloader.get(), &GyanisScribe::App::UpdateDownloader::failed, status,
+                         [installButton, status](const QString &message)
+                         {
+                             status->setText(message);
+                             installButton->setText(uiText("重试下载"));
+                         });
+        QObject::connect(m_updateDownloader.get(), &GyanisScribe::App::UpdateDownloader::cancelled, status,
+                         [this, installButton, status]
+                         {
+                             m_verifiedUpdatePath.clear();
+                             status->setText(uiText("已取消下载更新。"));
+                             installButton->setText(uiText("下载并安装"));
+                         });
+        QObject::connect(installButton, &QPushButton::clicked, page,
+                         [this, installButton, status, startInstaller]
+                         {
+                             if (m_updateDownloader->isRunning())
+                             {
+                                 m_updateDownloader->cancel();
+                                 return;
+                             }
+                             if (!m_verifiedUpdatePath.isEmpty())
+                             {
+                                 startInstaller();
+                                 return;
+                             }
+                             if (!m_pendingUpdate.has_value())
+                             {
+                                 return;
+                             }
+                             installButton->setText(uiText("取消下载"));
+                             status->setText(uiText("正在下载更新… 0%"));
+                             m_updateDownloader->start(*m_pendingUpdate);
+                         });
         QObject::connect(checkButton, &QPushButton::clicked, page,
-                         [this, checkButton, status]
+                         [this, checkButton, status, installButton]
                          {
                              if (m_updateChecker->isRunning())
                              {
                                  return;
                              }
+                             if (m_updateDownloader->isRunning())
+                             {
+                                 // 上一次下载还没收场就开始新一轮检查：先取消，免得旧安装包在校验完后悄悄启动安装
+                                 m_updateDownloader->cancel();
+                             }
+                             m_pendingUpdate.reset();
+                             m_verifiedUpdatePath.clear();
+                             installButton->setVisible(false);
                              checkButton->setEnabled(false);
                              status->setText(uiText("正在检查…"));
                              m_updateChecker->check();
@@ -3046,6 +3154,7 @@ namespace GyanisScribe::Main
         layout->addWidget(logo);
         layout->addWidget(text);
         layout->addWidget(checkButton, 0, Qt::AlignLeft);
+        layout->addWidget(installButton, 0, Qt::AlignLeft);
         layout->addWidget(status);
         page->addBodyWidget(content);
         return page;

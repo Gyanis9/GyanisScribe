@@ -1,18 +1,29 @@
 #include "App/UpdateCheck.h"
 
 #include "Base/Logger.h"
+#include "Base/Paths.h"
 #include "Base/Text.h"
 
+#include <QCryptographicHash>
+#include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QProcess>
 #include <QUrl>
 #include <QVersionNumber>
 
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
 #include <format>
+#include <limits>
+#include <memory>
+#include <system_error>
 
 namespace GyanisScribe::App
 {
@@ -48,6 +59,74 @@ namespace GyanisScribe::App
             }
             return text;
         }
+
+        /// 摘要只认 sha256:<64 位十六进制>；合格的存成不带前缀的小写十六进制，其余一律判不合格
+        [[nodiscard]] std::optional<QString> sha256Of(const QJsonValue &digest)
+        {
+            if (!digest.isString())
+            {
+                return std::nullopt;
+            }
+            const auto text = digest.toString();
+            constexpr auto kPrefix = std::string_view{"sha256:"};
+            if (text.size() != static_cast<qsizetype>(kPrefix.size()) + 64 || !text.startsWith(QString::fromLatin1(kPrefix.data(), static_cast<qsizetype>(kPrefix.size()))))
+            {
+                return std::nullopt;
+            }
+            const auto hex = text.mid(static_cast<qsizetype>(kPrefix.size()));
+            for (const auto character: hex)
+            {
+                const auto lower = character.toLower();
+                if (!((lower >= QLatin1Char('0') && lower <= QLatin1Char('9')) || (lower >= QLatin1Char('a') && lower <= QLatin1Char('f'))))
+                {
+                    return std::nullopt;
+                }
+            }
+            return hex.toLower();
+        }
+
+        /// 从 latest 回应的 assets 里挑出与标签同名、地址/大小/摘要都合格的安装包；任何一项不对都只当没有
+        [[nodiscard]] std::optional<UpdateAsset> installerOf(const QJsonObject &release, const QString &tagName)
+        {
+            const auto assets = release.value(QStringLiteral("assets"));
+            if (!assets.isArray())
+            {
+                return std::nullopt;
+            }
+            const auto expectedName = QStringLiteral("GyanisScribe-") + versionTextOf(tagName) + QStringLiteral("-win64.exe");
+            for (const auto &entry: assets.toArray())
+            {
+                const auto asset = entry.toObject();
+                if (asset.value(QStringLiteral("name")).toString() != expectedName)
+                {
+                    continue;
+                }
+                const auto urlText = asset.value(QStringLiteral("browser_download_url"));
+                if (!urlText.isString())
+                {
+                    return std::nullopt;
+                }
+                const QUrl url{urlText.toString()};
+                if (!url.isValid() || url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) != 0 || url.host().isEmpty())
+                {
+                    return std::nullopt;
+                }
+                const auto sizeValue = asset.value(QStringLiteral("size"));
+                const auto size      = sizeValue.toDouble(-1.0);
+                if (!sizeValue.isDouble() || !std::isfinite(size) || size <= 0.0 || size > static_cast<double>(std::numeric_limits<qint64>::max())
+                    || std::trunc(size) != size)
+                {
+                    return std::nullopt;
+                }
+                const auto digest = sha256Of(asset.value(QStringLiteral("digest")));
+                if (!digest)
+                {
+                    return std::nullopt;
+                }
+                return UpdateAsset{expectedName, url.toString(), static_cast<qint64>(size), *digest};
+            }
+            return std::nullopt;
+        }
     } // namespace
 
     Base::Expected<UpdateRelease> parseLatestRelease(const QByteArray &payload)
@@ -72,7 +151,8 @@ namespace GyanisScribe::App
             return std::unexpected(Base::Error{Base::ErrorCode::InvalidArgument, Base::uiTextUtf8("发布信息中缺少发布页地址：请前往发布页查看是否有新版本")});
         }
 
-        return UpdateRelease{.tagName = tag.toString().trimmed(), .pageUrl = page.toString().trimmed()};
+        const auto tagName = tag.toString().trimmed();
+        return UpdateRelease{.tagName = tagName, .pageUrl = page.toString().trimmed(), .installer = installerOf(object, tagName)};
     }
 
     QString failureMessageFor(const QNetworkReply::NetworkError error, const int httpStatus)
@@ -126,6 +206,14 @@ namespace GyanisScribe::App
 
         if (QVersionNumber::compare(latest, running) > 0)
         {
+            if (release.installer.has_value())
+            {
+                return UpdateVerdict{
+                        true,
+                        QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("有新版本 {}（本机 {}）：可以直接在软件里下载并安装。"), latestText.toStdString(), runningVersion.toStdString()).c_str()),
+                        release.pageUrl,
+                        release.installer};
+            }
             return UpdateVerdict{
                     true,
                     QString::fromUtf8(
@@ -203,6 +291,228 @@ namespace GyanisScribe::App
                              emit finished(verdictFor(QCoreApplication::applicationVersion(), *parsed));
                              reply->deleteLater();
                          });
+    }
+
+    bool launchUpdateInstaller(const QString &installerPath)
+    {
+        return QProcess::startDetached(installerPath, {QStringLiteral("/S"), QStringLiteral("/UPDATE")});
+    }
+
+    UpdateDownloader::UpdateDownloader(QNetworkAccessManager *network, QObject *parent) : QObject(parent), m_network(network)
+    {
+    }
+
+    UpdateDownloader::UpdateDownloader(QNetworkAccessManager *network, std::filesystem::path directory, QObject *parent) :
+        QObject(parent), m_network(network), m_directory(std::move(directory))
+    {
+    }
+
+    UpdateDownloader::~UpdateDownloader()
+    {
+        if (m_reply != nullptr)
+        {
+            // 析构时不再接任何回应信号：abort() 可能同步发 finished，槽里不能再回碰半死的对象
+            const QPointer<QNetworkReply> reply = m_reply;
+            m_reply                             = nullptr;
+            QObject::disconnect(reply, nullptr, this, nullptr);
+            reply->abort();
+            if (reply != nullptr)
+            {
+                reply->deleteLater();
+            }
+        }
+        discardPartial();
+    }
+
+    bool UpdateDownloader::isRunning() const noexcept
+    {
+        return m_reply != nullptr;
+    }
+
+    void UpdateDownloader::start(const UpdateAsset &asset)
+    {
+        if (m_reply != nullptr)
+        {
+            return;
+        }
+        const auto directory = m_directory.empty() ? Base::Paths::cacheDirectory() / "Updates" : m_directory;
+        if (const auto ensured = Base::Paths::ensureDirectory(directory); !ensured)
+        {
+            // ensureDirectory 的正文已带目录与原因，这里只补一句「这是下载更新要用的目录」
+            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("无法准备更新下载目录：{}"), ensured.error().message).c_str()));
+            return;
+        }
+        m_finalPath = directory / std::filesystem::path{asset.name.toStdWString()};
+        m_partPath  = std::filesystem::path{m_finalPath.wstring() + L".part"};
+        m_asset     = asset;
+        m_received  = 0;
+        m_hash      = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha256);
+        m_file      = std::make_unique<QFile>(QString::fromStdWString(m_partPath.wstring()));
+        if (!m_file->open(QIODevice::WriteOnly | QIODevice::Truncate))
+        {
+            const auto reason = m_file->errorString();
+            discardPartial();
+            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("无法写入更新文件（{}）：请检查缓存目录是否可写，然后重试"), reason.toStdString()).c_str()));
+            return;
+        }
+
+        QNetworkRequest request{QUrl{asset.url}};
+        request.setTransferTimeout(15000);
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        m_reply              = m_network->get(request);
+        QNetworkReply *reply = m_reply.data();
+        QObject::connect(reply, &QNetworkReply::readyRead, this,
+                         [this, reply]
+                         {
+                             if (m_reply != reply)
+                             {
+                                 return;
+                             }
+                             appendData(reply->readAll());
+                         });
+        QObject::connect(reply, &QNetworkReply::finished, this,
+                         [this, reply]
+                         {
+                             // 取消与析构先把 m_reply 摘掉再 abort：旧回应迟到的 finished 只能自己清掉
+                             if (m_reply != reply)
+                             {
+                                 reply->deleteLater();
+                                 return;
+                             }
+                             finishReply(reply);
+                         });
+        emit progress(0, asset.size);
+    }
+
+    void UpdateDownloader::appendData(const QByteArray &data)
+    {
+        if (data.isEmpty() || m_reply == nullptr || !m_asset.has_value() || m_file == nullptr)
+        {
+            return;
+        }
+        if (m_file->write(data) != data.size())
+        {
+            QPointer<QNetworkReply> reply = m_reply;
+            m_reply                       = nullptr;
+            if (reply != nullptr)
+            {
+                reply->abort();
+                reply->deleteLater();
+            }
+            discardPartial();
+            emit failed(QString::fromUtf8(Base::uiTextUtf8("写入更新文件失败：磁盘空间不足或缓存目录不可写，请清理后重试").c_str()));
+            return;
+        }
+        m_file->flush();
+        m_hash->addData(data);
+        m_received += data.size();
+        emit progress(m_received, m_asset->size);
+    }
+
+    void UpdateDownloader::finishReply(QNetworkReply *reply)
+    {
+        const auto error = reply->error();
+        if (error != QNetworkReply::NoError)
+        {
+            const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            Base::Logger::warning(std::format("下载更新失败：{}（HTTP {}）", reply->errorString().toStdString(), status));
+            m_reply = nullptr;
+            discardPartial();
+            reply->deleteLater();
+            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("下载更新失败：{}，请重试"), errorStringOf(error).toStdString()).c_str()));
+            return;
+        }
+
+        appendData(reply->readAll());
+        if (m_reply != reply)
+        {
+            // appendData 写盘失败时已经收场并通知过了
+            reply->deleteLater();
+            return;
+        }
+
+        if (m_file == nullptr || !m_asset.has_value() || !m_hash)
+        {
+            m_reply = nullptr;
+            discardPartial();
+            reply->deleteLater();
+            return;
+        }
+        m_file->close();
+        const auto asset = *m_asset;
+        if (m_received != asset.size)
+        {
+            m_reply = nullptr;
+            discardPartial();
+            reply->deleteLater();
+            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("更新包大小不符（应为 {} 字节，实际 {} 字节）：请重试下载"), asset.size, m_received).c_str()));
+            return;
+        }
+        const auto actualDigest = QString::fromLatin1(m_hash->result().toHex());
+        if (actualDigest != asset.sha256)
+        {
+            m_reply = nullptr;
+            discardPartial();
+            reply->deleteLater();
+            emit failed(QString::fromUtf8(Base::uiTextUtf8("更新包校验失败（SHA-256 不一致）：请重试下载").c_str()));
+            return;
+        }
+
+        const auto finalPath = m_finalPath;
+        std::error_code ignored;
+        std::filesystem::remove(finalPath, ignored);
+        std::error_code renameError;
+        std::filesystem::rename(m_partPath, finalPath, renameError);
+        if (renameError)
+        {
+            m_reply = nullptr;
+            discardPartial();
+            reply->deleteLater();
+            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("无法保存更新包：{}"), renameError.message()).c_str()));
+            return;
+        }
+        // 先清在飞标记与临时态再发信号：槽里 isRunning() 为假，也可以立刻重试或再次 start()
+        m_reply = nullptr;
+        discardPartial();
+        reply->deleteLater();
+        emit progress(asset.size, asset.size);
+        emit finished(Base::Paths::toDisplayText(finalPath));
+    }
+
+    void UpdateDownloader::cancel()
+    {
+        if (m_reply == nullptr)
+        {
+            return;
+        }
+        QPointer<QNetworkReply> reply = m_reply;
+        m_reply                       = nullptr;
+        reply->abort();
+        discardPartial();
+        reply->deleteLater();
+        emit cancelled();
+    }
+
+    void UpdateDownloader::discardPartial()
+    {
+        if (m_file != nullptr)
+        {
+            if (m_file->isOpen())
+            {
+                m_file->close();
+            }
+            m_file.reset();
+        }
+        m_hash.reset();
+        if (!m_partPath.empty())
+        {
+            std::error_code ignored;
+            std::filesystem::remove(m_partPath, ignored);
+            m_partPath.clear();
+        }
+        m_finalPath.clear();
+        m_asset.reset();
+        m_received = 0;
     }
 
 } // namespace GyanisScribe::App

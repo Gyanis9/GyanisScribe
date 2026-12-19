@@ -38,7 +38,16 @@ namespace GyanisScribe::TestSupport
         }
 
         void abort() override
-        {}
+        {
+            // 与真回应一致：取消会让请求以 OperationCanceledError 收场一次；已经结束的回应不再重复发
+            if (isFinished())
+            {
+                return;
+            }
+            setError(QNetworkReply::OperationCanceledError, QStringLiteral("离线回应被取消"));
+            setFinished(true);
+            emit finished();
+        }
 
         [[nodiscard]] qint64 bytesAvailable() const override
         {
@@ -53,6 +62,15 @@ namespace GyanisScribe::TestSupport
         /// 按测试或出图脚本指定的结果结束这次请求。
         void finish()
         {
+            // 真回应先把已到的正文通过 readyRead 交出去，再把 finished 发出来；下载器靠这两步读完并校验
+            if (isFinished())
+            {
+                return;
+            }
+            if (m_payload.size() > m_offset)
+            {
+                emit readyRead();
+            }
             setFinished(true);
             emit finished();
         }

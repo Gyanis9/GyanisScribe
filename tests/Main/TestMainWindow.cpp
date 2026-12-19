@@ -71,6 +71,7 @@ using GyanisScribe::TestSupport::OfflineUpdateReply;
 #include <QApplication>
 #include <QCheckBox>
 #include <QColor>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QFile>
@@ -5392,6 +5393,509 @@ TEST_F(MainWindowFixture, StandardPagesStayCompleteInsideTheCompactWindow)
         const QRect visible{status->mapTo(scroll->viewport(), QPoint{0, 0}), status->size()};
         EXPECT_TRUE(QRect(QPoint{0, 0}, scroll->viewport()->size()).contains(visible)) << "状态行在最小宽下滚不到";
     }
+
+
+namespace
+{
+    struct AboutUpdateControls
+    {
+        GyanisScribe::Gui::Button *check   = nullptr;
+        GyanisScribe::Gui::Button *install = nullptr;
+        QLabel                    *status  = nullptr;
+    };
+
+    [[nodiscard]] AboutUpdateControls aboutUpdateControls(GyanisScribe::Gui::SettingsPage *about)
+    {
+        AboutUpdateControls controls;
+        for (auto *button: about->findChildren<QPushButton *>())
+        {
+            if (button->objectName() == QStringLiteral("updateInstallButton"))
+            {
+                controls.install = static_cast<GyanisScribe::Gui::Button *>(button); // 控制类没有 Q_OBJECT，但其按钮都从工厂里带轮廓创建
+            }
+            else if (button->accessibleName() == GyanisScribe::Base::uiText("检查更新"))
+            {
+                controls.check = static_cast<GyanisScribe::Gui::Button *>(button);
+            }
+        }
+        for (auto *label: about->findChildren<QLabel *>())
+        {
+            if (label->objectName() == QStringLiteral("pageHint") && label->accessibleName() == GyanisScribe::Base::uiText("检查更新"))
+            {
+                controls.status = label;
+            }
+        }
+        return controls;
+    }
+
+    [[nodiscard]] QByteArray releaseJsonWithInstaller(const QString &tag, const QString &pageUrl, const QString &assetName, const QString &assetUrl, const qint64 size, const QString &sha256)
+    {
+        return QStringLiteral(R"({"tag_name":"%1","html_url":"%2","assets":[{"name":"%3","browser_download_url":"%4","size":%5,"digest":"sha256:%6"}]})")
+                .arg(tag, pageUrl, assetName, assetUrl, QString::number(size), sha256)
+                .toUtf8();
+    }
+
+    [[nodiscard]] QString sha256HexOf(const QByteArray &payload)
+    {
+        return QString::fromLatin1(QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
+    }
+
+    // 测试写到真实缓存目录，所以只清理本用例那一个名字的成品与半成品，不动目录里别的东西
+    void removeCachedInstaller(const QString &name)
+    {
+        std::error_code ignored;
+        const std::filesystem::path directory = GyanisScribe::Base::Paths::cacheDirectory() / "Updates";
+        std::filesystem::remove(directory / name.toStdWString(), ignored);
+        std::filesystem::remove(directory / (name + QStringLiteral(".part")).toStdWString(), ignored);
+    }
+
+    constexpr auto kAboutInstallerName = "GyanisScribe-9.8.7-win64.exe";
+    constexpr auto kAboutReleasePage   = "https://example.invalid/releases/v9.8.7/download";
+    constexpr auto kAboutAssetUrl      = "https://example.invalid/download/GyanisScribe-9.8.7-win64.exe";
+} // namespace
+
+/**
+ * @brief 钉住关于页从「发现带校验信息的安装包」到「下载、校验、启动安装」的完整闭环
+ * @details 检查回应带合格 assets 才露出安装按钮；点击开始下载后按钮变取消，替身 finish 才交出字节；
+ *          落盘文件的内容、路径、无 .part 与启动器收到的路径都要对得上，就绪检查真的被问过。
+ */
+TEST_F(MainWindowFixture, AboutOffersInPlaceUpdateThenDownloadsVerifiesAndLaunchesInstaller)
+{
+    ApplicationVersionGuard restoreVersion{QStringLiteral("1.2.3")};
+    auto ownedNetwork = std::make_unique<OfflineUpdateNetwork>();
+    auto *offline = ownedNetwork.get();
+    m_updateNetwork = std::move(ownedNetwork);
+    const QString runningVersion = QApplication::applicationVersion();
+    const QString installerName = QString::fromLatin1(kAboutInstallerName);
+    const QByteArray payload{"MZ GyanisScribe test installer payload"};
+    const std::filesystem::path expectedPath = GyanisScribe::Base::Paths::cacheDirectory() / "Updates" / installerName.toStdWString();
+    const QString expectedDisplay = QString::fromStdWString(expectedPath.wstring());
+    removeCachedInstaller(installerName);
+    const auto cleanup = qScopeGuard([&installerName] { removeCachedInstaller(installerName); });
+
+    makeWindow();
+    m_window->open(MainWindowPage::About);
+    settleEvents();
+    auto *about = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(about, nullptr);
+    const AboutUpdateControls controls = aboutUpdateControls(about);
+    ASSERT_NE(controls.check, nullptr);
+    ASSERT_NE(controls.install, nullptr);
+    ASSERT_NE(controls.status, nullptr);
+    EXPECT_EQ(controls.install->accessibleName(), GyanisScribe::Base::uiText("下载并安装更新"));
+    EXPECT_TRUE(controls.install->outlineVisible());
+    EXPECT_FALSE(controls.install->isVisible()) << "没检查出新版本前不该露安装按钮";
+
+    offline->queueReply(releaseJsonWithInstaller(QStringLiteral("v9.8.7"), QString::fromLatin1(kAboutReleasePage), installerName, QString::fromLatin1(kAboutAssetUrl), payload.size(), sha256HexOf(payload)));
+    QTest::mouseClick(controls.check, Qt::LeftButton);
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{1});
+    EXPECT_FALSE(controls.install->isVisible()) << "检查还没回来就不该露安装按钮";
+    offline->replies().back()->finish();
+    settleEvents();
+    EXPECT_TRUE(controls.check->isEnabled());
+
+    const GyanisScribe::App::UpdateAsset asset{installerName, QString::fromLatin1(kAboutAssetUrl), static_cast<qint64>(payload.size()), sha256HexOf(payload)};
+    const GyanisScribe::App::UpdateVerdict offered = GyanisScribe::App::verdictFor(
+            runningVersion, GyanisScribe::App::UpdateRelease{QStringLiteral("v9.8.7"), QString::fromLatin1(kAboutReleasePage), asset});
+    ASSERT_TRUE(offered.hasNewer);
+    ASSERT_TRUE(offered.installer.has_value());
+    EXPECT_TRUE(controls.install->isVisible());
+    EXPECT_TRUE(controls.install->isEnabled());
+    EXPECT_EQ(controls.install->text(), GyanisScribe::Base::uiText("下载并安装"));
+    EXPECT_EQ(controls.status->text(), updateStatusHtml(offered));
+    EXPECT_NE(controls.status->text().indexOf(QStringLiteral("可以直接在软件里下载并安装")), -1) << controls.status->text().toStdString();
+
+    int readinessQueries = 0;
+    QStringList launched;
+    m_window->setUpdateReadinessCheck([&readinessQueries]
+    {
+        ++readinessQueries;
+        return QString{};
+    });
+    m_window->setUpdateInstallLauncherForTesting([&launched](const QString &path)
+    {
+        launched.append(path);
+        return true;
+    });
+    const auto clearCallbacks = qScopeGuard([this]
+    {
+        m_window->setUpdateReadinessCheck({});
+        m_window->setUpdateInstallLauncherForTesting({});
+    });
+
+    offline->queueReply(payload);
+    controls.install->click();
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{2}) << "点下载并安装应发出一次安装包请求";
+    OfflineUpdateReply *download = offline->replies().back();
+    ASSERT_NE(download, nullptr);
+    EXPECT_FALSE(download->isFinished());
+    EXPECT_EQ(controls.install->text(), GyanisScribe::Base::uiText("取消下载"));
+    EXPECT_NE(controls.status->text().indexOf(QStringLiteral("正在下载更新… 0%（")), -1) << controls.status->text().toStdString();
+    EXPECT_TRUE(launched.isEmpty());
+    EXPECT_EQ(readinessQueries, 0) << "下载还没完成不该问就绪";
+    EXPECT_FALSE(std::filesystem::exists(expectedPath));
+
+    download->finish();
+    settleEvents();
+    EXPECT_EQ(launched, QStringList{expectedDisplay});
+    EXPECT_EQ(readinessQueries, 1);
+    EXPECT_EQ(controls.status->text(), GyanisScribe::Base::uiText("正在启动安装程序…智录会关闭，安装完成后自动重新打开。"));
+    ASSERT_TRUE(std::filesystem::exists(expectedPath));
+    {
+        QFile file{expectedDisplay};
+        ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+        EXPECT_EQ(file.readAll(), payload);
+    }
+    EXPECT_FALSE(std::filesystem::exists(std::filesystem::path{expectedPath.wstring() + L".part"}));
+    EXPECT_EQ(offline->replies().size(), std::size_t{2}) << "校验通过后不该再发请求";
+    EXPECT_EQ(offline->unexpectedRequests(), 0);
+    EXPECT_EQ(currentPage(), about);
+}
+
+/**
+ * @brief 钉住就绪检查拦下安装时保留已校验的包、按钮变「安装更新」，原因清掉后再点只重试启动不重新下载
+ * @details 忙的时候不能拉起安装程序也不能丢掉已下载的成品；再次点击必须重新问就绪，通过后直接启动。
+ */
+TEST_F(MainWindowFixture, AboutHoldsVerifiedInstallerUntilReadinessAllows)
+{
+    ApplicationVersionGuard restoreVersion{QStringLiteral("1.2.3")};
+    auto ownedNetwork = std::make_unique<OfflineUpdateNetwork>();
+    auto *offline = ownedNetwork.get();
+    m_updateNetwork = std::move(ownedNetwork);
+    const QString installerName = QString::fromLatin1(kAboutInstallerName);
+    const QByteArray payload{"MZ GyanisScribe test installer payload"};
+    const std::filesystem::path expectedPath = GyanisScribe::Base::Paths::cacheDirectory() / "Updates" / installerName.toStdWString();
+    const QString expectedDisplay = QString::fromStdWString(expectedPath.wstring());
+    removeCachedInstaller(installerName);
+    const auto cleanup = qScopeGuard([&installerName] { removeCachedInstaller(installerName); });
+
+    makeWindow();
+    m_window->open(MainWindowPage::About);
+    settleEvents();
+    auto *about = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(about, nullptr);
+    const AboutUpdateControls controls = aboutUpdateControls(about);
+    ASSERT_NE(controls.check, nullptr);
+    ASSERT_NE(controls.install, nullptr);
+    ASSERT_NE(controls.status, nullptr);
+
+    QString reason = QStringLiteral("正在录屏，请先结束当前录制");
+    int readinessQueries = 0;
+    QStringList launched;
+    m_window->setUpdateReadinessCheck([&reason, &readinessQueries]
+    {
+        ++readinessQueries;
+        return reason;
+    });
+    m_window->setUpdateInstallLauncherForTesting([&launched](const QString &path)
+    {
+        launched.append(path);
+        return true;
+    });
+    const auto clearCallbacks = qScopeGuard([this]
+    {
+        m_window->setUpdateReadinessCheck({});
+        m_window->setUpdateInstallLauncherForTesting({});
+    });
+
+    offline->queueReply(releaseJsonWithInstaller(QStringLiteral("v9.8.7"), QString::fromLatin1(kAboutReleasePage), installerName, QString::fromLatin1(kAboutAssetUrl), payload.size(), sha256HexOf(payload)));
+    QTest::mouseClick(controls.check, Qt::LeftButton);
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{1});
+    offline->replies().back()->finish();
+    settleEvents();
+    ASSERT_TRUE(controls.install->isVisible());
+    offline->queueReply(payload);
+    controls.install->click();
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{2});
+    offline->replies().back()->finish();
+    settleEvents();
+
+    EXPECT_TRUE(launched.isEmpty()) << "就绪检查没通过不该拉起安装程序";
+    EXPECT_EQ(readinessQueries, 1);
+    EXPECT_EQ(controls.status->text(), QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("更新已下载并通过校验，但现在还不能安装：{}"), reason.toStdString()).c_str()));
+    EXPECT_EQ(controls.install->text(), GyanisScribe::Base::uiText("安装更新"));
+    EXPECT_TRUE(std::filesystem::exists(expectedPath)) << "被就绪检查拦下时已校验的包要留着";
+    EXPECT_EQ(offline->replies().size(), std::size_t{2}) << "拦下后不该自动重下";
+
+    reason.clear();
+    controls.install->click();
+    settleEvents();
+    EXPECT_EQ(readinessQueries, 2) << "再次点安装要重新问就绪";
+    EXPECT_EQ(launched, QStringList{expectedDisplay});
+    EXPECT_EQ(controls.status->text(), GyanisScribe::Base::uiText("正在启动安装程序…智录会关闭，安装完成后自动重新打开。"));
+    EXPECT_EQ(offline->replies().size(), std::size_t{2}) << "已有校验通过的路径时应直接重试启动，不重新下载";
+    EXPECT_EQ(offline->unexpectedRequests(), 0);
+}
+
+/**
+ * @brief 钉住启动器返回失败时给出中文说明与路径、按钮变「重试安装」，再点只重新启动不重新下载
+ * @details 未注入就绪检查时默认视为就绪；第一次启动失败后成品仍在，第二次启动成功才报正在启动。
+ */
+TEST_F(MainWindowFixture, AboutOffersRetryWhenInstallerFailsToStart)
+{
+    ApplicationVersionGuard restoreVersion{QStringLiteral("1.2.3")};
+    auto ownedNetwork = std::make_unique<OfflineUpdateNetwork>();
+    auto *offline = ownedNetwork.get();
+    m_updateNetwork = std::move(ownedNetwork);
+    const QString installerName = QString::fromLatin1(kAboutInstallerName);
+    const QByteArray payload{"MZ GyanisScribe test installer payload"};
+    const std::filesystem::path expectedPath = GyanisScribe::Base::Paths::cacheDirectory() / "Updates" / installerName.toStdWString();
+    const QString expectedDisplay = QString::fromStdWString(expectedPath.wstring());
+    removeCachedInstaller(installerName);
+    const auto cleanup = qScopeGuard([&installerName] { removeCachedInstaller(installerName); });
+
+    makeWindow();
+    m_window->open(MainWindowPage::About);
+    settleEvents();
+    auto *about = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(about, nullptr);
+    const AboutUpdateControls controls = aboutUpdateControls(about);
+    ASSERT_NE(controls.check, nullptr);
+    ASSERT_NE(controls.install, nullptr);
+    ASSERT_NE(controls.status, nullptr);
+
+    QStringList launched;
+    m_window->setUpdateInstallLauncherForTesting([&launched](const QString &path)
+    {
+        launched.append(path);
+        return launched.size() > 1;
+    });
+    const auto clearCallbacks = qScopeGuard([this]
+    {
+        m_window->setUpdateReadinessCheck({});
+        m_window->setUpdateInstallLauncherForTesting({});
+    });
+
+    offline->queueReply(releaseJsonWithInstaller(QStringLiteral("v9.8.7"), QString::fromLatin1(kAboutReleasePage), installerName, QString::fromLatin1(kAboutAssetUrl), payload.size(), sha256HexOf(payload)));
+    QTest::mouseClick(controls.check, Qt::LeftButton);
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{1});
+    offline->replies().back()->finish();
+    settleEvents();
+    ASSERT_TRUE(controls.install->isVisible());
+    offline->queueReply(payload);
+    controls.install->click();
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{2});
+    offline->replies().back()->finish();
+    settleEvents();
+
+    EXPECT_EQ(launched, QStringList{expectedDisplay});
+    EXPECT_EQ(controls.status->text(), QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("安装程序没能启动（可能取消了管理员授权）。请重试，或手动运行：{}"), expectedDisplay.toStdString()).c_str()));
+    EXPECT_EQ(controls.install->text(), GyanisScribe::Base::uiText("重试安装"));
+    EXPECT_TRUE(std::filesystem::exists(expectedPath));
+
+    controls.install->click();
+    settleEvents();
+    EXPECT_EQ(launched, QStringList({expectedDisplay, expectedDisplay}));
+    EXPECT_EQ(controls.status->text(), GyanisScribe::Base::uiText("正在启动安装程序…智录会关闭，安装完成后自动重新打开。"));
+    EXPECT_EQ(offline->replies().size(), std::size_t{2}) << "重试安装不该重新下载";
+    EXPECT_EQ(offline->unexpectedRequests(), 0);
+}
+
+/**
+ * @brief 钉住下载内容与清单哈希不符时阻止启动、报中文校验失败并删掉 .part，按钮变「重试下载」且能再次发起下载
+ * @details 哈希必须真的算了才会失败：同样字节的合格摘要对照留在上面成功用例里；服务端内容没变时重试仍会失败。
+ */
+TEST_F(MainWindowFixture, AboutRejectsTamperedDownloadAndRetriesDownload)
+{
+    ApplicationVersionGuard restoreVersion{QStringLiteral("1.2.3")};
+    auto ownedNetwork = std::make_unique<OfflineUpdateNetwork>();
+    auto *offline = ownedNetwork.get();
+    m_updateNetwork = std::move(ownedNetwork);
+    const QString installerName = QString::fromLatin1(kAboutInstallerName);
+    const QByteArray payload{"MZ GyanisScribe test installer payload"};
+    const QString tamperedDigest = sha256HexOf(QByteArray{"different bytes"});
+    const std::filesystem::path expectedPath = GyanisScribe::Base::Paths::cacheDirectory() / "Updates" / installerName.toStdWString();
+    removeCachedInstaller(installerName);
+    const auto cleanup = qScopeGuard([&installerName] { removeCachedInstaller(installerName); });
+
+    makeWindow();
+    m_window->open(MainWindowPage::About);
+    settleEvents();
+    auto *about = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(about, nullptr);
+    const AboutUpdateControls controls = aboutUpdateControls(about);
+    ASSERT_NE(controls.check, nullptr);
+    ASSERT_NE(controls.install, nullptr);
+    ASSERT_NE(controls.status, nullptr);
+
+    QStringList launched;
+    m_window->setUpdateInstallLauncherForTesting([&launched](const QString &path)
+    {
+        launched.append(path);
+        return true;
+    });
+    const auto clearCallbacks = qScopeGuard([this]
+    {
+        m_window->setUpdateReadinessCheck({});
+        m_window->setUpdateInstallLauncherForTesting({});
+    });
+
+    offline->queueReply(releaseJsonWithInstaller(QStringLiteral("v9.8.7"), QString::fromLatin1(kAboutReleasePage), installerName, QString::fromLatin1(kAboutAssetUrl), payload.size(), tamperedDigest));
+    QTest::mouseClick(controls.check, Qt::LeftButton);
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{1});
+    offline->replies().back()->finish();
+    settleEvents();
+    ASSERT_TRUE(controls.install->isVisible());
+    offline->queueReply(payload);
+    controls.install->click();
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{2});
+    ASSERT_FALSE(offline->replies().back()->isFinished());
+    EXPECT_TRUE(std::filesystem::exists(std::filesystem::path{expectedPath.wstring() + L".part"}));
+    offline->replies().back()->finish();
+    settleEvents();
+
+    EXPECT_TRUE(launched.isEmpty()) << "哈希不符的包不能交给启动器";
+    EXPECT_EQ(controls.status->text(), GyanisScribe::Base::uiText("更新包校验失败（SHA-256 不一致）：请重试下载"));
+    EXPECT_EQ(controls.install->text(), GyanisScribe::Base::uiText("重试下载"));
+    EXPECT_FALSE(std::filesystem::exists(expectedPath));
+    EXPECT_FALSE(std::filesystem::exists(std::filesystem::path{expectedPath.wstring() + L".part"})) << "校验失败要删掉半成品";
+
+    offline->queueReply(payload);
+    controls.install->click();
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{3}) << "失败后再次点击应重新发起下载";
+    EXPECT_EQ(controls.install->text(), GyanisScribe::Base::uiText("取消下载"));
+    EXPECT_NE(controls.status->text().indexOf(QStringLiteral("正在下载更新… 0%（")), -1) << controls.status->text().toStdString();
+    offline->replies().back()->finish();
+    settleEvents();
+    EXPECT_TRUE(launched.isEmpty());
+    EXPECT_EQ(controls.install->text(), GyanisScribe::Base::uiText("重试下载"));
+    EXPECT_EQ(offline->unexpectedRequests(), 0);
+}
+
+/**
+ * @brief 钉住下载中点同一按钮是取消：回应被中止、.part 删掉、文案与状态复位，再点能重新下载并完成安装
+ * @details 取消不是失败也不该拉起安装程序；重启后的下载才把校验通过的路径交给启动器。
+ */
+TEST_F(MainWindowFixture, AboutCancelsDownloadAndCanStartAgain)
+{
+    ApplicationVersionGuard restoreVersion{QStringLiteral("1.2.3")};
+    auto ownedNetwork = std::make_unique<OfflineUpdateNetwork>();
+    auto *offline = ownedNetwork.get();
+    m_updateNetwork = std::move(ownedNetwork);
+    const QString installerName = QString::fromLatin1(kAboutInstallerName);
+    const QByteArray payload{"MZ GyanisScribe test installer payload"};
+    const std::filesystem::path expectedPath = GyanisScribe::Base::Paths::cacheDirectory() / "Updates" / installerName.toStdWString();
+    const QString expectedDisplay = QString::fromStdWString(expectedPath.wstring());
+    removeCachedInstaller(installerName);
+    const auto cleanup = qScopeGuard([&installerName] { removeCachedInstaller(installerName); });
+
+    makeWindow();
+    m_window->open(MainWindowPage::About);
+    settleEvents();
+    auto *about = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(about, nullptr);
+    const AboutUpdateControls controls = aboutUpdateControls(about);
+    ASSERT_NE(controls.check, nullptr);
+    ASSERT_NE(controls.install, nullptr);
+    ASSERT_NE(controls.status, nullptr);
+
+    QStringList launched;
+    m_window->setUpdateInstallLauncherForTesting([&launched](const QString &path)
+    {
+        launched.append(path);
+        return true;
+    });
+    const auto clearCallbacks = qScopeGuard([this]
+    {
+        m_window->setUpdateReadinessCheck({});
+        m_window->setUpdateInstallLauncherForTesting({});
+    });
+
+    offline->queueReply(releaseJsonWithInstaller(QStringLiteral("v9.8.7"), QString::fromLatin1(kAboutReleasePage), installerName, QString::fromLatin1(kAboutAssetUrl), payload.size(), sha256HexOf(payload)));
+    QTest::mouseClick(controls.check, Qt::LeftButton);
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{1});
+    offline->replies().back()->finish();
+    settleEvents();
+    ASSERT_TRUE(controls.install->isVisible());
+    offline->queueReply(payload);
+    controls.install->click();
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{2});
+    OfflineUpdateReply *cancelled = offline->replies().back();
+    ASSERT_FALSE(cancelled->isFinished());
+    EXPECT_EQ(controls.install->text(), GyanisScribe::Base::uiText("取消下载"));
+    EXPECT_TRUE(std::filesystem::exists(std::filesystem::path{expectedPath.wstring() + L".part"}));
+
+    controls.install->click();
+    settleEvents();
+    EXPECT_TRUE(cancelled->isFinished());
+    EXPECT_EQ(controls.status->text(), GyanisScribe::Base::uiText("已取消下载更新。"));
+    EXPECT_EQ(controls.install->text(), GyanisScribe::Base::uiText("下载并安装"));
+    EXPECT_TRUE(launched.isEmpty());
+    EXPECT_FALSE(std::filesystem::exists(expectedPath));
+    EXPECT_FALSE(std::filesystem::exists(std::filesystem::path{expectedPath.wstring() + L".part"})) << "取消要删掉半成品";
+
+    offline->queueReply(payload);
+    controls.install->click();
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{3}) << "取消后再次点击应重新下载";
+    ASSERT_FALSE(offline->replies().back()->isFinished());
+    offline->replies().back()->finish();
+    settleEvents();
+    EXPECT_EQ(launched, QStringList{expectedDisplay});
+    EXPECT_EQ(controls.status->text(), GyanisScribe::Base::uiText("正在启动安装程序…智录会关闭，安装完成后自动重新打开。"));
+    EXPECT_EQ(offline->unexpectedRequests(), 0);
+}
+
+/**
+ * @brief 钉住检查结果没有合格安装包时安装按钮保持隐藏，并保留旧的发布页链接文案
+ * @details 先让一轮带合格安装包的检查露出按钮，再点检查：进行中就隐藏，回来后没有安装包也继续隐藏。
+ */
+TEST_F(MainWindowFixture, AboutHidesInstallActionWhenCheckFindsNoVerifiedInstaller)
+{
+    ApplicationVersionGuard restoreVersion{QStringLiteral("1.2.3")};
+    auto ownedNetwork = std::make_unique<OfflineUpdateNetwork>();
+    auto *offline = ownedNetwork.get();
+    m_updateNetwork = std::move(ownedNetwork);
+    const QString runningVersion = QApplication::applicationVersion();
+    const QString installerName = QString::fromLatin1(kAboutInstallerName);
+    const QByteArray payload{"MZ GyanisScribe test installer payload"};
+    makeWindow();
+    m_window->open(MainWindowPage::About);
+    settleEvents();
+    auto *about = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(about, nullptr);
+    const AboutUpdateControls controls = aboutUpdateControls(about);
+    ASSERT_NE(controls.check, nullptr);
+    ASSERT_NE(controls.install, nullptr);
+    ASSERT_NE(controls.status, nullptr);
+
+    offline->queueReply(releaseJsonWithInstaller(QStringLiteral("v9.8.7"), QString::fromLatin1(kAboutReleasePage), installerName, QString::fromLatin1(kAboutAssetUrl), payload.size(), sha256HexOf(payload)));
+    QTest::mouseClick(controls.check, Qt::LeftButton);
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{1});
+    offline->replies().back()->finish();
+    settleEvents();
+    ASSERT_TRUE(controls.install->isVisible());
+
+    const QString currentRelease = QStringLiteral("v1.2.3");
+    const QString currentLink = QStringLiteral("https://example.invalid/releases/v1.2.3");
+    offline->queueReply(QByteArray{R"({"tag_name":"v1.2.3","html_url":"https://example.invalid/releases/v1.2.3"})"});
+    QTest::mouseClick(controls.check, Qt::LeftButton);
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{2});
+    EXPECT_FALSE(controls.install->isVisible()) << "重新检查时上一轮的安装入口要收掉";
+    EXPECT_FALSE(controls.check->isEnabled());
+    offline->replies().back()->finish();
+    settleEvents();
+    EXPECT_TRUE(controls.check->isEnabled());
+    EXPECT_FALSE(controls.install->isVisible());
+    const GyanisScribe::App::UpdateVerdict latest = GyanisScribe::App::verdictFor(
+            runningVersion, GyanisScribe::App::UpdateRelease{currentRelease, currentLink});
+    EXPECT_EQ(controls.status->text(), updateStatusHtml(latest));
+    EXPECT_EQ(controls.status->text(), GyanisScribe::Base::uiText("已是最新（1.2.3）"));
+    EXPECT_EQ(offline->unexpectedRequests(), 0);
+}
 
     /**
      * @brief 钉住回溯设置写失败时界面回到配置真实值、有可见 Danger 与 tooltip，协调器读到的仍是真实配置
