@@ -6295,5 +6295,21 @@
             <source>数据</source>
             <translation>Data</translation>
         </message>
+        <message>
+            <source>取声段 {} 读不出时长：{}</source>
+            <translation>Audio segment {} has no readable duration: {}</translation>
+        </message>
+        <message>
+            <source>贴图登记册里有一格是空的</source>
+            <translation>A pin slot in the registry is empty</translation>
+        </message>
+        <message>
+            <source>{}…（中段省略 {} 字符）…{}</source>
+            <translation>{}… ({} characters omitted)…{}</translation>
+        </message>
+        <message>
+            <source>{} 的完整输出（最多 {} 字符）：\n{}</source>
+            <translation>Full output of {} (up to {} characters):\n{}</translation>
+        </message>
     </context>
 </TS>
