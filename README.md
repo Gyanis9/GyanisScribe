@@ -256,6 +256,7 @@ tests/          逐级镜像 src 的目录结构，统一 GoogleTest
 | [docs/OcrBackends.md](docs/OcrBackends.md) | 两个识别后端的选型顺序与模型目录查找路径 |
 | [docs/ThirdPartyLicenses.md](docs/ThirdPartyLicenses.md) | 随包分发的组件、许可证与合规路线 |
 | [docs/UiStyleGuide.md](docs/UiStyleGuide.md) | 设计令牌、窗口样式与深浅主题对照 |
+| [CHANGELOG.md](CHANGELOG.md) | 各版本的变更记录 |
 
 ## 参与贡献
 
