@@ -936,6 +936,67 @@ TEST_F(MemoryViewFixture, ViewOwnsImportDialog)
     view.hideImportProgress();
     EXPECT_TRUE(dialog->isHidden()) << "导入结束后对话框还开着";
 }
+/**
+ * @brief 钉住导入期间不重建应用下拉：进度刷新可以更新列表，但下拉档位保持导入前的样子
+ * @details 导入每 25 个文件就刷新一次；若每次都清空重填，正在选的应用会抖动并重复全表统计。
+ *          导入中索引里出现的新应用暂不进下拉；隐藏进度时一次补齐并保留原选择，且只查一次应用分布。
+ */
+TEST_F(MemoryViewFixture, ImportProgressDefersAppFilterRebuildUntilFinished)
+{
+    const QDateTime now = QDateTime::currentDateTime();
+    const auto      firstImage = patternImage(false);
+    addResult(writeImage("before-import.png", firstImage), firstImage, QStringLiteral("导入前"), now, QStringLiteral("code"), QStringLiteral("笔记"));
+    auto view = makeView();
+    view.refresh();
+
+    auto *appFilter = view.findChild<QComboBox *>(QStringLiteral("memoryAppFilter"));
+    ASSERT_NE(appFilter, nullptr);
+    const int codeIndex = appFilter->findData(QStringLiteral("code"));
+    ASSERT_GE(codeIndex, 0);
+    appFilter->setCurrentIndex(codeIndex);
+    ASSERT_EQ(view.rowCount(), 1);
+    const quint64 queriesBeforeImport = m_index->appsQueryCountForTesting();
+
+    const std::filesystem::path importDirectory = std::filesystem::path(m_temp.path().toStdString());
+    addIndexOnly(importDirectory / "imported-excel.png", QStringLiteral("表格"), now, QStringLiteral("excel"));
+    Core::MemoryImportProgress progress{.scanned = 1, .inserted = 1};
+    view.setImportProgress(progress);
+    view.refresh();
+    EXPECT_EQ(view.rowCount(), 1) << "导入中的列表刷新仍应遵守当前的应用筛选";
+    EXPECT_EQ(appFilter->findData(QStringLiteral("excel")), -1) << "导入尚未结束，下拉不该重建出刚入库的应用";
+    EXPECT_EQ(appFilter->currentData().toString(), QStringLiteral("code")) << "导入中的刷新不该动用户选定的应用";
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), queriesBeforeImport) << "导入中刷新列表不该触发应用分布查询";
+
+    // 模拟后续每 25 个文件一次的进度刷新：每次都多一个应用，下拉始终保持导入前档位
+    for (int batch = 2; batch <= 4; ++batch)
+    {
+        addIndexOnly(importDirectory / ("imported-app-" + std::to_string(batch) + ".png"), QStringLiteral("批量 %1").arg(batch), now.addSecs(batch),
+                     QStringLiteral("app-%1").arg(batch));
+        progress.scanned  = batch * 25;
+        progress.inserted = batch * 25;
+        view.setImportProgress(progress);
+        view.refresh();
+        EXPECT_EQ(appFilter->findData(QStringLiteral("app-%1").arg(batch)), -1);
+        EXPECT_EQ(appFilter->currentData().toString(), QStringLiteral("code"));
+        EXPECT_EQ(view.rowCount(), 1);
+        EXPECT_EQ(m_index->appsQueryCountForTesting(), queriesBeforeImport);
+    }
+
+    view.hideImportProgress();
+    for (const QString &processName: {QStringLiteral("excel"), QStringLiteral("app-2"), QStringLiteral("app-3"), QStringLiteral("app-4")})
+    {
+        EXPECT_GE(appFilter->findData(processName), 0) << "导入结束后下拉缺少 " << processName.toStdString();
+    }
+    EXPECT_EQ(appFilter->currentData().toString(), QStringLiteral("code")) << "导入结束后应保留原先选中的应用";
+    EXPECT_EQ(view.rowCount(), 1) << "补齐下拉不该改动当前筛选结果";
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), queriesBeforeImport + 1) << "导入结束只应补查一次应用分布";
+
+    // 结束后的普通刷新仍重建下拉，但走缓存，不再多打 GROUP BY
+    view.refresh();
+    EXPECT_GE(appFilter->findData(QStringLiteral("excel")), 0);
+    EXPECT_EQ(appFilter->currentData().toString(), QStringLiteral("code"));
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), queriesBeforeImport + 1);
+}
 
 /**
  * @brief 钉住排除应用对话框列出应用与已排除项、保存前按条数确认并返回完整勾选

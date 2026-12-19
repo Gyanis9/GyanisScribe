@@ -526,6 +526,43 @@ TEST(PiiDetector, KeepsDistinctNonOverlappingMatches)
 }
 
 /**
+ * @brief 钉住部分重叠且跨过中间一项形成链条的候选合并成一条并集框
+ * @details 手机号、座机、邮箱三者中只有座机夹在中间，分别与前后的框相交；按两端不相交若就分两条，
+ *          座机会漏出并集，因此必须整条链并成一条，保留面积最大的邮箱类型与样例。
+ */
+TEST(PiiDetector, MergesPartiallyOverlappingCandidatesAcrossAChain)
+{
+    const OcrResult ocr = makeResult({
+            makeLine({OcrWord{QStringLiteral("13800138000"), QRect(20, 20, 180, 24)}, OcrWord{QStringLiteral("010-12345678"), QRect(180, 20, 180, 24)},
+                      OcrWord{QStringLiteral("alice@example.com"), QRect(340, 20, 220, 24)}}),
+    });
+
+    const std::vector<PiiItem> items = detectPii(ocr, {}, kFrameSize);
+
+    ASSERT_EQ(items.size(), 1U) << "部分重叠的链没有合并成一条";
+    EXPECT_EQ(items.at(0).kind, PiiKind::Email);
+    EXPECT_EQ(items.at(0).physicalBox, QRect(20, 20, 540, 24)) << "并集框必须覆盖从手机号到邮箱的整条链";
+    EXPECT_EQ(items.at(0).maskedSample, QStringLiteral("a***@example.com"));
+}
+
+/**
+ * @brief 钉住与二维码框部分重叠的手机号并入同一条：并集框要覆盖二维码框外的号码
+ */
+TEST(PiiDetector, MergesPartlyOverlappingBarcodeAndPhoneIntoUnionBox)
+{
+    const OcrResult          ocr = makeResult({
+            makeLine({OcrWord{QStringLiteral("13800138000"), QRect(100, 60, 160, 24)}}),
+    });
+    const std::vector<QRect> barcodeBoxes{QRect(40, 40, 100, 100)};
+
+    const std::vector<PiiItem> items = detectPii(ocr, barcodeBoxes, kFrameSize);
+
+    ASSERT_EQ(items.size(), 1U) << "二维码框与手机号框部分重叠时不能各列一条";
+    EXPECT_EQ(items.at(0).kind, PiiKind::Barcode);
+    EXPECT_EQ(items.at(0).physicalBox, QRect(40, 40, 220, 100)) << "并集框必须覆盖手机号伸出二维码框的右半段";
+}
+
+/**
  * @brief 钉住所有类型的脱敏样例都不含完整敏感串
  */
 TEST(PiiDetector, MaskedSamplesDoNotExposeFullSensitiveStrings)

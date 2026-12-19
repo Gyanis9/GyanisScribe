@@ -405,7 +405,12 @@ namespace GyanisScribe::Gui
     void MemoryView::refresh()
     {
         m_refreshPending = false;
-        rebuildAppFilter();
+        // 导入每 25 个文件就刷一次进度页；下拉里的应用分布整轮导入期间只会增不会减，
+        // 逐次清空重填既让用户正在选的项抖动，也平白多打一遍全表 GROUP BY，结束时统一重建
+        if (!m_importInProgress)
+        {
+            rebuildAppFilter();
+        }
         auto results = m_index.search(currentQuery());
 
         if (!results)
@@ -491,6 +496,7 @@ namespace GyanisScribe::Gui
 
     void MemoryView::setImportProgress(const Core::MemoryImportProgress &progress)
     {
+        m_importInProgress = true;
         if (m_importDialog == nullptr)
         {
             m_importDialog = new ImportProgressDialog{this};
@@ -517,6 +523,12 @@ namespace GyanisScribe::Gui
         {
             // 关闭而不是销毁：下一次导入复用同一个对话框，进度读数从新的一轮重新写
             m_importDialog->close();
+        }
+        // 导入期间攒下的新应用在这里一次补进下拉；没有导入时这里不算一次需要重填的变动
+        if (m_importInProgress)
+        {
+            m_importInProgress = false;
+            rebuildAppFilter();
         }
     }
 

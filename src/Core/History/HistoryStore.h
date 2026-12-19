@@ -60,9 +60,11 @@ namespace GyanisScribe::Core
          * @param policy 保留策略
          * @param now 判过期用的时刻
          * @return 时间倒序的记录，以及被跳过的坏记录条数与第一条原因
-         * @details 成品已经不在了的记录在这里被丢掉：列表里点一张不存在的图，
+         * @details 成品确定已经不在了的记录在这里被丢掉：列表里点一张不存在的图，
          *          比列表少一条更难解释。单条读不懂只跳过该条，原始 JSON 留给下次写回。
-         * @note 整份清单读不出来（根 JSON 坏掉、文件打不开）仍整体报错，
+         *          检查成品是否存在时 stat 失败（断开的网络盘、无权限等）不能当成不在，
+         *          这类条目保留并记 warning，等路径恢复后照常打开。
+         * @note 整份清单读不出来（根 JSON 坏掉、文件打不开、清单本身 stat 不了或读出错）仍整体报错，
          *       不拿一份空表冒充成功。
          */
         [[nodiscard]] Base::Expected<HistoryLoadResult> load(const HistoryRetentionPolicy &policy, const QDateTime &now) const;
@@ -105,6 +107,8 @@ namespace GyanisScribe::Core
          * @brief 原样读出清单，不裁也不丢
          * @return 好记录、坏记录与第一条原因；文件不存在时返回空表
          * @details 单条读不懂只跳过该条并留下原因；根 JSON 坏掉仍整体报错。
+         *          检查清单是否存在或读取内容时报错都整体返回错误，不返回空表，
+         *          避免随后 append/remove/clear 把用户的清单覆盖成空白。
          */
         [[nodiscard]] Base::Expected<RawHistory> readRaw() const;
 

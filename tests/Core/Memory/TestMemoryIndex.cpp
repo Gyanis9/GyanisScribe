@@ -727,3 +727,204 @@ TEST_F(MemoryIndex, SearchTenThousandEntriesUnderBudget)
 #endif
     EXPECT_LE(average, kAverageBudgetMilliseconds) << "查询平均耗时超出预算";
 }
+
+// 钉住应用分布缓存：重复读取不再打全表，任何增删/改名/清空/事务收尾后都能看到最新分布
+TEST_F(MemoryIndex, AppsCacheServesRepeatedReadsAndInvalidatesOnEveryMutation)
+{
+    const auto moment = QDateTime::fromSecsSinceEpoch(1767225600);
+    const auto chrome = tempFile(QStringLiteral("cache-chrome.png"));
+    const auto code   = tempFile(QStringLiteral("cache-code.png"));
+    const auto other  = tempFile(QStringLiteral("cache-other.png"));
+    ASSERT_TRUE(m_index->upsertPending(entryFor(chrome, Core::MemorySource::Capture, moment, QSize(10, 10), QStringLiteral("chrome"))).has_value());
+    ASSERT_TRUE(m_index->upsertPending(entryFor(code, Core::MemorySource::Capture, moment.addSecs(1), QSize(10, 10), QStringLiteral("code"))).has_value());
+
+    // 初次查询落一次真实 GROUP BY，随后无论重复多少次、列表返回什么都走缓存
+    const auto first = m_index->apps();
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(first->size(), 2U);
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), 1U);
+    const auto repeated = m_index->apps();
+    ASSERT_TRUE(repeated.has_value());
+    ASSERT_EQ(repeated->size(), first->size());
+    for (std::size_t index = 0; index < first->size(); ++index)
+    {
+        EXPECT_EQ((*repeated)[index].processName, (*first)[index].processName);
+        EXPECT_EQ((*repeated)[index].count, (*first)[index].count);
+    }
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), 1U) << "重复读应用分布不该再执行 GROUP BY";
+
+    // 新进程名写入：旧缓存必须失效，否则下拉看不到新应用
+    ASSERT_TRUE(m_index->upsertPending(entryFor(other, Core::MemorySource::Capture, moment.addSecs(2), QSize(10, 10), QStringLiteral("firefox"))).has_value());
+    const auto afterInsert = m_index->apps();
+    ASSERT_TRUE(afterInsert.has_value());
+    EXPECT_EQ(afterInsert->size(), 3U);
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), 2U);
+    const auto countOf = [](const std::vector<Core::MemoryAppCount> &apps, const QString &processName) -> int
+    {
+        for (const auto &app: apps)
+        {
+            if (app.processName == processName)
+            {
+                return app.count;
+            }
+        }
+        return 0;
+    };
+    EXPECT_EQ(countOf(*afterInsert, QStringLiteral("chrome")), 1);
+    EXPECT_EQ(countOf(*afterInsert, QStringLiteral("firefox")), 1);
+
+    // 同路径覆盖改进程名（同一 path_key 走 UPDATE 分支）也要显式失效
+    const auto renamedId = m_index->upsertPending(entryFor(chrome, Core::MemorySource::Capture, moment.addSecs(3), QSize(10, 10), QStringLiteral("firefox")));
+    ASSERT_TRUE(renamedId.has_value());
+    const auto afterRename = m_index->apps();
+    ASSERT_TRUE(afterRename.has_value());
+    EXPECT_EQ(countOf(*afterRename, QStringLiteral("chrome")), 0);
+    EXPECT_EQ(countOf(*afterRename, QStringLiteral("firefox")), 2);
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), 3U);
+
+    // 只改 OCR 文本与状态不改应用分布，前面的缓存应当继续命中
+    ASSERT_TRUE(m_index->updateOcr(*renamedId, QStringLiteral("缓存测试"), QString{}, QStringLiteral("done"), QString{}, false).has_value());
+    ASSERT_TRUE(m_index->markOcrFailed(*renamedId, QStringLiteral("临时失败")).has_value());
+    ASSERT_TRUE(m_index->resetOcr(*renamedId).has_value());
+    const auto afterOcrOnly = m_index->apps();
+    ASSERT_TRUE(afterOcrOnly.has_value());
+    ASSERT_EQ(afterOcrOnly->size(), afterRename->size());
+    for (std::size_t index = 0; index < afterRename->size(); ++index)
+    {
+        EXPECT_EQ((*afterOcrOnly)[index].processName, (*afterRename)[index].processName);
+        EXPECT_EQ((*afterOcrOnly)[index].count, (*afterRename)[index].count);
+    }
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), 3U) << "只改识别状态不该让应用分布缓存失效";
+
+    // 按路径删除、按进程删除、按来源删除都要失效
+    ASSERT_TRUE(m_index->removeByPath(other).has_value());
+    const auto afterRemoveByPath = m_index->apps();
+    ASSERT_TRUE(afterRemoveByPath.has_value());
+    EXPECT_EQ(afterRemoveByPath->size(), 2U);
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), 4U);
+
+    ASSERT_TRUE(m_index->removeProcess(QStringLiteral("FIREFOX")).has_value());
+    const auto afterRemoveProcess = m_index->apps();
+    ASSERT_TRUE(afterRemoveProcess.has_value());
+    EXPECT_EQ(afterRemoveProcess->size(), 1U);
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), 5U);
+
+    const auto importRow = tempFile(QStringLiteral("cache-import.png"));
+    ASSERT_TRUE(m_index->upsertPending(entryFor(importRow, Core::MemorySource::Import, moment.addSecs(4), QSize(10, 10))).has_value());
+    const auto withEmptyProcess = m_index->apps();
+    ASSERT_TRUE(withEmptyProcess.has_value());
+    EXPECT_EQ(withEmptyProcess->size(), 2U) << "空进程名的导入行也占一档";
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), 6U);
+
+    // 清空后应用列表必须只剩已删数据之外的结果
+    ASSERT_TRUE(m_index->clear().has_value());
+    const auto afterClear = m_index->apps();
+    ASSERT_TRUE(afterClear.has_value());
+    EXPECT_TRUE(afterClear->empty());
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), 7U);
+
+    // 关库再开：若缓存没在 close/open 失效，重开后会拿旧值
+    ASSERT_TRUE(m_index->upsertPending(entryFor(chrome, Core::MemorySource::Capture, moment, QSize(10, 10), QStringLiteral("chrome"))).has_value());
+    ASSERT_TRUE(m_index->apps().has_value());
+    const quint64 beforeClose = m_index->appsQueryCountForTesting();
+    m_index->close();
+    ASSERT_TRUE(m_index->open().has_value());
+    const auto afterReopen = m_index->apps();
+    ASSERT_TRUE(afterReopen.has_value());
+    EXPECT_EQ(afterReopen->size(), 1U);
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), beforeClose + 1) << "重开后应重新查，而不是吐关闭前缓存的旧列表";
+}
+
+// 钉住缓存不会把未提交的事务内容留在外面：回滚后仍读旧分布，提交后读到新分布
+TEST_F(MemoryIndex, AppsCacheFollowsTransactionBoundary)
+{
+    const auto moment = QDateTime::fromSecsSinceEpoch(1767225600);
+    ASSERT_TRUE(m_index->upsertPending(entryFor(tempFile(QStringLiteral("tx-base.png")), Core::MemorySource::Capture, moment, QSize(10, 10), QStringLiteral("chrome"))).has_value());
+    const auto base = m_index->apps();
+    ASSERT_TRUE(base.has_value());
+    const quint64 baseQueries = m_index->appsQueryCountForTesting();
+
+    ASSERT_TRUE(m_index->beginTransaction().has_value());
+    ASSERT_TRUE(m_index->upsertPending(entryFor(tempFile(QStringLiteral("tx-new.png")), Core::MemorySource::Capture, moment.addSecs(1), QSize(10, 10), QStringLiteral("firefox"))).has_value());
+    ASSERT_TRUE(m_index->rollbackTransaction().has_value());
+    const auto afterRollback = m_index->apps();
+    ASSERT_TRUE(afterRollback.has_value());
+    EXPECT_EQ(afterRollback->size(), 1U) << "回滚后不能把事务里新加的应用留在缓存里";
+    EXPECT_EQ(afterRollback->front().processName, QStringLiteral("chrome"));
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), baseQueries + 1);
+
+    ASSERT_TRUE(m_index->beginTransaction().has_value());
+    ASSERT_TRUE(m_index->upsertPending(entryFor(tempFile(QStringLiteral("tx-commit.png")), Core::MemorySource::Capture, moment.addSecs(2), QSize(10, 10), QStringLiteral("firefox"))).has_value());
+    ASSERT_TRUE(m_index->commitTransaction().has_value());
+    const auto afterCommit = m_index->apps();
+    ASSERT_TRUE(afterCommit.has_value());
+    EXPECT_EQ(afterCommit->size(), 2U) << "提交后应看到事务里新加的应用";
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), baseQueries + 2);
+    const auto cachedAgain = m_index->apps();
+    ASSERT_TRUE(cachedAgain.has_value());
+    ASSERT_EQ(cachedAgain->size(), afterCommit->size());
+    for (std::size_t index = 0; index < afterCommit->size(); ++index)
+    {
+        EXPECT_EQ((*cachedAgain)[index].processName, (*afterCommit)[index].processName);
+        EXPECT_EQ((*cachedAgain)[index].count, (*afterCommit)[index].count);
+    }
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), baseQueries + 2) << "事务收尾后的重复读仍应命中缓存";
+}
+
+// 钉住容量淘汰与缺失清理也会让应用分布缓存失效
+TEST_F(MemoryIndex, AppsCacheInvalidatesAfterEnforceCapacityAndPruneMissing)
+{
+    const auto moment = QDateTime::fromSecsSinceEpoch(1767225600);
+    const auto oldCapture = tempFile(QStringLiteral("evict-old.png"));
+    const auto newCapture = tempFile(QStringLiteral("evict-new.png"));
+    {
+        std::ofstream file{newCapture, std::ios::binary};
+        file << "x";
+    }
+    ASSERT_TRUE(m_index->upsertPending(entryFor(oldCapture, Core::MemorySource::Capture, moment, QSize(10, 10), QStringLiteral("chrome"))).has_value());
+    const auto newestId = m_index->upsertPending(entryFor(newCapture, Core::MemorySource::Capture, moment.addSecs(1), QSize(10, 10), QStringLiteral("firefox")));
+    ASSERT_TRUE(newestId.has_value());
+    const auto before = m_index->apps();
+    ASSERT_TRUE(before.has_value());
+    const quint64 beforeQueries = m_index->appsQueryCountForTesting();
+
+    const auto evicted = m_index->enforceCapacity(1, *newestId);
+    ASSERT_TRUE(evicted.has_value());
+    EXPECT_EQ(evicted->size(), 1U);
+    const auto afterEviction = m_index->apps();
+    ASSERT_TRUE(afterEviction.has_value());
+    EXPECT_EQ(afterEviction->size(), 1U);
+    EXPECT_EQ(afterEviction->front().processName, QStringLiteral("firefox"));
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), beforeQueries + 1);
+
+    // 落一份真实文件给缺图清理留一条存活，另一条路径不存在
+    const auto survivingPath = tempFile(QStringLiteral("prune-present.png"));
+    {
+        std::ofstream file{survivingPath, std::ios::binary};
+        file << "x";
+    }
+    ASSERT_TRUE(m_index->upsertPending(entryFor(survivingPath, Core::MemorySource::Capture, moment.addSecs(2), QSize(10, 10), QStringLiteral("code"))).has_value());
+    ASSERT_TRUE(m_index->upsertPending(entryFor(tempFile(QStringLiteral("prune-gone.png")), Core::MemorySource::Capture, moment.addSecs(3), QSize(10, 10), QStringLiteral("browser"))).has_value());
+    const auto beforePrune = m_index->apps();
+    ASSERT_TRUE(beforePrune.has_value());
+    const quint64 pruneQueries = m_index->appsQueryCountForTesting();
+
+    const auto pruned = m_index->pruneMissing();
+    ASSERT_TRUE(pruned.has_value());
+    EXPECT_EQ(*pruned, 1);
+    const auto afterPrune = m_index->apps();
+    ASSERT_TRUE(afterPrune.has_value());
+    EXPECT_EQ(afterPrune->size(), 2U);
+    for (const auto &app: *afterPrune)
+    {
+        EXPECT_NE(app.processName, QStringLiteral("browser"));
+    }
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), pruneQueries + 1);
+
+    // 删掉全部截图来源后应用列表应清空
+    ASSERT_TRUE(m_index->removeCaptureEntries().has_value());
+    const auto afterRemoveCaptures = m_index->apps();
+    ASSERT_TRUE(afterRemoveCaptures.has_value());
+    EXPECT_TRUE(afterRemoveCaptures->empty());
+    EXPECT_EQ(m_index->appsQueryCountForTesting(), pruneQueries + 2);
+}

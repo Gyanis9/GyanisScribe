@@ -77,6 +77,15 @@ TEST(MarkdownBuilder, WrapsCodeLinesInFenceExactly)
     EXPECT_EQ(buildMarkdown(result), QStringLiteral("正文\n```\nif (x) {\nreturn 1;\n}\nif (y) {\n```\n"));
 }
 
+TEST(MarkdownBuilder, FenceOutrunsBackticksInsideCode)
+{
+    // OCR 认出代码里的 ```（Markdown 示例、模板字符串）时，三条围栏会被提前闭合，后面半段代码漏到框外
+    OcrResult result;
+    result.lines = {line(QStringLiteral("正文"), 10), line(QStringLiteral("const doc = `"), 40, 20, 80),
+                    line(QStringLiteral("```js"), 65, 20, 80), line(QStringLiteral("return 1;"), 90, 20, 80)};
+    EXPECT_EQ(buildMarkdown(result), QStringLiteral("正文\n````\nconst doc = `\n```js\nreturn 1;\n````\n"));
+}
+
 TEST(MarkdownBuilder, FencesFlatCodeRunFromWordBoxesWithoutTextIndent)
 {
     // 真实 OCR 的词文本不带前导空格，缩进只体现在词框位置：平铺缩进的连续行照样成块

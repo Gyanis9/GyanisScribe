@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -26,6 +27,10 @@
 #include <optional>
 #include <string>
 #include <utility>
+
+#ifdef _WIN32
+#include <process.h>
+#endif
 
 using GyanisScribe::Core::HistoryEntry;
 using GyanisScribe::Core::HistoryKind;
@@ -157,6 +162,54 @@ namespace
         std::filesystem::path m_directory; ///< 本用例的临时目录
         std::filesystem::path m_storePath; ///< 历史清单路径
     };
+
+#ifdef _WIN32
+    /**
+     * @brief 用 ACL 临时拒绝所有人读目录，让目录里条目的 stat 返回 ERROR_ACCESS_DENIED
+     * @details 没有可注入的 stat 接口时，这是复现「网络盘断开 / 无权限」最接近的窗口行为；
+     *          析构时恢复，用例中途失败也不会把临时目录锁死。
+     */
+    class TemporaryAclDeny
+    {
+    public:
+        explicit TemporaryAclDeny(const std::filesystem::path &directory) : m_directory(directory)
+        {
+            m_active = run(L"/deny \"*S-1-1-0:(OI)(CI)(F)\"");
+        }
+
+        ~TemporaryAclDeny()
+        {
+            restore();
+        }
+
+        TemporaryAclDeny(const TemporaryAclDeny &)            = delete;
+        TemporaryAclDeny &operator=(const TemporaryAclDeny &) = delete;
+
+        [[nodiscard]] bool active() const
+        {
+            return m_active;
+        }
+
+        void restore()
+        {
+            if (m_active)
+            {
+                m_active = false;
+                (void)run(L"/remove:d \"*S-1-1-0\"");
+            }
+        }
+
+    private:
+        [[nodiscard]] bool run(const std::wstring &arguments) const
+        {
+            const std::wstring command = L"icacls \"" + m_directory.wstring() + L"\" " + arguments + L" > nul 2>&1";
+            return ::_wsystem(command.c_str()) == 0;
+        }
+
+        std::filesystem::path m_directory;
+        bool                  m_active = false;
+    };
+#endif
 
 } // namespace
 
@@ -314,6 +367,77 @@ TEST_F(HistoryFixture, StoreDropsRecordsWhoseFileIsGone)
 }
 
 /**
+ * @brief 钉住「检查成品存在时 stat 失败」不能当成成品已删除：记录保留，不因网络盘或权限抖动丢历史
+ * @details Windows 上非法路径字符会被 STL 当作「不存在」并清掉 error_code，造不出 stat 失败；
+ *          这里用 ACL 临时拒绝读目录（子项 stat 返回 ERROR_ACCESS_DENIED），这才是断网/无权限的真实形态。
+ *          恢复 ACL 的动作在析构里做，断言提前返回也不会把临时目录锁死。
+ */
+TEST_F(HistoryFixture, StoreKeepsRecordsWhoseExistenceCheckFailed)
+{
+#ifndef _WIN32
+    GTEST_SKIP() << "用 ACL 制造 stat 失败是 Windows 行为";
+#else
+    HistoryStore store{storePath()};
+    const auto   kept   = makeArtifact("kept.png");
+    const auto   locked = m_directory / "locked";
+    std::filesystem::create_directories(locked);
+    const auto probe = locked / "artifact.png";
+    std::ofstream{probe} << "x";
+    const TemporaryAclDeny deny{locked};
+    if (!deny.active())
+    {
+        GTEST_SKIP() << "这台机器上 icacls 拒绝目录读取失败，造不出 stat 出错的前提";
+    }
+    std::error_code probeError;
+    ASSERT_FALSE(std::filesystem::exists(probe, probeError));
+    ASSERT_TRUE(static_cast<bool>(probeError)) << "前提不成立：这个路径居然 stat 成功了";
+
+    ASSERT_TRUE(static_cast<bool>(store.append(HistoryEntry{.moment = kNow, .kind = HistoryKind::Screenshot, .filePath = kept, .size = QSize{10, 10}}, kNoLimits, kNow)));
+    ASSERT_TRUE(static_cast<bool>(store.append(HistoryEntry{.moment = kNow, .kind = HistoryKind::Screenshot, .filePath = probe, .size = QSize{10, 10}}, kNoLimits, kNow)));
+
+    const auto loaded = store.load(kNoLimits, kNow);
+    ASSERT_TRUE(static_cast<bool>(loaded)) << loaded.error().message;
+    EXPECT_EQ(loaded->entries.size(), 2) << "stat 报错不等于文件不见，这条记录应保留";
+    EXPECT_TRUE(std::ranges::any_of(loaded->entries, [&probe](const HistoryEntry &entry) { return entry.filePath == probe; }));
+#endif
+}
+
+/**
+ * @brief 钉住清单本身 stat 失败时整体报错、不返回空表：否则下一次写入会把用户清单覆盖成空
+ */
+TEST_F(HistoryFixture, StoreLoadReportsAnUncheckableManifestInsteadOfAnEmptyHistory)
+{
+#ifndef _WIN32
+    GTEST_SKIP() << "用 ACL 制造 stat 失败是 Windows 行为";
+#else
+    const auto locked = m_directory / "locked";
+    std::filesystem::create_directories(locked);
+    const auto storePath = locked / "history.json";
+    {
+        std::ofstream{storePath} << R"({"entries": []})";
+    }
+    HistoryStore       store{storePath};
+    TemporaryAclDeny   deny{locked};
+    if (!deny.active())
+    {
+        GTEST_SKIP() << "这台机器上 icacls 拒绝目录读取失败，造不出 stat 出错的前提";
+    }
+
+    const auto loaded = store.load(kNoLimits, kNow);
+    ASSERT_FALSE(static_cast<bool>(loaded));
+    EXPECT_NE(loaded.error().message.find("无法检查历史清单"), std::string::npos) << loaded.error().message;
+
+    const auto cleared = store.clear();
+    EXPECT_FALSE(static_cast<bool>(cleared)) << "清单读不到时也不该假装清空成功";
+
+    deny.restore();
+    const auto recovered = store.load(kNoLimits, kNow);
+    ASSERT_TRUE(static_cast<bool>(recovered)) << recovered.error().message;
+    EXPECT_TRUE(recovered->entries.isEmpty());
+#endif
+}
+ 
+ /**
  * @brief 钉住追加时按路径去重并按策略裁剪
  * @details 同一路径记两条会让删除一次只去掉一半；裁剪发生在写入之前，清单不会无限长。
  */

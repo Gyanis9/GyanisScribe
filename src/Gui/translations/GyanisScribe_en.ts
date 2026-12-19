@@ -1476,6 +1476,14 @@
             <translation>The history list can't be opened: {}. Check whether another program holds this file, or delete it and let the app rebuild it.</translation>
         </message>
         <message>
+            <source>无法检查历史清单是否存在：{}（{}）。请确认路径可访问后重试；这次不会覆盖或清空它</source>
+            <translation>Can't check whether the history list exists: {} ({}). Make sure the path is accessible and try again; nothing will be overwritten or cleared this time.</translation>
+        </message>
+        <message>
+            <source>读取历史清单时出错：{}。请检查该文件是否被其他程序占用，或删除该文件让软件重建。</source>
+            <translation>Error reading the history list: {}. Check whether another program holds this file, or delete it and let the app rebuild it.</translation>
+        </message>
+        <message>
             <source>历史清单格式无效：{}。可删除该文件让软件重建（输出文件不受影响），或按 {{"entries": [...]}} 的结构修复</source>
             <translation>The history list is malformed: {}. Delete this file and let the app rebuild it (the saved files are not touched), or fix it into the shape {{"entries": [...]}}.</translation>
         </message>

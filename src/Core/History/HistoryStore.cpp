@@ -98,9 +98,28 @@ namespace GyanisScribe::Core
 
         // 成品已经不在了的记录先丢掉：列表里点一张不存在的图，比列表少一条更难解释
         const auto before = raw->entries.size();
-        // QVector 没有 std::erase_if 的重载，用 erase + remove_if 这一对
-        raw->entries.erase(std::remove_if(raw->entries.begin(), raw->entries.end(), [](const HistoryEntry &entry) { return !std::filesystem::exists(entry.filePath); }),
+        // 读不到不等于文件不见了：网络盘断开或暂时没权限时 stat 会失败，这时保留条目并记一笔，
+        // 不能凭一个 error_code 把用户历史里的记录删掉。只有确定不存在（exists==false 且无错）才丢弃。
+        int existenceErrors = 0;
+        raw->entries.erase(std::remove_if(raw->entries.begin(), raw->entries.end(),
+                                           [&existenceErrors](const HistoryEntry &entry)
+                                           {
+                                               std::error_code existsError;
+                                               const bool      exists = std::filesystem::exists(entry.filePath, existsError);
+                                               if (existsError)
+                                               {
+                                                   ++existenceErrors;
+                                                   Base::Logger::warning(std::format("检查历史成品是否存在时出错，本次先保留该条：{}（{}）", pathToText(entry.filePath),
+                                                                                    existsError.message()));
+                                                   return false;
+                                               }
+                                               return !exists;
+                                           }),
                            raw->entries.end());
+        if (existenceErrors > 0)
+        {
+            Base::Logger::warning(std::format("历史里有 {} 条成品暂时无法检查是否存在，这次仍照常列出", existenceErrors));
+        }
         if (const auto dropped = before - raw->entries.size(); dropped > 0)
         {
             Base::Logger::info(std::format("历史清单里有 {} 条的成品文件已经不在了，这次不再列出", dropped));
@@ -159,7 +178,16 @@ namespace GyanisScribe::Core
     Expected<HistoryStore::RawHistory> HistoryStore::readRaw() const
     {
         std::error_code existsError;
-        if (!std::filesystem::exists(m_storagePath, existsError))
+        const bool manifestExists = std::filesystem::exists(m_storagePath, existsError);
+        if (existsError)
+        {
+            // 查不到「有没有」不是「没有」：按空表返回再写回去会把整份历史清单覆盖成空。
+            return Expected<RawHistory>{std::unexpected{makeError(
+                    ErrorCode::FileWriteFailed,
+                    GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("无法检查历史清单是否存在：{}（{}）。请确认路径可访问后重试；这次不会覆盖或清空它"),
+                                                 pathToText(m_storagePath), existsError.message()))}};
+        }
+        if (!manifestExists)
         {
             return Expected<RawHistory>{RawHistory{}};
         }
@@ -173,6 +201,14 @@ namespace GyanisScribe::Core
                                                            pathToText(m_storagePath)))}};
         }
         const auto bytes = file.readAll();
+        if (file.error() != QFileDevice::NoError)
+        {
+            Base::Logger::warning(std::format("读历史清单时出错：{}（{}）", pathToText(m_storagePath), file.errorString().toStdString()));
+            return Expected<RawHistory>{std::unexpected{makeError(
+                    ErrorCode::FileWriteFailed,
+                    GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("读取历史清单时出错：{}。请检查该文件是否被其他程序占用，或删除该文件让软件重建。"),
+                                                 pathToText(m_storagePath)))}};
+        }
 
         const auto document = QJsonDocument::fromJson(bytes);
         if (document.isNull() || !document.isObject())

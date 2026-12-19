@@ -343,6 +343,7 @@ namespace GyanisScribe::Gui
         int                               m_thumbnailGeneration = 0;     ///< 列表重建代际，旧代际的结果作废
         bool                              m_thumbnailSuspended  = false; ///< 隐藏期间挂起，结果回来先退回队列
         bool                              m_refreshPending     = false; ///< 隐藏期间来过刷新请求，显示时补一次
+        bool                              m_importInProgress   = false; ///< 导入进度显示期间不重建应用下拉，结束时统一补一次
 
         Q_DISABLE_COPY(MemoryView)
     };

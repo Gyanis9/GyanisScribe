@@ -469,12 +469,32 @@ namespace GyanisScribe::Core
         [[nodiscard]] QString codeBlockText(const QVector<LineInfo> &infos, const qsizetype start, const qsizetype count)
         {
             QStringList lines;
-            lines.append(QStringLiteral("```"));
+            // 代码行里若自带 ``` 或更长的连续反引号，三条围栏会被它提前闭合，后半段代码漏到框外。
+            // 围栏长度取成比代码里最长的一串反引号还多一条（最少三条），首尾等长，CommonMark 就认它。
+            qsizetype longestRun = 0;
+            for (qsizetype offset = 0; offset < count; ++offset)
+            {
+                qsizetype run = 0;
+                for (const QChar character: infos.at(start + offset).line.text)
+                {
+                    if (character == QLatin1Char('`'))
+                    {
+                        ++run;
+                        longestRun = qMax(longestRun, run);
+                    }
+                    else
+                    {
+                        run = 0;
+                    }
+                }
+            }
+            const QString fence(qMax<qsizetype>(3, longestRun + 1), QLatin1Char('`'));
+            lines.append(fence);
             for (qsizetype offset = 0; offset < count; ++offset)
             {
                 lines.append(withoutTrailingWhitespace(infos.at(start + offset).line.text));
             }
-            lines.append(QStringLiteral("```"));
+            lines.append(fence);
             return lines.join(QStringLiteral("\n"));
         }
     } // namespace

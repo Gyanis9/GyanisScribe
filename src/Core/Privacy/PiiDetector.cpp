@@ -818,28 +818,47 @@ namespace GyanisScribe::Core::Privacy
             }
         }
 
-        // 大框先留下：身份证内部可能同时匹配出手机号形态，子串框不应再占一条
-        std::stable_sort(candidates.begin(), candidates.end(),
-                         [](const Candidate &left, const Candidate &right)
-                         {
-                             const qint64 leftArea  = static_cast<qint64>(left.box.width()) * left.box.height();
-                             const qint64 rightArea = static_cast<qint64>(right.box.width()) * right.box.height();
-                             if (leftArea != rightArea)
-                             {
-                                 return leftArea > rightArea;
-                             }
-                             return priorityOf(left.kind) < priorityOf(right.kind);
-                         });
+        // 大框先留下：身份证内部可能同时匹配出手机号形态，子串框不应再占一条；面积相同时具体证件优先
+        const auto comesFirst = [](const Candidate &left, const Candidate &right)
+        {
+            const qint64 leftArea  = static_cast<qint64>(left.box.width()) * left.box.height();
+            const qint64 rightArea = static_cast<qint64>(right.box.width()) * right.box.height();
+            if (leftArea != rightArea)
+            {
+                return leftArea > rightArea;
+            }
+            return priorityOf(left.kind) < priorityOf(right.kind);
+        };
+        std::stable_sort(candidates.begin(), candidates.end(), comesFirst);
 
+        // 包含与部分重叠都并成一组：逐组用并集框继续查看，链条上的框一并覆盖，宁可多盖不漏盖
         std::vector<Candidate> kept;
         kept.reserve(candidates.size());
         for (const Candidate &candidate: candidates)
         {
-            const bool isContained = std::any_of(kept.begin(), kept.end(), [&candidate](const Candidate &existing) { return existing.box.contains(candidate.box); });
-            if (!isContained)
+            Candidate anchor = candidate;
+            QRect     mergedBox = candidate.box;
+            bool      merged = true;
+            while (merged)
             {
-                kept.push_back(candidate);
+                merged = false;
+                for (auto iterator = kept.begin(); iterator != kept.end();)
+                {
+                    if (!iterator->box.intersects(mergedBox))
+                    {
+                        ++iterator;
+                        continue;
+                    }
+                    mergedBox = mergedBox.united(iterator->box);
+                    if (comesFirst(*iterator, anchor))
+                    {
+                        anchor = Candidate{iterator->kind, iterator->box, iterator->maskedSample};
+                    }
+                    iterator = kept.erase(iterator);
+                    merged = true;
+                }
             }
+            kept.push_back(Candidate{anchor.kind, mergedBox, anchor.maskedSample});
         }
 
         std::vector<PiiItem> items;

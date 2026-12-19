@@ -416,3 +416,46 @@ TEST(TableDetector, CellPerLineRowMajorMatchesColumnMajor)
     EXPECT_EQ(table.cells[1][0], QStringLiteral("1"));
     EXPECT_EQ(table.cells[1][1], QStringLiteral("2"));
 }
+
+TEST(TableDetector, LargeColumnMajorSheetStillFormsTheSameGrid)
+{
+    // 长表按列输出、每格一行：旧的行带合并与聚类都是两两全比，行数与分界数一多就按平方增长。
+    // 这里 60 行 × 6 列逐列给出，结果必须与行优先顺序完全一致。
+    constexpr int    kRows    = 60;
+    constexpr int    kColumns = 6;
+    QVector<OcrLine> lines;
+    lines.reserve(kRows * kColumns);
+    for (int column = 0; column < kColumns; ++column)
+    {
+        for (int row = 0; row < kRows; ++row)
+        {
+            lines.push_back(makeCellLine(10 + column * 160, 10 + row * 30, QStringLiteral("r%1c%2").arg(row).arg(column), 100));
+        }
+    }
+    const auto table = detectTable(makeResult(lines));
+
+    ASSERT_TRUE(table.found);
+    EXPECT_FALSE(table.complex) << table.complexReason.toStdString();
+    EXPECT_EQ(table.rows, kRows);
+    EXPECT_EQ(table.columns, kColumns);
+    ASSERT_EQ(table.cells.size(), kRows);
+    EXPECT_EQ(table.cells.at(0).at(0), QStringLiteral("r0c0"));
+    EXPECT_EQ(table.cells.at(kRows - 1).at(kColumns - 1), QStringLiteral("r%1c%2").arg(kRows - 1).arg(kColumns - 1));
+}
+
+TEST(TableDetector, PartialOverlapsMergeAcrossAChain)
+{
+    // 两行的留白区间只部分重叠（不共享中点），必须归成同一处列分界
+    const auto first  = makeWordsLine({makeWord(QStringLiteral("a"), 10, 10, 60), makeWord(QStringLiteral("b"), 130, 10, 40), makeWord(QStringLiteral("c"), 210, 10, 40)});
+    const auto second = makeWordsLine({makeWord(QStringLiteral("dd"), 10, 40, 30), makeWord(QStringLiteral("e"), 100, 40, 20), makeWord(QStringLiteral("f"), 170, 40, 20)});
+    const auto table  = detectTable(makeResult({first, second}));
+
+    ASSERT_TRUE(table.found);
+    EXPECT_EQ(table.columns, 3);
+    ASSERT_EQ(table.rows, 2);
+    EXPECT_EQ(table.cells.at(0).at(0), QStringLiteral("a"));
+    EXPECT_EQ(table.cells.at(0).at(1), QStringLiteral("b"));
+    EXPECT_EQ(table.cells.at(0).at(2), QStringLiteral("c"));
+    EXPECT_EQ(table.cells.at(1).at(0), QStringLiteral("dd"));
+    EXPECT_EQ(table.cells.at(1).at(2), QStringLiteral("f"));
+}

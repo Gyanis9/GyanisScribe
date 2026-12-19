@@ -164,6 +164,15 @@ namespace GyanisScribe::Core
         [[nodiscard]] Base::Expected<std::vector<MemoryAppCount>> apps() const;
 
         /**
+         * @brief 供测试核对应用分布查询走缓存的计数
+         * @return 本对象真正对 items 执行 GROUP BY 的累计次数；命中缓存不增加
+         */
+        [[nodiscard]] quint64 appsQueryCountForTesting() const noexcept
+        {
+            return m_appsQueryCount;
+        }
+
+        /**
          * @brief 读取页脚统计
          * @param excludedProcessCount 设置里排除的应用数，原样带回
          * @return 总条数、待识别数、失败数、数据库文件与 WAL 字节数
@@ -222,8 +231,16 @@ namespace GyanisScribe::Core
         [[nodiscard]] Base::Expected<std::vector<qint64>> enforceCapacity(int maxEntries, qint64 keepId);
 
     private:
-        std::filesystem::path m_databasePath;   ///< 数据库文件位置
-        QString               m_connectionName; ///< 本对象独占的 QSqlDatabase 连接名
-        bool                  m_open = false;   ///< 是否已成功打开
+        /// 丢弃应用分布缓存；任何会改动 items 行或改变读数的操作成功后都要调用
+        void invalidateAppsCache() noexcept
+        {
+            m_appsCache.reset();
+        }
+
+        std::filesystem::path                         m_databasePath;   ///< 数据库文件位置
+        QString                                       m_connectionName; ///< 本对象独占的 QSqlDatabase 连接名
+        bool                                          m_open = false;   ///< 是否已成功打开
+        mutable std::optional<std::vector<MemoryAppCount>> m_appsCache; ///< 上次成功群查的应用分布，数据变动前复用
+        mutable quint64                               m_appsQueryCount = 0; ///< 实际执行过 GROUP BY 的次数，供测试核对命中缓存
     };
 } // namespace GyanisScribe::Core

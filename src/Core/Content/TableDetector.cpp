@@ -6,6 +6,7 @@
 #include <cmath>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <utility>
 
 namespace GyanisScribe::Core
@@ -96,7 +97,7 @@ namespace GyanisScribe::Core
             return bounds;
         }
 
-        [[nodiscard]] int medianOf(QVector<int> values)
+        int medianOf(QVector<int> &values)
         {
             if (values.isEmpty())
             {
@@ -122,32 +123,69 @@ namespace GyanisScribe::Core
 
         [[nodiscard]] QVector<SourceLine> mergeSameBandLines(const QVector<OcrLine> &lines)
         {
-            QVector<SourceLine> merged;
+            QVector<qsizetype> order;
+            order.reserve(lines.size());
             for (qsizetype index = 0; index < lines.size(); ++index)
             {
-                const OcrLine &line = lines.at(index);
-                if (line.words.isEmpty())
+                if (!lines.at(index).words.isEmpty())
                 {
-                    continue;
-                }
-                bool joined = false;
-                for (SourceLine &target: merged)
-                {
-                    // 同一行上的格子纵带必然重叠；上下相邻行之间留着行距，不会并到一起
-                    if (line.boundingBox.top() < target.line.boundingBox.bottom() && target.line.boundingBox.top() < line.boundingBox.bottom())
-                    {
-                        target.line.words += line.words;
-                        target.line.boundingBox = target.line.boundingBox.united(line.boundingBox);
-                        target.lastIndex        = static_cast<int>(index);
-                        joined                  = true;
-                        break;
-                    }
-                }
-                if (!joined)
-                {
-                    merged.push_back(SourceLine{line, static_cast<int>(index), static_cast<int>(index)});
+                    order.push_back(index);
                 }
             }
+            // 按顶边从上到下扫描，只与仍可能纵向重叠的活动行带比较；原先每行都比对全部已合并行，
+            // 长文档（尤其按列输出、每格一行）时是 O(L²)。同一视觉行上的格子纵带必然重叠，
+            // 上下相邻行之间留着行距，不会并到一起。
+            std::stable_sort(order.begin(), order.end(),
+                             [&lines](const qsizetype left, const qsizetype right)
+                             {
+                                 const int leftTop  = lines.at(left).boundingBox.top();
+                                 const int rightTop = lines.at(right).boundingBox.top();
+                                 return leftTop != rightTop ? leftTop < rightTop : left < right;
+                             });
+            QVector<SourceLine> merged;
+            QVector<qsizetype>  active;
+            for (const qsizetype index: order)
+            {
+                const OcrLine &line       = lines.at(index);
+                const int      lineTop    = line.boundingBox.top();
+                const int      lineBottom = line.boundingBox.bottom();
+                qsizetype      joined     = -1;
+                for (qsizetype activeIndex = 0; activeIndex < active.size();)
+                {
+                    const qsizetype targetIndex = active.at(activeIndex);
+                    const SourceLine &target    = merged.at(targetIndex);
+                    if (target.line.boundingBox.bottom() <= lineTop)
+                    {
+                        // 后续行的顶边不会变小，这个行带不会再与任何行的纵带重叠
+                        active.removeAt(activeIndex);
+                        continue;
+                    }
+                    if (lineTop < target.line.boundingBox.bottom() && target.line.boundingBox.top() < lineBottom
+                        && (joined < 0 || target.firstIndex < merged.at(joined).firstIndex))
+                    {
+                        // 与原逐行扫描一致：多个重叠行带时并进最早创建（源下标最小）的那个
+                        joined = targetIndex;
+                    }
+                    ++activeIndex;
+                }
+                if (joined >= 0)
+                {
+                    SourceLine &target = merged[joined];
+                    target.line.words += line.words;
+                    target.line.boundingBox = target.line.boundingBox.united(line.boundingBox);
+                    target.firstIndex       = std::min(target.firstIndex, static_cast<int>(index));
+                    target.lastIndex        = std::max(target.lastIndex, static_cast<int>(index));
+                    continue;
+                }
+                merged.push_back(SourceLine{line, static_cast<int>(index), static_cast<int>(index)});
+                active.push_back(merged.size() - 1);
+            }
+            // 保持与原逐行扫描相同的首次出现顺序，交回调用方时结果顺序不变。
+            std::sort(merged.begin(), merged.end(),
+                      [](const SourceLine &left, const SourceLine &right)
+                      {
+                          return left.firstIndex < right.firstIndex;
+                      });
             return merged;
         }
 
@@ -238,34 +276,41 @@ namespace GyanisScribe::Core
             return static_cast<double>(verticalGap) <= verticalLimit && rangesOverlapHorizontally(previous.bounds, current.bounds);
         }
 
-        /// 按纵向间距与横向重叠把相邻行并成候选行段
-        [[nodiscard]] QVector<QVector<TableRow>> collectSegments(const QVector<TableRow> &rows, const double verticalLimit)
+        /// 一段相邻行在 rows 里的下标区间；不复制行本身
+        struct RowSegment
         {
-            QVector<QVector<TableRow>> segments;
-            qsizetype                  segmentStart = 0;
+            qsizetype first = 0;
+            qsizetype count = 0;
+        };
+
+        /// 按纵向间距与横向重叠把相邻行并成候选行段
+        [[nodiscard]] QVector<RowSegment> collectSegments(const QVector<TableRow> &rows, const double verticalLimit)
+        {
+            QVector<RowSegment> segments;
+            qsizetype           segmentStart = 0;
             for (qsizetype index = 1; index < rows.size(); ++index)
             {
                 if (isSameTableBlock(rows.at(index - 1), rows.at(index), verticalLimit))
                 {
                     continue;
                 }
-                segments.push_back(rows.mid(segmentStart, index - segmentStart));
+                segments.push_back(RowSegment{segmentStart, index - segmentStart});
                 segmentStart = index;
             }
             if (segmentStart < rows.size())
             {
-                segments.push_back(rows.mid(segmentStart));
+                segments.push_back(RowSegment{segmentStart, rows.size() - segmentStart});
             }
             return segments;
         }
 
         /// 收集每行单元格之间的留白；单格行不产生分界，但保留在行段里参与复杂表判定
-        [[nodiscard]] QVector<BoundaryCandidate> collectBoundaryCandidates(const QVector<TableRow> &rows, const double cellGap)
+        [[nodiscard]] QVector<BoundaryCandidate> collectBoundaryCandidates(const std::span<const TableRow> rows, const double cellGap)
         {
             QVector<BoundaryCandidate> candidates;
-            for (qsizetype rowIndex = 0; rowIndex < rows.size(); ++rowIndex)
+            for (qsizetype rowIndex = 0; rowIndex < static_cast<qsizetype>(rows.size()); ++rowIndex)
             {
-                const QVector<OcrWord> &words = rows.at(rowIndex).words;
+                const QVector<OcrWord> &words = rows[rowIndex].words;
                 if (words.size() < 2)
                 {
                     continue;
@@ -313,27 +358,67 @@ namespace GyanisScribe::Core
                 return index;
             };
 
-            for (qsizetype left = 0; left < count; ++left)
+            const auto unite = [&parents, &findRoot](const int left, const int right)
             {
-                for (qsizetype right = left + 1; right < count; ++right)
+                const int leftRoot  = findRoot(left);
+                const int rightRoot = findRoot(right);
+                if (leftRoot != rightRoot)
                 {
-                    const BoundaryCandidate &leftCandidate  = candidates.at(left);
-                    const BoundaryCandidate &rightCandidate = candidates.at(right);
-                    const double positionDistance = std::abs(leftCandidate.position - rightCandidate.position);
-                    const bool   isNear           = positionDistance <= tolerance;
-                    // 两行的留白区间重叠时，中点会因左右单元格宽度不同而错开，仍属同一处列分界；
-                    // 缺格留下的长留白跨过两处真实分界，由后面的簇内拆分处理，这里不再限中点距离
-                    const bool isOverlapping = leftCandidate.gapLeft <= rightCandidate.gapRight && rightCandidate.gapLeft <= leftCandidate.gapRight;
-                    if (!isNear && !isOverlapping)
-                    {
-                        continue;
-                    }
-                    const int leftRoot  = findRoot(static_cast<int>(left));
-                    const int rightRoot = findRoot(static_cast<int>(right));
-                    if (leftRoot != rightRoot)
-                    {
-                        parents[rightRoot] = leftRoot;
-                    }
+                    parents[rightRoot] = leftRoot;
+                }
+            };
+
+            // 同类关系是「中点距离不超过容差」或「两处留白区间重叠」。两种关系各自都是区间图：
+            // 都按一个端点排序后只并相邻的连通链就得到与全对比较相同的连通分量，O(C log C)。
+            QVector<int> byPosition(static_cast<qsizetype>(count));
+            std::iota(byPosition.begin(), byPosition.end(), 0);
+            std::sort(byPosition.begin(), byPosition.end(),
+                      [&candidates](const int left, const int right)
+                      {
+                          if (candidates.at(left).position != candidates.at(right).position)
+                          {
+                              return candidates.at(left).position < candidates.at(right).position;
+                          }
+                          return left < right;
+                      });
+            for (qsizetype index = 1; index < byPosition.size(); ++index)
+            {
+                const int previous = byPosition.at(index - 1);
+                const int current  = byPosition.at(index);
+                if (candidates.at(current).position - candidates.at(previous).position <= tolerance)
+                {
+                    unite(previous, current);
+                }
+            }
+
+            // 两行的留白区间重叠时，中点会因左右单元格宽度不同而错开，仍属同一处列分界；
+            // 缺格留下的长留白跨过两处真实分界，由后面的簇内拆分处理，这里不再限中点距离。
+            // 按 gapLeft 扫描并记住右端最远的候选：能与它重叠的区间都与当前连通块相连。
+            QVector<int> byGapLeft = byPosition;
+            std::sort(byGapLeft.begin(), byGapLeft.end(),
+                      [&candidates](const int left, const int right)
+                      {
+                          if (candidates.at(left).gapLeft != candidates.at(right).gapLeft)
+                          {
+                              return candidates.at(left).gapLeft < candidates.at(right).gapLeft;
+                          }
+                          if (candidates.at(left).gapRight != candidates.at(right).gapRight)
+                          {
+                              return candidates.at(left).gapRight > candidates.at(right).gapRight;
+                          }
+                          return left < right;
+                      });
+            int farthest = -1;
+            for (const int index: byGapLeft)
+            {
+                const BoundaryCandidate &current = candidates.at(index);
+                if (farthest >= 0 && current.gapLeft <= candidates.at(farthest).gapRight)
+                {
+                    unite(farthest, index);
+                }
+                if (farthest < 0 || current.gapRight > candidates.at(farthest).gapRight)
+                {
+                    farthest = index;
                 }
             }
 
@@ -360,11 +445,11 @@ namespace GyanisScribe::Core
                     }
                     cluster.positionSum += candidate.position;
                     ++cluster.candidateCount;
-                    if (!cluster.rows.contains(candidate.rowIndex))
-                    {
-                        cluster.rows.push_back(candidate.rowIndex);
-                    }
+                    cluster.rows.push_back(candidate.rowIndex);
                 }
+                // 同一行可能贡献多处留白；排序去重后 rows 的支持行数不变，省掉逐个线性查重
+                std::sort(cluster.rows.begin(), cluster.rows.end());
+                cluster.rows.erase(std::unique(cluster.rows.begin(), cluster.rows.end()), cluster.rows.end());
                 return cluster;
             };
 
@@ -405,7 +490,7 @@ namespace GyanisScribe::Core
         }
 
         /// 按选定的列分界把词落格，并判定复杂条件与置信度
-        [[nodiscard]] std::optional<TableCandidate> buildCandidate(const QVector<TableRow> &rows, const BodyMetrics &metrics)
+        [[nodiscard]] std::optional<TableCandidate> buildCandidate(const std::span<const TableRow> rows, const BodyMetrics &metrics)
         {
             // 段内至少要有两行各含至少两个词，否则只是少量文字碰巧对齐，不足以构成表格
             int multiWordRowCount = 0;
@@ -470,7 +555,7 @@ namespace GyanisScribe::Core
             for (qsizetype rowIndex = 0; rowIndex < rowCount; ++rowIndex)
             {
                 QVector<QVector<OcrWord>> wordsByColumn(columns);
-                for (const OcrWord &word: rows.at(rowIndex).words)
+                for (const OcrWord &word: rows[rowIndex].words)
                 {
                     const double center    = static_cast<double>(word.boundingBox.center().x());
                     const auto   separator = std::upper_bound(separators.cbegin(), separators.cend(), center);
@@ -612,7 +697,7 @@ namespace GyanisScribe::Core
             }
 
             // 首行又高又少格，通常是横跨多列的多级表头
-            const double firstRowHeight = static_cast<double>(rows.first().bounds.height());
+            const double firstRowHeight = static_cast<double>(rows.front().bounds.height());
             if (nonEmptyCounts.first() < columns && firstRowHeight > kMultiLevelHeaderHeightFactor * metrics.medianLineHeight)
             {
                 reasons.append(QStringLiteral("首行高度异常，疑似多级表头"));
@@ -666,8 +751,8 @@ namespace GyanisScribe::Core
             candidate.rows          = static_cast<int>(rowCount);
             candidate.columns       = columns;
             candidate.cells         = std::move(cells);
-            candidate.firstLine     = rows.first().firstLineIndex;
-            candidate.lastLine      = rows.first().lastLineIndex;
+            candidate.firstLine     = rows.front().firstLineIndex;
+            candidate.lastLine      = rows.front().lastLineIndex;
             candidate.confidence    = confidence;
             candidate.complexReason = reasons.join(QStringLiteral("；"));
             for (const TableRow &row: rows)
@@ -710,17 +795,18 @@ namespace GyanisScribe::Core
         // 行距比文字高大一截是表格的常态（单元格内边距 + 边框）；只看行高会把每行切成独立段。
         // 上限取两者中较大的那一个，两个独立表格之间的大段留白仍会断开
         const double                     verticalLimit = std::max(kTableVerticalGapFactor * metrics.medianLineHeight, kTableRowPitchGapFactor * metrics.medianRowPitch);
-        const QVector<QVector<TableRow>> segments      = collectSegments(rows, verticalLimit);
+        const QVector<RowSegment>        segments      = collectSegments(rows, verticalLimit);
 
         std::optional<TableCandidate> bestSimple;
         std::optional<TableCandidate> bestComplex;
-        for (const QVector<TableRow> &segment: segments)
+        for (const RowSegment &segment: segments)
         {
-            if (segment.size() < kMinTableRows)
+            if (segment.count < kMinTableRows)
             {
                 continue;
             }
-            std::optional<TableCandidate> candidate = buildCandidate(segment, metrics);
+            const std::span<const TableRow> segmentRows{rows.constData() + segment.first, static_cast<size_t>(segment.count)};
+            std::optional<TableCandidate>   candidate = buildCandidate(segmentRows, metrics);
             if (!candidate)
             {
                 continue;

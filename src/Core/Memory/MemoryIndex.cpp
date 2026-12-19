@@ -323,6 +323,7 @@ namespace GyanisScribe::Core
     void MemoryIndex::close()
     {
         closeConnection(m_connectionName);
+        invalidateAppsCache();
         m_open = false;
     }
 
@@ -394,6 +395,7 @@ namespace GyanisScribe::Core
             return std::unexpected(*failure);
         }
 
+        invalidateAppsCache();
         m_open = true;
         return {};
     }
@@ -430,6 +432,8 @@ namespace GyanisScribe::Core
         {
             return std::unexpected(queryError(QStringLiteral("提交事务失败"), database.lastError()));
         }
+        // 事务里的写入可能绕过本类的失效点，提交后统一丢弃，下次读取时现查
+        invalidateAppsCache();
         return {};
     }
 
@@ -445,6 +449,8 @@ namespace GyanisScribe::Core
         {
             return std::unexpected(queryError(QStringLiteral("回滚事务失败"), database.lastError()));
         }
+        // 回滚会撤掉事务期间可能已缓存进去的未提交分布
+        invalidateAppsCache();
         return {};
     }
 
@@ -514,6 +520,8 @@ namespace GyanisScribe::Core
         {
             return std::unexpected(queryError(QStringLiteral("写入条目失败"), statement.lastError()));
         }
+        // 写入成功就失效：后面的主键回查失败也不该让旧缓存继续冒充新数据
+        invalidateAppsCache();
 
         // UPSERT 的 lastInsertId 在更新分支上不可靠，统一按唯一键回查
         QSqlQuery identifierQuery{database};
@@ -751,10 +759,18 @@ namespace GyanisScribe::Core
         {
             return std::unexpected(notOpenError());
         }
+        // 应用分布只在条目增删或进程名变动后才会变；打开期间每次刷新都全表 GROUP BY 太贵，
+        // 所有会改动 items 行的方法成功后都已清掉缓存，这里命中即可原样返回
+        if (m_appsCache.has_value())
+        {
+            return *m_appsCache;
+        }
 
+        ++m_appsQueryCount;
         QSqlQuery statement{databaseFor(m_connectionName)};
         if (!statement.exec(QStringLiteral("SELECT process_name, COUNT(*) FROM items GROUP BY process_name ORDER BY COUNT(*) DESC, process_name ASC")))
         {
+            // 失败的结果不进缓存，下一次调用照常重查
             return std::unexpected(queryError(QStringLiteral("统计应用分布失败"), statement.lastError()));
         }
 
@@ -763,6 +779,7 @@ namespace GyanisScribe::Core
         {
             counts.push_back(MemoryAppCount{statement.value(0).toString(), statement.value(1).toInt()});
         }
+        m_appsCache.emplace(counts);
         return counts;
     }
 
@@ -834,6 +851,7 @@ namespace GyanisScribe::Core
         {
             return std::unexpected(queryError(QStringLiteral("按路径删除条目失败"), statement.lastError()));
         }
+        invalidateAppsCache();
         return {};
     }
 
@@ -849,6 +867,7 @@ namespace GyanisScribe::Core
         {
             return std::unexpected(queryError(QStringLiteral("删除截图条目失败"), statement.lastError()));
         }
+        invalidateAppsCache();
         return {};
     }
 
@@ -871,6 +890,7 @@ namespace GyanisScribe::Core
         {
             return std::unexpected(queryError(QStringLiteral("删除应用条目失败"), statement.lastError()));
         }
+        invalidateAppsCache();
         return {};
     }
 
@@ -887,6 +907,7 @@ namespace GyanisScribe::Core
         {
             return std::unexpected(queryError(QStringLiteral("清空索引失败"), deletion.lastError()));
         }
+        invalidateAppsCache();
 
         // secure_delete 已把空闲页内容抹掉，VACUUM 只是进一步收缩文件：条目已经删干净了，
         // 这里失败（例如数据库被另一个连接占着）不该报成「清空失败」，让用户以为数据还在
@@ -963,6 +984,7 @@ namespace GyanisScribe::Core
             database.rollback();
             return std::unexpected(queryError(QStringLiteral("提交缺失清理失败"), commitError));
         }
+        invalidateAppsCache();
         return static_cast<int>(missing.size());
     }
 
@@ -1066,6 +1088,7 @@ namespace GyanisScribe::Core
             database.rollback();
             return std::unexpected(queryError(QStringLiteral("提交容量淘汰失败"), commitError));
         }
+        invalidateAppsCache();
         return evicted;
     }
 } // namespace GyanisScribe::Core
