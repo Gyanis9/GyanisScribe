@@ -26,6 +26,7 @@
 #include <mutex>
 #include <optional>
 #include <semaphore>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -162,6 +163,70 @@ namespace
     };
 
     /// 结果窗那一份「这一轮收到了什么」：两条槽各记一份，用例据此判先后
+    /// 会抛异常的假后端：只抛一次，余下的调用正常返回，用来钉住「异常不 terminate、失败后还能继续干活」
+    class ThrowingOcrEngine final : public IOcrEngine
+    {
+    public:
+        [[nodiscard]] QString name() const override
+        {
+            return QStringLiteral("抛异常假后端");
+        }
+
+        [[nodiscard]] bool isAvailable() const override
+        {
+            return true;
+        }
+
+        [[nodiscard]] QString unavailableReason() const override
+        {
+            return {};
+        }
+
+        [[nodiscard]] QStringList supportedLanguages() const override
+        {
+            return {QStringLiteral("zh-Hans"), QStringLiteral("throw-std"), QStringLiteral("throw-int")};
+        }
+
+        Expected<OcrResult> recognize(const QImage &, const QString &language) override
+        {
+            m_calls.fetch_add(1);
+            // 门闩让用例能在第一条抛异常前塞进 pending，看异常之后攒着的那一条还跑不跑
+            const bool released = m_gate.try_acquire_for(kGatePatience);
+            m_lastReleased      = released;
+            if (language == QStringLiteral("throw-std"))
+            {
+                throw std::runtime_error{"假后端半路抛了标准异常"};
+            }
+            if (language == QStringLiteral("throw-int"))
+            {
+                throw 42;
+            }
+            OcrResult result;
+            result.language          = language;
+            result.averageConfidence = 0.9;
+            OcrLine line;
+            line.words       = {OcrWord{language, QRect{0, 0, 8, 8}}};
+            line.boundingBox = QRect{0, 0, 8, 8};
+            result.lines     = {line};
+            return result;
+        }
+
+        [[nodiscard]] int callCount() const
+        {
+            return m_calls.load();
+        }
+
+        void release()
+        {
+            m_gate.release();
+        }
+
+    private:
+        std::atomic<int> m_calls{0};
+        std::counting_semaphore<16> m_gate{0};
+        std::atomic<bool> m_lastReleased{false};
+    };
+
     struct Deliveries
     {
         int             succeededCount = 0;
@@ -368,6 +433,44 @@ namespace
 
         runner.reset();
         EXPECT_TRUE(engine.isFinished()) << "析构直接返回了：手上的识别还没跑完，引擎就已经没人管了";
+    }
+
+    TEST_F(RecognitionRunnerFixture, StandardExceptionsFromTheEngineComeBackOnTheFailedChannel)
+    {
+        ThrowingOcrEngine engine;
+        RecognitionRunner runner{engine};
+        Deliveries        deliveries;
+        collect(runner, deliveries);
+
+        runner.request(makeImage(40, 20), QStringLiteral("throw-std"));
+        ASSERT_TRUE(waitUntil([&] { return engine.callCount() >= 1; })) << "异常那一条没进来";
+        engine.release();
+        ASSERT_TRUE(waitUntil([&] { return deliveries.failedCount == 1; })) << "引擎抛出的 std::exception 没走 failed 通道";
+        EXPECT_EQ(deliveries.succeededCount, 0);
+        EXPECT_NE(deliveries.errorText.indexOf(QStringLiteral("标准异常")), -1) << deliveries.errorText.toStdString();
+        EXPECT_EQ(deliveries.deliveryThread, std::this_thread::get_id());
+    }
+
+    TEST_F(RecognitionRunnerFixture, NonStandardExceptionsDoNotEscapeAndPendingRequestStillRuns)
+    {
+        ThrowingOcrEngine engine;
+        RecognitionRunner runner{engine};
+        Deliveries        deliveries;
+        collect(runner, deliveries);
+
+        runner.request(makeImage(40, 20), QStringLiteral("throw-int"));
+        ASSERT_TRUE(waitUntil([&] { return engine.callCount() >= 1; })) << "异常那一条没进来";
+        runner.request(makeImage(32, 16), QStringLiteral("zh-Hans"));
+        engine.release();
+        ASSERT_TRUE(waitUntil([&] { return deliveries.failedCount == 1; })) << "非 std 异常没走 failed 通道";
+        EXPECT_EQ(deliveries.succeededCount, 0);
+        EXPECT_FALSE(deliveries.errorText.isEmpty());
+
+        ASSERT_TRUE(waitUntil([&] { return engine.callCount() >= 2; })) << "异常之后攒着的那条没被认出去";
+        engine.release();
+        ASSERT_TRUE(waitUntil([&] { return deliveries.succeededCount == 1; })) << "异常之后的下一条请求没有完成";
+        EXPECT_EQ(deliveries.language, QStringLiteral("zh-Hans"));
+        EXPECT_EQ(deliveries.failedCount, 1);
     }
 
 } // namespace

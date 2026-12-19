@@ -13,8 +13,11 @@
 #include "Core/Ocr/IOcrEngine.h"
 
 #include <QHash>
+#include <QByteArray>
 #include <QString>
 #include <QStringList>
+
+#include <functional>
 
 namespace GyanisScribe::Plugins
 {
@@ -79,8 +82,27 @@ namespace GyanisScribe::Plugins
          */
         [[nodiscard]] Base::Expected<Core::OcrResult> recognize(const QImage &image, const QString &language) override;
 
+        /**
+         * @brief 测试注入：替换构造时枚举系统语言的任务
+         * @param task 替代任务，空函数恢复真实 WinRT 枚举
+         * @note 只供单元测试在枚举线程上制造异常；生产路径不设置
+         */
+        static void setLanguageEnumerationForTesting(std::function<QStringList()> task);
+
+        /**
+         * @brief 测试注入：在系统识别线程的任务开头执行
+         * @param probe 探针，收到即将交给 WinRT 的 PNG 字节；空函数表示不注入
+         * @note 只供单元测试验证异常边界与上送字节；生产路径不设置
+         */
+        void setRecognitionThreadProbeForTesting(std::function<void(const QByteArray &)> probe);
+
     private:
+        /// 识别主体：异常由 recognize() 的边界统一转成 InternalError
+        [[nodiscard]] Base::Expected<Core::OcrResult> recognizeImpl(const QImage &image, const QString &language);
+
         QHash<QString, QString> m_systemTagByPublicTag; ///< 对外语言标签 → 系统语言标签，只收系统装了的那几项
+        static std::function<QStringList()> s_languageEnumerationForTesting; ///< 测试注入的语言枚举任务
+        std::function<void(const QByteArray &)> m_recognitionThreadProbeForTesting; ///< 测试注入的识别线程探针
     };
 
 } // namespace GyanisScribe::Plugins

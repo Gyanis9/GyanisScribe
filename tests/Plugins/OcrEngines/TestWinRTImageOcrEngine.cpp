@@ -5,9 +5,12 @@
 #include "Base/Text.h"
 #include "Base/Types.h"
 #include "Core/Ocr/OcrLanguage.h"
+#include "Core/Ocr/OcrPreprocessor.h"
 #include "Plugins/OcrEngines/WinRTImageOcrEngine.h"
 
 #include <QApplication>
+#include <QBuffer>
+#include <QByteArray>
 #include <QElapsedTimer>
 #include <QFont>
 #include <QImage>
@@ -21,6 +24,7 @@
 #include <cstdio>
 #include <format>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -62,6 +66,15 @@ namespace
     {
         return std::format("{}/{}/{}/{}", box.left(), box.top(), box.right(), box.bottom());
     }
+
+    /// 枚举钩子是静态成员：不管断言怎么退出，都在作用域末尾恢复真实枚举，免得污染后续用例
+    struct LanguageEnumerationReset
+    {
+        ~LanguageEnumerationReset()
+        {
+            GyanisScribe::Plugins::WinRTImageOcrEngine::setLanguageEnumerationForTesting({});
+        }
+    };
 
     class WinRTImageOcrEngineFixture : public ::testing::Test
     {
@@ -218,5 +231,81 @@ namespace
         std::ranges::sort(milliseconds);
         std::printf("[读数] 4K（3840×2160）图识别一次：中位 %.1fms（%d 轮，min %.1f / max %.1f）\n", milliseconds[static_cast<std::size_t>(kRounds) / 2U], kRounds,
                     milliseconds.front(), milliseconds.back());
+    }
+
+    /**
+     * @brief 构造期间语言枚举抛任意异常都不许从 std::async.get() 穿出去 terminate
+     * @details 枚举失败原有的语义就是「可用表为空」，换成标准异常或非标准异常也走同一条路。
+     */
+    TEST_F(WinRTImageOcrEngineFixture, LanguageEnumerationExceptionsLeaveTheEngineUnavailableInsteadOfTerminating)
+    {
+        LanguageEnumerationReset reset;
+        GyanisScribe::Plugins::WinRTImageOcrEngine::setLanguageEnumerationForTesting([]() -> QStringList { throw std::runtime_error{"枚举时冒出的标准异常"}; });
+        auto                               standard = std::make_unique<GyanisScribe::Plugins::WinRTImageOcrEngine>();
+        EXPECT_FALSE(standard->isAvailable());
+        EXPECT_TRUE(standard->supportedLanguages().isEmpty());
+
+        GyanisScribe::Plugins::WinRTImageOcrEngine::setLanguageEnumerationForTesting([]() -> QStringList { throw 7; });
+        auto nonStandard = std::make_unique<GyanisScribe::Plugins::WinRTImageOcrEngine>();
+        EXPECT_FALSE(nonStandard->isAvailable());
+        EXPECT_TRUE(nonStandard->supportedLanguages().isEmpty());
+    }
+
+    /**
+     * @brief 识别线程里冒出的标准异常与非标准异常都在引擎边界转成 InternalError
+     * @details 探针在 WinRT 调用之前抛出，命中不了任何 hresult_error；没有统一边界就会让抽象线程上的异常从 get() 重抛。
+     */
+    TEST_F(WinRTImageOcrEngineFixture, ExceptionsFromTheRecognitionThreadBecomeInternalErrors)
+    {
+        if (!canRunSystemOcr())
+        {
+            GTEST_SKIP() << "这台机器的 Windows 没装本程序认识的识别语言包";
+        }
+
+        GyanisScribe::Plugins::WinRTImageOcrEngine engine;
+        const auto                                 language = engine.supportedLanguages().front();
+        const QImage                               image    = makeTextImage(QStringLiteral("12345"));
+
+        engine.setRecognitionThreadProbeForTesting([](const QByteArray &) { throw std::runtime_error{"识别线程冒出的标准异常"}; });
+        const auto standard = engine.recognize(image, language);
+        ASSERT_FALSE(standard.has_value());
+        EXPECT_EQ(standard.error().code, GyanisScribe::Base::ErrorCode::InternalError);
+        EXPECT_NE(standard.error().message.find("识别线程冒出的标准异常"), std::string::npos) << standard.error().message;
+
+        engine.setRecognitionThreadProbeForTesting([](const QByteArray &) { throw 9; });
+        const auto nonStandard = engine.recognize(image, language);
+        ASSERT_FALSE(nonStandard.has_value());
+        EXPECT_EQ(nonStandard.error().code, GyanisScribe::Base::ErrorCode::InternalError);
+        EXPECT_NE(nonStandard.error().message.find("unknown exception"), std::string::npos) << nonStandard.error().message;
+    }
+
+    /**
+     * @brief 送进 WinRT 的 PNG 字节与独立编码的同一张预处理图逐字节一致
+     * @details 不再先拷进 std::vector：移进任务的 QByteArray 就是唯一那份字节源，读出来的内容必须与旧链路相同。
+     */
+    TEST_F(WinRTImageOcrEngineFixture, RecognitionThreadReceivesTheExactEncodedPngBytes)
+    {
+        if (!canRunSystemOcr())
+        {
+            GTEST_SKIP() << "这台机器的 Windows 没装本程序认识的识别语言包";
+        }
+
+        GyanisScribe::Plugins::WinRTImageOcrEngine engine;
+        const auto                                 language = engine.supportedLanguages().front();
+        const QImage                               image    = makeTextImage(QStringLiteral("12345"));
+
+        const QImage      prepared = GyanisScribe::Core::prepareForRecognition(image, GyanisScribe::Core::kMaximumEnlargeFactor);
+        QByteArray        expected;
+        QBuffer           sink(&expected);
+        sink.open(QIODevice::WriteOnly);
+        ASSERT_TRUE(prepared.save(&sink, "PNG"));
+        ASSERT_FALSE(expected.isEmpty());
+
+        QByteArray observed;
+        engine.setRecognitionThreadProbeForTesting([&observed](const QByteArray &bytes) { observed = bytes; });
+        const auto recognized = engine.recognize(image, language);
+        ASSERT_TRUE(recognized.has_value()) << recognized.error().message;
+        EXPECT_EQ(observed.size(), expected.size());
+        EXPECT_EQ(observed, expected);
     }
 } // namespace

@@ -20,10 +20,14 @@
 #include <winrt/Windows.Storage.Streams.h>
 
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <exception>
 #include <format>
 #include <future>
-#include <vector>
+#include <limits>
+#include <string>
+#include <utility>
 
 namespace GyanisScribe::Plugins
 {
@@ -69,12 +73,37 @@ namespace GyanisScribe::Plugins
         }
 
         /**
+         * @brief 把 WinRT 异常按用户可读的「原因 + 错误码 + 下一步」格式成失败值
+         * @param failure WinRT 调用抛出的 HRESULT 异常
+         * @return 类别为 InternalError 的失败值，文案沿用已登记的识别失败条目
+         */
+        Base::Error winrtFailure(const winrt::hresult_error &failure)
+        {
+            return Base::Error{Base::ErrorCode::InternalError,
+                                Base::uiFormat(Base::uiTextUtf8("系统识别该图片图失败（{}，错误码 0x{}）。请重试一次，或检查 PaddleOCR 模型目录"),
+                                               fromWinRTString(failure.message()).toStdString(),
+                                               std::format("{:08X}", static_cast<uint32_t>(failure.code())))};
+        }
+
+        /**
+         * @brief 把标准异常或未知异常转成引擎边界上的内部错误
+         * @param detail 英文技术说明（what() 或 "unknown exception"）
+         * @return 类别为 InternalError 的失败值
+         * @note 这里不新增中文界面条目：上层 OcrCoordinator 的已登记中文模板会把 detail 填进 {}
+         */
+        Base::Error unexpectedFailure(const char *detail)
+        {
+            return Base::Error{Base::ErrorCode::InternalError, std::format("Windows OCR failed: {}", detail)};
+        }
+
+        /**
          * @brief 在一条一次性线程上跑 WinRT 调用
          * @tparam Task 可调用体，返回类型即本函数返回类型
          * @param task 要在那条线程上执行的工作
          * @return task 的返回值
          * @details 每条调用自己把套间设成 MTA：Qt 的界面线程是 STA，而 .get() 会堵在调用线程上，
          *          在 STA 上等异步完成要靠自己那台消息泵——界面线程等的时候它不会转。
+         *          任务抛出的异常经 future.get() 重抛给调用方，由引擎的公开边界（构造 / recognize）统一收口。
          */
         template<typename Task>
         auto runOnWinRTThread(Task task)
@@ -97,10 +126,21 @@ namespace GyanisScribe::Plugins
         }
     } // namespace
 
+    std::function<QStringList()> WinRTImageOcrEngine::s_languageEnumerationForTesting;
+
+    void WinRTImageOcrEngine::setLanguageEnumerationForTesting(std::function<QStringList()> task)
+    {
+        s_languageEnumerationForTesting = std::move(task);
+    }
+
+    void WinRTImageOcrEngine::setRecognitionThreadProbeForTesting(std::function<void(const QByteArray &)> probe)
+    {
+        m_recognitionThreadProbeForTesting = std::move(probe);
+    }
+
     WinRTImageOcrEngine::WinRTImageOcrEngine()
     {
-        const auto systemTags = runOnWinRTThread(
-                []()
+        const auto enumerateSystemTags = []() -> QStringList
                 {
                     QStringList tags;
                     try
@@ -117,7 +157,25 @@ namespace GyanisScribe::Plugins
                                 std::format("Windows 系统识别语言枚举失败：{}（HRESULT 0x{:08X}）", winrt::to_string(failure.message()), static_cast<uint32_t>(failure.code())));
                     }
                     return tags;
-                });
+                };
+
+        QStringList systemTags;
+        try
+        {
+            // 测试钩子在系统识别线程上与原枚举走同一条路；生产时钩子为空，只枚举真实语言
+            const std::function<QStringList()> task = s_languageEnumerationForTesting ? s_languageEnumerationForTesting : std::function<QStringList()>(enumerateSystemTags);
+            systemTags = runOnWinRTThread(task);
+        } catch (const winrt::hresult_error &failure)
+        {
+            // 枚举本身报错说明系统组件不在场，与「装了语言但没一个对得上」在用户侧是同一条提示
+            Base::Logger::warning(std::format("Windows 系统识别语言枚举失败：{}（HRESULT 0x{:08X}）", winrt::to_string(failure.message()), static_cast<uint32_t>(failure.code())));
+        } catch (const std::exception &failure)
+        {
+            Base::Logger::warning(std::format("Windows 系统识别语言枚举失败：{}", failure.what()));
+        } catch (...)
+        {
+            Base::Logger::warning("Windows 系统识别语言枚举失败：未知异常");
+        }
 
         // 对外词表只有一个真源：这里按 Core::supportedOcrLanguageTags() 的顺序收，界面看到的就是这一份
         for (const auto &publicTag: Core::supportedOcrLanguageTags())
@@ -169,6 +227,23 @@ namespace GyanisScribe::Plugins
 
     Base::Expected<Core::OcrResult> WinRTImageOcrEngine::recognize(const QImage &image, const QString &language)
     {
+        try
+        {
+            return recognizeImpl(image, language);
+        } catch (const winrt::hresult_error &failure)
+        {
+            return std::unexpected(winrtFailure(failure));
+        } catch (const std::exception &failure)
+        {
+            return std::unexpected(unexpectedFailure(failure.what()));
+        } catch (...)
+        {
+            return std::unexpected(unexpectedFailure("unknown exception"));
+        }
+    }
+
+    Base::Expected<Core::OcrResult> WinRTImageOcrEngine::recognizeImpl(const QImage &image, const QString &language)
+    {
         if (image.isNull() || image.width() < kMinimumImageEdge || image.height() < kMinimumImageEdge)
         {
             return std::unexpected(Base::Error{Base::ErrorCode::InvalidArgument,
@@ -203,21 +278,32 @@ namespace GyanisScribe::Plugins
                     Base::Error{Base::ErrorCode::InternalError, GyanisScribe::Base::uiTextUtf8("该图片图无法编成 PNG。请重试一次，或先在标注窗里另存一份 PNG 再识别")});
         }
 
-        std::vector<uint8_t> pngBytes(static_cast<size_t>(encoded.size()));
-        std::memcpy(pngBytes.data(), encoded.constData(), static_cast<size_t>(encoded.size()));
+        // 只留 QByteArray 这一份：移进任务闭包后仅作只读源，写入 WinRT Buffer 是唯一一次拷贝
+        constexpr qsizetype kMaximumBufferBytes = static_cast<qsizetype>(std::numeric_limits<uint32_t>::max());
+        if (encoded.size() > kMaximumBufferBytes)
+        {
+            return std::unexpected(Base::Error{Base::ErrorCode::InvalidArgument,
+                                               Base::uiFormat(Base::uiTextUtf8("这张图放大到识别尺寸（{}×{}）后超过系统上限（最长边 {}）。请分段截图后再识别，或先在标注窗里裁掉不需要的部分"),
+                                                              prepared.width(), prepared.height(), std::numeric_limits<uint32_t>::max())});
+        }
+        const auto byteCount = static_cast<uint32_t>(encoded.size());
         const std::wstring tag = systemTag.toStdWString();
 
         return runOnWinRTThread(
-                [pngBytes = std::move(pngBytes), tag, publicTag = requestedLanguage]() -> Base::Expected<Core::OcrResult>
+                [pngBytes = std::move(encoded), tag, publicTag = requestedLanguage, probe = m_recognitionThreadProbeForTesting, byteCount]() -> Base::Expected<Core::OcrResult>
                 {
                     try
                     {
-                        auto const buffer = winrt::Windows::Storage::Streams::Buffer(static_cast<uint32_t>(pngBytes.size()));
+                        if (probe)
+                        {
+                            probe(pngBytes);
+                        }
+                        auto const buffer = winrt::Windows::Storage::Streams::Buffer(byteCount);
                         // 取裸指针用投影自带的 consume 扩展：它内部就是 IBufferByteAccess，
                         // 不必再拉 SDK 的 robuffer.h（那个目录不在 MSVC 默认 INCLUDE 里，干净终端下会红）
-                        std::memcpy(buffer.data(), pngBytes.data(), pngBytes.size());
+                        std::memcpy(buffer.data(), pngBytes.constData(), static_cast<size_t>(byteCount));
                         // Buffer(容量) 建出来长度是 0：不写长度就等于往流里写 0 字节，解码会拿到空流
-                        buffer.Length(static_cast<uint32_t>(pngBytes.size()));
+                        buffer.Length(byteCount);
 
                         auto const stream = winrt::Windows::Storage::Streams::InMemoryRandomAccessStream();
                         stream.WriteAsync(buffer).get();
@@ -278,10 +364,13 @@ namespace GyanisScribe::Plugins
                         return mapped;
                     } catch (const winrt::hresult_error &failure)
                     {
-                        return std::unexpected(Base::Error{
-                                Base::ErrorCode::InternalError,
-                                GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("系统识别该图片图失败（{}，错误码 0x{}）。请重试一次，或检查 PaddleOCR 模型目录"),
-                                                             fromWinRTString(failure.message()).toStdString(), std::format("{:08X}", static_cast<uint32_t>(failure.code())))});
+                        return std::unexpected(winrtFailure(failure));
+                    } catch (const std::exception &failure)
+                    {
+                        return std::unexpected(unexpectedFailure(failure.what()));
+                    } catch (...)
+                    {
+                        return std::unexpected(unexpectedFailure("unknown exception"));
                     }
                 });
     }
