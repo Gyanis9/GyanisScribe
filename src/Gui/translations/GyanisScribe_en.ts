@@ -232,10 +232,6 @@
             <translation>ZhiLu: screenshots, annotation, pins, colour picking, recording and text recognition. Starting without arguments keeps it resident (tray + global hotkeys).\n\nUsage: GyanisScribe [arguments]\n  -h, --help         print this help and exit\n  -v, --version      print the version and exit\n  --selftest         run the whole startup path and exit: passes (exit code 0) only when the log is ready and every fixed and custom hotkey is registered, otherwise 1\n                    packaging smoke sets GYANISSCRIBE_SELFTEST_SKIP_HOTKEYS to skip hotkey registration; the exit code then depends only on the log and assembly being ready\n  --capture=&lt;scope&gt;  take one shot, by default saving it to a file and copying it to the clipboard, then print the file path to standard output and exit:\n</translation>
         </message>
         <message>
-            <source>  --to=&lt;去处&gt;       仅用于 --capture：指定本次交付位置，逗号分隔，可取 file / clipboard / pin\n                    交付顺序固定为 file → clipboard → pin；指定 pin 时贴图保留在桌面上且不退出（同 --pin）\n  --exec=&lt;命令&gt;      仅用于 --capture：截取完成后执行一条外部命令，参数中的 %file% 替换为输出文件路径\n                    请用引号包裹整条命令；未指定 file 时本次没有输出文件，包含 %file% 的命令将被拒绝\n  --pin &lt;文件&gt;       将磁盘上的图片贴到屏幕上（保持运行）\n  --pick             进入屏幕取色（保持运行）\n</source>
-            <translation>  --to=&lt;destinations&gt;  only with --capture: where this shot goes, comma-separated, the choices being file / clipboard / pin\n                    delivery order is always file -&gt; clipboard -&gt; pin; naming pin leaves the process on the desk (like --pin)\n  --exec=&lt;command&gt;      only with --capture: start one external command after the capture, with %file% in its arguments replaced by the saved file path\n                    wrap the whole line in quotes; without file named this round has no output file, so a command carrying %file% is rejected\n  --pin &lt;file&gt;        pin an image file from the disk (stays running)\n  --pick             enter screen colour picking (stays running)\n</translation>
-        </message>
-        <message>
             <source>整块屏</source>
             <translation>the whole screen</translation>
         </message>
@@ -6310,6 +6306,154 @@
         <message>
             <source>{} 的完整输出（最多 {} 字符）：\n{}</source>
             <translation>Full output of {} (up to {} characters):\n{}</translation>
+        </message>
+        <message>
+            <source>  --to=&lt;去处&gt;       仅用于 --capture：指定本次交付位置，逗号分隔，可取 file / clipboard / pin\n                    交付顺序固定为 file → clipboard → pin；指定 pin 时贴图保留在桌面上且不退出（同 --pin）\n  --exec=&lt;命令&gt;      仅用于 --capture：截取完成后执行一条外部命令，参数中的 %file% 替换为输出文件路径\n                    请用引号包裹整条命令；未指定 file 时本次没有输出文件，包含 %file% 的命令将被拒绝\n  --pin &lt;文件&gt;       将磁盘上的图片贴到屏幕上（保持运行）\n  --pick             进入屏幕取色（保持运行）\n  --quit-for-update  请正在运行的智录保存并退出，供安装包替换文件；没有正在运行的实例时退出码为 1\n</source>
+            <translation>  --to=&lt;destinations&gt;  only with --capture: where this shot goes, comma-separated, the choices being file / clipboard / pin\n                    delivery order is always file -&gt; clipboard -&gt; pin; naming pin leaves the process on the desk (like --pin)\n  --exec=&lt;command&gt;     only with --capture: start one external command after the capture, with %file% in its arguments replaced by the saved file path\n                    wrap the whole line in quotes; without file named this round has no output file, so a command carrying %file% is rejected\n  --pin &lt;file&gt;       pin an image file from the disk (stays running)\n  --pick             enter screen colour picking (stays running)\n  --quit-for-update  ask the running ZhiLu to save and exit so the installer can replace files; exits with code 1 when no instance is running\n</translation>
+        </message>
+        <message>
+            <source>有新版本 {}（本机 {}）：可以直接在软件里下载并安装。</source>
+            <translation>A new version {} is available (this machine has {}): you can download and install it right here in the app.</translation>
+        </message>
+        <message>
+            <source>无法准备更新下载目录：{}</source>
+            <translation>Cannot prepare the update download folder: {}</translation>
+        </message>
+        <message>
+            <source>无法写入更新文件（{}）：请检查缓存目录是否可写，然后重试</source>
+            <translation>Cannot write the update file ({}): check that the cache folder is writable, then try again</translation>
+        </message>
+        <message>
+            <source>写入更新文件失败：磁盘空间不足或缓存目录不可写，请清理后重试</source>
+            <translation>Could not write the update file: disk is full or the cache folder is not writable; free some space and try again</translation>
+        </message>
+        <message>
+            <source>下载更新失败：{}，请重试</source>
+            <translation>Update download failed: {}. Try again</translation>
+        </message>
+        <message>
+            <source>更新包大小不符（应为 {} 字节，实际 {} 字节）：请重试下载</source>
+            <translation>Update package size mismatch (expected {} bytes, got {} bytes): download it again</translation>
+        </message>
+        <message>
+            <source>更新包校验失败（SHA-256 不一致）：请重试下载</source>
+            <translation>Update package verification failed (SHA-256 mismatch): download it again</translation>
+        </message>
+        <message>
+            <source>无法保存更新包：{}</source>
+            <translation>Cannot save the update package: {}</translation>
+        </message>
+        <message>
+            <source>现在退出以更新？</source>
+            <translation>Quit and update now?</translation>
+        </message>
+        <message>
+            <source>还有未保存的录制、步骤或标注内容。现在退出它们可能丢失，更新完成后无法找回。建议先取消，把正在做的内容保存好再继续更新。</source>
+            <translation>There is an unsaved recording, step session or annotation. Quitting now may lose it, and it cannot be recovered after the update. Cancel, save what you are working on, then continue the update.</translation>
+        </message>
+        <message>
+            <source>仍然退出并安装</source>
+            <translation>Quit and install anyway</translation>
+        </message>
+        <message>
+            <source>先回去保存</source>
+            <translation>Go back and save</translation>
+        </message>
+        <message>
+            <source>正在录屏</source>
+            <translation>Recording is in progress</translation>
+        </message>
+        <message>
+            <source>正在记录步骤</source>
+            <translation>A step session is being recorded</translation>
+        </message>
+        <message>
+            <source>步骤审核窗还开着</source>
+            <translation>The step review window is still open</translation>
+        </message>
+        <message>
+            <source>截图或标注还没完成</source>
+            <translation>A screenshot or annotation is unfinished</translation>
+        </message>
+        <message>
+            <source>回溯选择器还开着</source>
+            <translation>The Rewind picker is still open</translation>
+        </message>
+        <message>
+            <source>回溯片段正在导出</source>
+            <translation>A Rewind clip is being exported</translation>
+        </message>
+        <message>
+            <source>还有未完成的{}。请先保存或结束它们，再继续更新。</source>
+            <translation>Unfinished work: {}. Save or finish it first, then continue the update.</translation>
+        </message>
+        <message>
+            <source>、</source>
+            <translation>, </translation>
+        </message>
+        <message>
+            <source>下载并安装</source>
+            <translation>Download and install</translation>
+        </message>
+        <message>
+            <source>下载并安装更新</source>
+            <translation>Download and install update</translation>
+        </message>
+        <message>
+            <source>更新已下载并通过校验，但现在还不能安装：{}</source>
+            <translation>The update has been downloaded and verified, but cannot be installed yet: {}</translation>
+        </message>
+        <message>
+            <source>安装更新</source>
+            <translation>Install update</translation>
+        </message>
+        <message>
+            <source>正在启动安装程序…智录会关闭，安装完成后自动重新打开。</source>
+            <translation>Starting the installer… ZhiLu will close and reopen automatically once installation finishes.</translation>
+        </message>
+        <message>
+            <source>安装程序没能启动（可能取消了管理员授权）。请重试，或手动运行：{}</source>
+            <translation>The installer could not start (administrator authorisation may have been cancelled). Try again, or run it manually: {}</translation>
+        </message>
+        <message>
+            <source>重试安装</source>
+            <translation>Retry install</translation>
+        </message>
+        <message>
+            <source>正在下载更新… {}%（{} / {}）</source>
+            <translation>Downloading update… {}% ({} / {})</translation>
+        </message>
+        <message>
+            <source>更新包已下载并通过校验，正在启动安装…</source>
+            <translation>Update package downloaded and verified, starting the installer…</translation>
+        </message>
+        <message>
+            <source>重试下载</source>
+            <translation>Try downloading again</translation>
+        </message>
+        <message>
+            <source>已取消下载更新。</source>
+            <translation>Download cancelled.</translation>
+        </message>
+        <message>
+            <source>取消下载</source>
+            <translation>Cancel download</translation>
+        </message>
+        <message>
+            <source>正在下载更新… 0%</source>
+            <translation>Downloading update… 0%</translation>
+        </message>
+        <message>
+            <source>录屏正在生成输出文件</source>
+            <translation>A screen recording is still being encoded</translation>
+        </message>
+        <message>
+            <source>延时截图还没结束</source>
+            <translation>A delayed screenshot is still pending</translation>
+        </message>
+        <message>
+            <source>录屏选区还没框好</source>
+            <translation>The recording region has not been confirmed yet</translation>
         </message>
     </context>
 </TS>
