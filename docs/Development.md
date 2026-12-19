@@ -55,7 +55,7 @@ VC++ 运行库随包分发。可执行体导入 `MSVCP140.dll` 与 `VCRUNTIME140
 
 安装器的卸载登记除名称、版本与发布者外，另写 `DisplayIcon`、`EstimatedSize`、`URLInfoAbout` 与 `InstallLocation`：图标取自可执行体自身的资源，占用由安装时的 `${GetSize}` 现算，主页指向仓库。缺这四条的后果分别是「设置 → 应用」里没有图标、不显示占用、点不出主页、看不到安装位置。
 
-注册表写在 32 位视图（`WOW6432Node`）：安装器是 32 位进程，`HKLM\Software\…` 默认落进重定向视图。「设置 → 应用」两个视图都枚举，条目照常显示，所以脚本没有加 `SetRegView 64`，`reg query` 复核时要写 `/reg:32`。安装脚本不使用 `InstallDirRegKey` 从注册表继承安装目录：目标目录由目录页的默认值 `$PROGRAMFILES64\GyanisScribe` 或用户选择决定，安装与卸载都先校验它非空、为 `X:\…\GyanisScribe` 形式且不在系统/临时目录内，再按 `install-manifest.txt` 逐文件操作，不再整目录递归删除。
+注册表写在 32 位视图（`WOW6432Node`）：安装器是 32 位进程，`HKLM\Software\…` 默认落进重定向视图。「设置 → 应用」两个视图都枚举，条目照常显示，所以脚本没有加 `SetRegView 64`，`reg query` 复核时要写 `/reg:32`。安装脚本不使用 `InstallDirRegKey` 从注册表隐式继承安装目录，而是在 `.onInit` 中显式检测上次安装目录：命令行 `/D=` 显式给出的目录优先（不同时采用注册表值，由安装段的 `ValidateInstallDir` 校验，非法即报错）；否则依次尝试 `HKLM\Software\Gyanis\GyanisScribe` 的 `InstallDir` 与卸载项的 `InstallLocation`，每个候选都经同一个 `ValidateInstallDir` 校验并规范化，第一个通过的生效；都不可用时保持默认 `$PROGRAMFILES64\GyanisScribe`（已有主程序则沿用，否则全新安装到默认目录）。无论目录来自检测、命令行还是用户在目录页修改，安装与卸载都先校验它非空、为 `X:\…\GyanisScribe` 形式且不在系统/临时目录内，再按 `install-manifest.txt` 逐文件操作，不再整目录递归删除。
 
 入口按全机建：`InstallDir` 在 `$PROGRAMFILES64` 下，`SetShellVarContext` 默认却是 `current`，只给执行安装的那个用户建快捷方式，同一台机器换个用户登录就找不到入口。安装段因此用 `SetShellVarContext all`，`$SMPROGRAMS` 与 `$DESKTOP` 解析到 `ProgramData` 与 `Public`；卸载段先按全机删一遍，再切回 `current` 删一遍——0.1.0 把入口建在用户目录里，少了这一步会留下指向空目录的入口。安装段同样先按 `current` 清一遍，从那一版升级上来桌面与开始菜单才各只有一个「智录」。
 
