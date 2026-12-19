@@ -382,6 +382,74 @@ namespace
         EXPECT_EQ(spy.count(), commonSignals);
     }
 
+    TEST_F(SettingsNavigationTest, SinglePageSectionSharingThePageNameDoesNotRepeatTheHeader)
+    {
+        Host host;
+        SettingsNavigation &nav = *host.nav;
+        addCatalog(nav);
+        nav.resize(kSettingsNavWidthWide, 640);
+        settle();
+        QListWidgetItem *aboutHeader = findHeader(nav, QStringLiteral("关于"));
+        QListWidgetItem *about = findPage(nav, QStringLiteral("关于"));
+        ASSERT_NE(aboutHeader, nullptr);
+        ASSERT_NE(about, nullptr);
+        EXPECT_TRUE(aboutHeader->isHidden());
+        EXPECT_TRUE(nav.visualItemRect(aboutHeader).isEmpty());
+        EXPECT_FALSE(about->icon().isNull());
+        int visibleHeaders = 0;
+        for (int row = 0; row < nav.count(); ++row)
+        {
+            const QListWidgetItem *item = nav.item(row);
+            visibleHeaders += !item->isHidden() && item->data(Qt::UserRole + 1).toBool();
+        }
+        EXPECT_EQ(visibleHeaders, 3);
+
+        QSignalSpy spy{&nav, &SettingsNavigation::userActivated};
+        const QRect aboutRect = nav.visualItemRect(about);
+        ASSERT_FALSE(aboutRect.isEmpty());
+        QTest::mouseClick(nav.viewport(), Qt::LeftButton, Qt::NoModifier, aboutRect.center());
+        settle();
+        EXPECT_EQ(nav.currentPageId().toString(), catalogIds().at(10));
+        EXPECT_EQ(spy.count(), 1);
+    }
+
+    TEST_F(SettingsNavigationTest, SectionHeaderFollowsVisibleSameNamedPages)
+    {
+        Host host;
+        SettingsNavigation &nav = *host.nav;
+        const QString section = QStringLiteral("同名");
+        nav.addEntry(QStringLiteral("same"), section, section);
+        nav.addEntry(QStringLiteral("other"), section, QStringLiteral("其他"));
+        nav.addEntry(QStringLiteral("another"), section, QStringLiteral("另一页"));
+        QListWidgetItem *header = findHeader(nav, section);
+        ASSERT_NE(header, nullptr);
+        EXPECT_FALSE(header->isHidden());
+
+        nav.setEntryVisible(QStringLiteral("other"), false);
+        nav.setEntryVisible(QStringLiteral("another"), false);
+        settle();
+        EXPECT_TRUE(header->isHidden());
+
+        nav.setEntryVisible(QStringLiteral("other"), true);
+        settle();
+        EXPECT_FALSE(header->isHidden());
+
+        nav.setEntryVisible(QStringLiteral("same"), false);
+        nav.setEntryVisible(QStringLiteral("other"), false);
+        settle();
+        EXPECT_TRUE(header->isHidden());
+
+        nav.setEntryVisible(QStringLiteral("other"), true);
+        settle();
+        EXPECT_FALSE(header->isHidden());
+
+        nav.setEntryVisible(QStringLiteral("same"), true);
+        nav.setEntryVisible(QStringLiteral("another"), true);
+        settle();
+        EXPECT_FALSE(header->isHidden());
+        EXPECT_EQ(nav.visiblePageIds().size(), 3);
+    }
+
     TEST_F(SettingsNavigationTest, HidingAndRestoringPagesKeepsIdentityAndSkipsEmptySections)
     {
         Host host;

@@ -416,17 +416,31 @@ namespace
         EXPECT_TRUE(sections.contains(std::string_view{"关于"}));
         EXPECT_EQ(iconBits.size(), 11U) << "每个目录页面应有自己的图标";
         int headers = 0;
+        int visibleHeaders = 0;
+        const QListWidgetItem *aboutHeader = nullptr;
         for (int row = 0; row < navigation->count(); ++row)
         {
             const auto *item = navigation->item(row);
             if (item->data(Qt::UserRole + 1).toBool())
             {
                 ++headers;
+                if (!item->isHidden())
+                {
+                    ++visibleHeaders;
+                    EXPECT_NE(item->text(), QStringLiteral("关于"));
+                }
+                if (item->text() == toQString(std::string_view{"关于"}))
+                {
+                    aboutHeader = item;
+                }
                 EXPECT_FALSE(item->flags().testFlag(Qt::ItemIsSelectable));
                 EXPECT_FALSE(item->flags().testFlag(Qt::ItemIsEnabled));
             }
         }
         EXPECT_EQ(headers, 4);
+        EXPECT_EQ(visibleHeaders, 3);
+        ASSERT_NE(aboutHeader, nullptr);
+        EXPECT_TRUE(aboutHeader->isHidden());
         QSignalSpy changed{browser(), &GyanisScribe::Gui::SettingsBrowser::currentPageChanged};
         for (std::size_t index = 0; index < table.size(); ++index)
         {

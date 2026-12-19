@@ -156,6 +156,12 @@ namespace GyanisScribe::Gui
         };
 
         void onCurrentItemChanged(QListWidgetItem *current);
+        /**
+         * @brief 按可见页面更新分区标题
+         * @note 单页分组的标题与页面同名时隐藏标题，避免目录连续出现两次同名；
+         *       标题项仍保留，其他页面可见后重新出现
+         */
+        void updateSectionHeaders();
         void applyEntryFonts();
         void clearPressed();
         [[nodiscard]] QListWidgetItem *findEntryItem(const QVariant &pageId) const;

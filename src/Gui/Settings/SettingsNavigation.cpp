@@ -187,6 +187,7 @@ namespace GyanisScribe::Gui
         insertItem(insertAt, item);
         group->pages.append(item);
         m_entries.append(Entry{pageId, item});
+        updateSectionHeaders();
         applyEntryFonts();
     }
 
@@ -267,15 +268,7 @@ namespace GyanisScribe::Gui
             return;
         }
         item->setHidden(!visible);
-        for (Section &section: m_sections)
-        {
-            bool anyVisible = false;
-            for (const QListWidgetItem *page: section.pages)
-            {
-                anyVisible = anyVisible || !page->isHidden();
-            }
-            section.header->setHidden(!anyVisible);
-        }
+        updateSectionHeaders();
         if (!visible && sameIdentity(m_currentId, pageId))
         {
             m_updating = true;
@@ -331,6 +324,24 @@ namespace GyanisScribe::Gui
         }
         m_currentId = id;
         emit userActivated(id);
+    }
+
+    void SettingsNavigation::updateSectionHeaders()
+    {
+        for (const Section &section: m_sections)
+        {
+            int visibleCount = 0;
+            const QListWidgetItem *visiblePage = nullptr;
+            for (const QListWidgetItem *page: section.pages)
+            {
+                if (!page->isHidden())
+                {
+                    visiblePage = page;
+                    ++visibleCount;
+                }
+            }
+            section.header->setHidden(visibleCount == 0 || (visibleCount == 1 && visiblePage->text() == section.name));
+        }
     }
 
     void SettingsNavigation::applyEntryFonts()
