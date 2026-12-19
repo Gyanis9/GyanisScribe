@@ -335,6 +335,15 @@ namespace GyanisScribe::Gui
 
         /// 标注纹理此刻的内容：图形、选中框与手柄都画在这张图上，坐标原点是画布左上（只给用例用）
         [[nodiscard]] QImage gpuAnnotationsForTesting() const;
+
+        /// 标注纹理累计局部重绘次数与累计重绘像素数（只给用例用）
+        [[nodiscard]] std::size_t gpuAnnotationsPartialRepaintCountForTesting() const noexcept;
+        [[nodiscard]] quint64 gpuAnnotationsRepaintedPixelsForTesting() const noexcept;
+
+        /// 透传 GPU 窗的标注纹理上传计数：整张重建 / 子矩形更新 / 累计上传像素（只给用例用）
+        [[nodiscard]] quint64 gpuAnnotationsFullUploadCountForTesting() const noexcept;
+        [[nodiscard]] quint64 gpuAnnotationsPartialUploadCountForTesting() const noexcept;
+        [[nodiscard]] quint64 gpuAnnotationsUploadedPixelsForTesting() const noexcept;
 #endif
 
         /// 让本轮全屏层跳过 GPU 层、直接走 Qt 阶段路径（只给用例用）
@@ -569,9 +578,21 @@ namespace GyanisScribe::Gui
         /// 重建标注纹理：画布大小的透明 ARGB32 图，只画引擎内容；每次换新图让 GPU 重传
         void rebuildGpuAnnotations();
 
+        /// 只重画标注纹理上的 engineRect（画布逻辑坐标）并记下物理脏矩形；空矩形表示整张重画
+        void repaintGpuAnnotations(const QRect &engineRect);
+
+        /// 把合帧留下的最后一处笔迹移动落到引擎与 GPU 上；没有待处理移动时什么都不做
+        void applyPendingGpuStrokeMove();
+
         /// 收掉 GPU 阶段窗并回退到 Qt 阶段路径；一轮全屏层只记一条 warning
         void failGpuStage();
 #endif
+
+        /// 停掉只由拖拽/笔迹合帧驱动的节拍：还有别的待落帧或笔迹在途就继续走
+        void stopDragUpdateTimerIfIdle();
+
+        /// 在途笔迹被收笔/取消/续折点改写后补局部重绘；若 canvasChanged 已经整建过就不重复
+        void refreshGpuPendingStrokePreview(const QRect &previousPreview, quint64 revisionBefore);
 
         /**
          * @brief 本地裁剪放大镜这一刻的几何
@@ -672,6 +693,13 @@ namespace GyanisScribe::Gui
         bool        m_gpuAnnotationsDirty = true;               ///< 引擎/倍比变了，下一帧重建标注纹理
         bool        m_gpuStageWarned      = false;              ///< 本轮是否已因 GPU 层失败记过 warning
         std::size_t m_gpuAnnotationsBuildCount = 0;             ///< 标注纹理重建次数，供重建节流用例核对
+        quint64     m_gpuAnnotationsRevision = 0;               ///< 标注纹理版本：每次内容变了递增，0 表示还没建过
+        QRect       m_gpuAnnotationsPendingDirtyPixels;         ///< 还没交给 GPU 的改动并集；空表示没有待传改动
+        bool        m_hasPendingStrokeMove = false;             ///< 笔迹移动已到但还没到合帧节拍
+        QPoint      m_pendingStrokePoint;                       ///< 合帧保留的最后一处笔迹位置（画布逻辑坐标）
+        QRect       m_gpuPreviewPaintedBounds;                  ///< 常驻纹理里此刻画着的在途预览范围（画布逻辑坐标）；空表示没有
+        std::size_t m_gpuAnnotationsPartialRepaintCount = 0;    ///< 局部重绘累计次数，供用例核对没再整张建图
+        quint64     m_gpuAnnotationsRepaintedPixels = 0;        ///< 局部重绘累计像素数，供用例核对只画脏区
 #endif
     };
 

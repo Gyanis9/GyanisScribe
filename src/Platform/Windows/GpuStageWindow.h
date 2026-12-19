@@ -34,6 +34,8 @@ namespace GyanisScribe::Platform::Windows
     {
         QImage frozen;              ///< 冻屏，逻辑尺寸、DPR 已设；铺满整窗
         QImage annotations;         ///< 标注画布，ARGB32_Premultiplied；空表示没有标注
+        quint64 annotationsRevision = 0; ///< 标注画布版本；>0 时只有版本变化才更新纹理
+        QRect  annotationsDirtyPixels;   ///< 这一版相对上一版改动的物理像素矩形；空表示无法局部更新
         QRect  selection;           ///< 选框，屏幕局部逻辑坐标
         QRect  dim;                 ///< 压暗时留出的洞，屏幕局部逻辑坐标；空表示整窗压暗
         QPoint canvasOrigin;        ///< 标注画布左上角，屏幕局部逻辑坐标
@@ -97,6 +99,13 @@ namespace GyanisScribe::Platform::Windows
 
         /// 从屏幕截图中排除本窗（WDA_EXCLUDEFROMCAPTURE）；系统不支持时返回 false
         [[nodiscard]] bool excludeFromCapture();
+
+        /// 整张重建标注纹理的次数（设备重建后的首帧也算）
+        [[nodiscard]] quint64 annotationsFullUploadCountForTesting() const noexcept;
+
+        /// 用 CopyFromMemory 子矩形更新标注纹理的次数与累计像素数
+        [[nodiscard]] quint64 annotationsPartialUploadCountForTesting() const noexcept;
+        [[nodiscard]] quint64 annotationsUploadedPixelsForTesting() const noexcept;
 
     private:
         /// 在已建好的窗口上建 D3D11/DXGI/D2D 对象；失败时释放已建的那部分

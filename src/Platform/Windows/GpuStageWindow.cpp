@@ -101,6 +101,40 @@ namespace GyanisScribe::Platform::Windows
             return D2D1::RectF(static_cast<float>(left * dpr), static_cast<float>(top * dpr), static_cast<float>(selection.right() * dpr),
                                static_cast<float>(selection.bottom() * dpr));
         }
+
+        /// 一把已经建好的纯色画笔按颜色复用：键是 ARGB，0 表示这个颜色不该画
+        struct CachedBrush
+        {
+            ComPtr<ID2D1SolidColorBrush> brush;
+            quint64                      key         = 0;
+            bool                         initialized = false;
+        };
+
+        [[nodiscard]] HRESULT ensureBrush(ID2D1DeviceContext *context, CachedBrush &slot, const QColor &color)
+        {
+            const bool    drawable = color.isValid() && color.alpha() > 0;
+            const quint64 key      = drawable ? ((quint64{1} << 32) | static_cast<quint32>(color.rgba())) : 0;
+            if (slot.initialized && slot.key == key)
+            {
+                return S_OK;
+            }
+            slot.brush.Reset();
+            slot.initialized = false;
+            slot.key         = 0;
+            if (!drawable)
+            {
+                slot.initialized = true;
+                return S_OK;
+            }
+            const HRESULT hr = context->CreateSolidColorBrush(colorOf(color), slot.brush.GetAddressOf());
+            if (FAILED(hr))
+            {
+                return hr;
+            }
+            slot.key         = key;
+            slot.initialized = true;
+            return S_OK;
+        }
     } // namespace
 
     struct GpuStageWindow::Impl
@@ -121,6 +155,23 @@ namespace GyanisScribe::Platform::Windows
         qint64              frozenCacheKey = 0;
         ComPtr<ID2D1Bitmap> annotationsBitmap;
         qint64              annotationsCacheKey = 0;
+        QSize               annotationsPhysicalSize;
+        quint64             annotationsRevision      = 0;
+        bool                annotationsRevisionValid = false;
+
+        /// 画笔与圆角预览几何跟着设备链走，按 key 复用；设备重建时一并释放
+        CachedBrush maskBrush;
+        CachedBrush accentBrush;
+        CachedBrush gripBrush;
+        ComPtr<ID2D1PathGeometry> cornerPreviewGeometry;
+        QRect                      cornerPreviewHole;
+        int                        cornerPreviewRadius = 0;
+        bool                       cornerPreviewGeometryValid = false;
+
+        /// 测试可观测的上传计数：整张重建、子矩形更新各自累计
+        quint64 annotationsFullUploadCount    = 0;
+        quint64 annotationsPartialUploadCount = 0;
+        quint64 annotationsUploadedPixels     = 0;
 
         /// 上一帧失败时拿到的 HRESULT：判断要不要整条设备链重建
         HRESULT lastFailure = S_OK;
@@ -132,6 +183,16 @@ namespace GyanisScribe::Platform::Windows
             annotationsBitmap.Reset();
             frozenCacheKey      = 0;
             annotationsCacheKey = 0;
+            annotationsPhysicalSize = QSize{};
+            annotationsRevision      = 0;
+            annotationsRevisionValid = false;
+            maskBrush    = CachedBrush{};
+            accentBrush  = CachedBrush{};
+            gripBrush    = CachedBrush{};
+            cornerPreviewGeometry.Reset();
+            cornerPreviewHole          = {};
+            cornerPreviewRadius        = 0;
+            cornerPreviewGeometryValid = false;
             lastFailure         = S_OK;
             d2dContext.Reset();
             d2dDevice.Reset();
@@ -341,47 +402,108 @@ namespace GyanisScribe::Platform::Windows
             m_impl->frozenBitmap   = std::move(bitmap);
             m_impl->frozenCacheKey = frame.frozen.cacheKey();
         }
-        if (!frame.annotations.isNull() && (m_impl->annotationsBitmap == nullptr || m_impl->annotationsCacheKey != frame.annotations.cacheKey()))
+        // 标注纹理协议：revision==0 的旧调用方按 cacheKey 换图整建；revision>0 时
+        //   - 版本没变且纹理还在：内容没变，不上传；
+        //   - 版本变了且 annotationsDirtyPixels 非空、物理尺寸没变：只把这块物理子矩形 copy 进常驻纹理；
+        //   - 版本变了但脏矩形为空、尺寸变了、纹理不存在（首帧/设备重建）：整张重建。
+        if (!frame.annotations.isNull())
         {
-            ComPtr<ID2D1Bitmap> bitmap = createBitmapFromImage(context, frame.annotations);
-            if (bitmap == nullptr)
+            const QImage &annotations    = frame.annotations;
+            const QSize   physicalPixels{annotations.width(), annotations.height()};
+            const bool    usesRevision   = frame.annotationsRevision > 0;
+            const bool    sameRevision   = usesRevision && m_impl->annotationsRevisionValid && m_impl->annotationsRevision == frame.annotationsRevision;
+            const QRect   dirtyRequested = frame.annotationsDirtyPixels.intersected(QRect{QPoint{0, 0}, physicalPixels});
+            bool          fullRebuild    = m_impl->annotationsBitmap == nullptr || m_impl->annotationsPhysicalSize != physicalPixels;
+            bool          partialUpdate  = false;
+            if (!fullRebuild)
             {
-                return false;
+                if (usesRevision)
+                {
+                    if (!sameRevision)
+                    {
+                        partialUpdate = !dirtyRequested.isEmpty();
+                        fullRebuild   = !partialUpdate;
+                    }
+                } else
+                {
+                    fullRebuild = m_impl->annotationsCacheKey != annotations.cacheKey();
+                }
             }
-            m_impl->annotationsBitmap   = std::move(bitmap);
-            m_impl->annotationsCacheKey = frame.annotations.cacheKey();
+            if (fullRebuild)
+            {
+                ComPtr<ID2D1Bitmap> bitmap = createBitmapFromImage(context, annotations);
+                if (bitmap == nullptr)
+                {
+                    m_impl->lastFailure = E_FAIL;
+                    return false;
+                }
+                m_impl->annotationsBitmap        = std::move(bitmap);
+                m_impl->annotationsCacheKey      = annotations.cacheKey();
+                m_impl->annotationsPhysicalSize  = physicalPixels;
+                m_impl->annotationsRevision      = frame.annotationsRevision;
+                m_impl->annotationsRevisionValid = usesRevision;
+                ++m_impl->annotationsFullUploadCount;
+                m_impl->annotationsUploadedPixels += static_cast<quint64>(physicalPixels.width()) * static_cast<quint64>(physicalPixels.height());
+            } else if (partialUpdate)
+            {
+                const QImage premultiplied = annotations.format() == QImage::Format_ARGB32_Premultiplied
+                                                     ? annotations
+                                                     : annotations.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                if (premultiplied.isNull() || premultiplied.bytesPerLine() <= 0)
+                {
+                    return false;
+                }
+                const uchar *source = premultiplied.constBits() + static_cast<qsizetype>(dirtyRequested.y()) * premultiplied.bytesPerLine()
+                                      + static_cast<qsizetype>(dirtyRequested.x()) * 4;
+                const D2D1_RECT_U region = D2D1::RectU(static_cast<UINT32>(dirtyRequested.x()), static_cast<UINT32>(dirtyRequested.y()),
+                                                       static_cast<UINT32>(dirtyRequested.x() + dirtyRequested.width()), static_cast<UINT32>(dirtyRequested.y() + dirtyRequested.height()));
+                const HRESULT      hr = m_impl->annotationsBitmap->CopyFromMemory(&region, source, static_cast<UINT32>(premultiplied.bytesPerLine()));
+                if (FAILED(hr))
+                {
+                    m_impl->lastFailure = hr;
+                    return false;
+                }
+                m_impl->annotationsCacheKey = annotations.cacheKey();
+                m_impl->annotationsRevision = frame.annotationsRevision;
+                ++m_impl->annotationsPartialUploadCount;
+                m_impl->annotationsUploadedPixels += static_cast<quint64>(dirtyRequested.width()) * static_cast<quint64>(dirtyRequested.height());
+            }
         }
 
-        // 画笔在一帧里用完就丢：失败即记 HRESULT，交给 setFrame 判断要不要重建设备
-        const auto makeBrush = [context](const QColor &color, ComPtr<ID2D1SolidColorBrush> &brush) -> HRESULT
+        // 纯色画笔按 ARGB 复用：跨帧不再重复 CreateSolidColorBrush；设备重建时由 releaseDevices 清空
+        const auto ensureSlot = [context, this](CachedBrush &slot, const QColor &color) -> bool
         {
-            if (!color.isValid() || color.alpha() <= 0)
+            const HRESULT hr = ensureBrush(context, slot, color);
+            if (FAILED(hr))
             {
-                return S_OK;
-            }
-            return context->CreateSolidColorBrush(colorOf(color), brush.GetAddressOf());
-        };
-        ComPtr<ID2D1SolidColorBrush> maskBrush;
-        ComPtr<ID2D1SolidColorBrush> accentBrush;
-        ComPtr<ID2D1SolidColorBrush> gripBrush;
-        for (const HRESULT brushHr: {makeBrush(frame.maskColor, maskBrush), makeBrush(frame.accentColor, accentBrush), makeBrush(frame.gripFillColor, gripBrush)})
-        {
-            if (FAILED(brushHr))
-            {
-                m_impl->lastFailure = brushHr;
+                m_impl->lastFailure = hr;
                 return false;
             }
+            return true;
+        };
+        if (!ensureSlot(m_impl->maskBrush, frame.maskColor) || !ensureSlot(m_impl->accentBrush, frame.accentColor) || !ensureSlot(m_impl->gripBrush, frame.gripFillColor))
+        {
+            return false;
         }
+        const ComPtr<ID2D1SolidColorBrush> &maskBrush   = m_impl->maskBrush.brush;
+        const ComPtr<ID2D1SolidColorBrush> &accentBrush = m_impl->accentBrush.brush;
+        const ComPtr<ID2D1SolidColorBrush> &gripBrush   = m_impl->gripBrush.brush;
 
         // GpuStageFrame 的矩形都是窗口局部坐标，不能拿屏幕矩形 logicalRect 去裁
         const QRect localRect{QPoint{0, 0}, m_impl->logicalRect.size()};
         const QRect dimLogical = frame.dim.intersected(localRect);
         const bool  fullDim    = frame.dim.isEmpty() || dimLogical.isEmpty();
 
-        // 圆角预览：dim 的洞按半径切掉四角，切掉的角再用压暗色补回去
-        ComPtr<ID2D1PathGeometry> cornerPreview;
-        if (!fullDim && frame.cornerRadius > 0 && maskBrush != nullptr)
+        // 圆角预览：dim 的洞按半径切掉四角，切掉的角再用压暗色补回去。
+        // 几何只由洞与半径决定：key 不变就复用同一份；设备重建后缓存作废再建
+        const bool cornerPreviewWanted = !fullDim && frame.cornerRadius > 0 && maskBrush != nullptr && dimLogical.width() > 0 && dimLogical.height() > 0;
+        const QRect cornerHole = cornerPreviewWanted ? dimLogical : QRect{};
+        bool        cornerPreviewBuilt = m_impl->cornerPreviewGeometryValid && cornerPreviewWanted && m_impl->cornerPreviewHole == cornerHole
+                                         && m_impl->cornerPreviewRadius == frame.cornerRadius;
+        if (cornerPreviewWanted && !cornerPreviewBuilt)
         {
+            m_impl->cornerPreviewGeometry.Reset();
+            m_impl->cornerPreviewGeometryValid = false;
             const QRectF hole{dimLogical};
             const qreal  maxRadius = std::min(hole.width(), hole.height()) / 2.0;
             const qreal  radius    = std::min<qreal>(static_cast<qreal>(frame.cornerRadius), maxRadius);
@@ -391,6 +513,7 @@ namespace GyanisScribe::Platform::Windows
                 const float                           radiusPhysical = static_cast<float>(radius * m_impl->dpr);
                 ComPtr<ID2D1RectangleGeometry>        outer;
                 ComPtr<ID2D1RoundedRectangleGeometry> rounded;
+                ComPtr<ID2D1PathGeometry>             geometry;
                 HRESULT                               hr = m_impl->d2dFactory->CreateRectangleGeometry(holePhysical, outer.GetAddressOf());
                 if (SUCCEEDED(hr))
                 {
@@ -398,12 +521,12 @@ namespace GyanisScribe::Platform::Windows
                 }
                 if (SUCCEEDED(hr))
                 {
-                    hr = m_impl->d2dFactory->CreatePathGeometry(cornerPreview.GetAddressOf());
+                    hr = m_impl->d2dFactory->CreatePathGeometry(geometry.GetAddressOf());
                 }
                 ComPtr<ID2D1GeometrySink> sink;
                 if (SUCCEEDED(hr))
                 {
-                    hr = cornerPreview->Open(sink.GetAddressOf());
+                    hr = geometry->Open(sink.GetAddressOf());
                 }
                 if (SUCCEEDED(hr))
                 {
@@ -418,8 +541,14 @@ namespace GyanisScribe::Platform::Windows
                     m_impl->lastFailure = hr;
                     return false;
                 }
+                m_impl->cornerPreviewGeometry      = std::move(geometry);
+                m_impl->cornerPreviewHole          = cornerHole;
+                m_impl->cornerPreviewRadius        = frame.cornerRadius;
+                m_impl->cornerPreviewGeometryValid = true;
+                cornerPreviewBuilt                 = true;
             }
         }
+        ID2D1PathGeometry *cornerPreview = cornerPreviewBuilt ? m_impl->cornerPreviewGeometry.Get() : nullptr;
 
         ComPtr<IDXGISurface> surface;
         HRESULT              hr = m_impl->swapChain->GetBuffer(0, IID_PPV_ARGS(surface.GetAddressOf()));
@@ -484,7 +613,7 @@ namespace GyanisScribe::Platform::Windows
         if (cornerPreview != nullptr)
         {
             context->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            context->FillGeometry(cornerPreview.Get(), maskBrush.Get());
+            context->FillGeometry(cornerPreview, maskBrush.Get());
             context->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
         }
 
@@ -584,6 +713,21 @@ namespace GyanisScribe::Platform::Windows
             return false;
         }
         return SetWindowDisplayAffinity(m_impl->hwnd, WDA_EXCLUDEFROMCAPTURE) != 0;
+    }
+
+    quint64 GpuStageWindow::annotationsFullUploadCountForTesting() const noexcept
+    {
+        return m_impl != nullptr ? m_impl->annotationsFullUploadCount : 0;
+    }
+
+    quint64 GpuStageWindow::annotationsPartialUploadCountForTesting() const noexcept
+    {
+        return m_impl != nullptr ? m_impl->annotationsPartialUploadCount : 0;
+    }
+
+    quint64 GpuStageWindow::annotationsUploadedPixelsForTesting() const noexcept
+    {
+        return m_impl != nullptr ? m_impl->annotationsUploadedPixels : 0;
     }
 
 } // namespace GyanisScribe::Platform::Windows

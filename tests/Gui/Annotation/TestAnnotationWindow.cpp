@@ -6150,6 +6150,195 @@ TEST_F(AnnotationWindowFixture, GpuStageShowsLiveStrokePreview)
 }
 
 /**
+ * @brief 全屏 GPU 下在途笔迹只做局部重绘与子矩形上传，常驻纹理不整张重建
+ * @details 旧实现每个鼠标移动事件都重建整张画布 QImage 并整张上传。这里用计数断言：移动期间全建次数不变，
+ *          局部重绘、局部上传与上传像素都增长且远小于整张物理像素；同时核对纹理和上屏像素都看得到在途笔迹，
+ *          松手落定后图形仍在上屏。
+ */
+TEST_F(AnnotationWindowFixture, GpuStageInFlightStrokeReusesTextureWithPartialUploads)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "无可用屏幕";
+    }
+    const QRect screenRect = screen->geometry();
+    if (screenRect.width() < 640 || screenRect.height() < 480)
+    {
+        GTEST_SKIP() << "屏幕太小，放不下全屏在途笔迹用例";
+    }
+
+    const QColor frozenColor{180, 180, 180};
+    const QRect  selection{QPoint{screenRect.left() + (screenRect.width() - 240) / 2, screenRect.top() + (screenRect.height() - 180) / 2}, QSize{240, 180}};
+    auto         window = makeWindow();
+    ASSERT_NE(window, nullptr);
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    window->startAnnotation(makeFrozenCanvas(screenRect.size(), selection, frozenColor), screenRect, screenRect, selection);
+    settleStagePaints(*window);
+    ASSERT_TRUE(view->gpuStageActiveForTesting()) << "全屏冻屏应改由 GPU 单表面上屏";
+    const HWND gpuWindow = view->gpuStageWindowForTesting();
+    ASSERT_NE(gpuWindow, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Pen).has_value());
+    ASSERT_TRUE(engine().setPenParameters(PenParameters{.color = QColor(0, 220, 60), .lineWidth = 6, .fontSize = 16, .fillStyle = 0}).has_value());
+
+    const QImage textureBefore = view->gpuAnnotationsForTesting();
+    ASSERT_FALSE(textureBefore.isNull());
+    const std::size_t buildsBefore            = view->gpuAnnotationsBuildCountForTesting();
+    const std::size_t repaintsBefore          = view->gpuAnnotationsPartialRepaintCountForTesting();
+    const quint64     repaintedPixelsBefore   = view->gpuAnnotationsRepaintedPixelsForTesting();
+    const quint64     partialUploadsBefore    = view->gpuAnnotationsPartialUploadCountForTesting();
+    const quint64     uploadedPixelsBefore    = view->gpuAnnotationsUploadedPixelsForTesting();
+    const quint64     fullPhysicalPixels      = static_cast<quint64>(textureBefore.width()) * static_cast<quint64>(textureBefore.height());
+    const qreal       dpr                     = textureBefore.devicePixelRatio();
+
+    DWORD previousAffinity = 0;
+    ASSERT_TRUE(gpuStageBeginCapture(gpuWindow, previousAffinity)) << "临时放开捕获排除失败";
+
+    const QPoint startGlobal = QPoint{selection.left() + 40, selection.center().y() - 16};
+    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{view->mapFromGlobal(startGlobal)}, QPointF{startGlobal}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    // 先只走一步，量这一次子矩形上传的像素数：累计八步的脏区并集当然可能大于一张纹理，
+    // 要钉住的是每一次移动都只上传这一小段，而不是整张重传
+    const QPoint firstGlobal = startGlobal + QPoint{12, 4};
+    QMouseEvent   firstMove{QEvent::MouseMove, QPointF{view->mapFromGlobal(firstGlobal)}, QPointF{firstGlobal}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &firstMove);
+    QTest::qWait(40);
+    QApplication::processEvents();
+    const quint64 firstMoveUploadedPixels = view->gpuAnnotationsUploadedPixelsForTesting() - uploadedPixelsBefore;
+    EXPECT_GT(firstMoveUploadedPixels, 0u) << "第一步移动没有把在途笔迹传到 GPU";
+    EXPECT_LT(firstMoveUploadedPixels, fullPhysicalPixels) << "单次移动不应整张纹理上传";
+    for (int step = 2; step <= 8; ++step)
+    {
+        const QPoint moveGlobal = startGlobal + QPoint{12 * step, 4 * step};
+        QMouseEvent   move{QEvent::MouseMove, QPointF{view->mapFromGlobal(moveGlobal)}, QPointF{moveGlobal}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &move);
+        QApplication::processEvents();
+    }
+    QTest::qWait(40);
+    QApplication::processEvents();
+
+    const QPoint onPathGlobal = startGlobal + QPoint{36, 12};
+    const QImage heldTexture  = view->gpuAnnotationsForTesting();
+    ASSERT_FALSE(heldTexture.isNull());
+    EXPECT_EQ(view->gpuAnnotationsBuildCountForTesting(), buildsBefore) << "在途笔迹不应重建整张标注画布";
+    EXPECT_GT(view->gpuAnnotationsPartialRepaintCountForTesting(), repaintsBefore) << "在途笔迹应走局部重绘";
+    EXPECT_GT(view->gpuAnnotationsRepaintedPixelsForTesting(), repaintedPixelsBefore);
+    EXPECT_GT(view->gpuAnnotationsPartialUploadCountForTesting(), partialUploadsBefore) << "在途笔迹应走子矩形上传";
+    const quint64 uploadedPixels = view->gpuAnnotationsUploadedPixelsForTesting() - uploadedPixelsBefore;
+    EXPECT_GT(uploadedPixels, 0u);
+    EXPECT_EQ(view->gpuAnnotationsFullUploadCountForTesting(), 1u) << "常驻纹理只应在冻结场景建立时整张上传一次";
+
+    // 纹理只包画布：原点是 canvasDisplayRect 的左上，不是窗口/屏幕原点
+    const QPoint viewPoint{qRound((onPathGlobal.x() - screenRect.x()) * 1.0), qRound((onPathGlobal.y() - screenRect.y()) * 1.0)};
+    const QPoint texturePoint{qRound((viewPoint.x() - view->canvasDisplayRectForTesting().left()) * dpr), qRound((viewPoint.y() - view->canvasDisplayRectForTesting().top()) * dpr)};
+    ASSERT_TRUE(heldTexture.rect().contains(texturePoint));
+    const QColor texturePixel = heldTexture.pixelColor(texturePoint);
+    EXPECT_TRUE(gpuStageColorNear(texturePixel, QColor(0, 220, 60), 40)) << "在途笔迹应画进常驻纹理，实际 " << texturePixel.name().toStdString();
+
+    const QImage heldShot = grabGpuStageRect(*screen, screenRect);
+    if (heldShot.isNull())
+    {
+        EXPECT_TRUE(gpuStageEndCapture(gpuWindow, previousAffinity));
+        window->hide();
+        GTEST_SKIP() << "屏幕抓图不可用";
+    }
+    const QColor heldPixel = gpuStageShotPixel(heldShot, screenRect, onPathGlobal - screenRect.topLeft());
+    EXPECT_TRUE(gpuStageColorNear(heldPixel, QColor(0, 220, 60), 24)) << "不松手时笔迹就应上 GPU 屏，实际 " << heldPixel.name().toStdString();
+
+    const QPoint endGlobal = startGlobal + QPoint{96, 32};
+    QMouseEvent   release{QEvent::MouseButtonRelease, QPointF{view->mapFromGlobal(endGlobal)}, QPointF{endGlobal}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    QApplication::processEvents();
+    engine().clearSelection();
+    QApplication::processEvents();
+    QTest::qWait(30);
+    QApplication::processEvents();
+
+    // 收笔落定是一条新图形：整建一次属预期；关键是之前最后一次局部内容在整建后仍保留
+    EXPECT_GT(view->gpuAnnotationsBuildCountForTesting(), buildsBefore) << "落定新图形后应有整建";
+    const QImage committedShot = grabGpuStageRect(*screen, screenRect);
+    if (!committedShot.isNull())
+    {
+        const QColor committedPixel = gpuStageShotPixel(committedShot, screenRect, onPathGlobal - screenRect.topLeft());
+        EXPECT_TRUE(gpuStageColorNear(committedPixel, QColor(0, 220, 60), 24)) << "松手落定后笔迹仍应上屏，实际 " << committedPixel.name().toStdString();
+    }
+    const QImage committedTexture = view->gpuAnnotationsForTesting();
+    ASSERT_FALSE(committedTexture.isNull());
+    ASSERT_TRUE(committedTexture.rect().contains(texturePoint));
+    const QColor committedTexturePixel = committedTexture.pixelColor(texturePoint);
+    EXPECT_TRUE(gpuStageColorNear(committedTexturePixel, QColor(0, 220, 60), 40)) << "落定后的纹理仍应画着这条笔迹，实际 " << committedTexturePixel.name().toStdString();
+
+    EXPECT_TRUE(gpuStageEndCapture(gpuWindow, previousAffinity));
+    window->hide();
+}
+
+/**
+ * @brief 没落成图形的在途预览必须从常驻纹理里擦掉，且不因收笔整建整张画布
+ * @details 只横拖 6 像素的矩形包围盒高度为 0，引擎拒收（画笔则任何非空点列都落定）；若局部重绘只算新包围盒
+ *          不算旧预览区，这条被否决的绿框会留在屏上。这里在空画布上拉一个不够高的矩形，核对计数未整建、纹理该处恢复透明。
+ */
+TEST_F(AnnotationWindowFixture, GpuStageRejectedStrokeErasesPreviewWithoutFullRebuild)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen == nullptr)
+    {
+        GTEST_SKIP() << "无可用屏幕";
+    }
+    const QRect screenRect = screen->geometry();
+    if (screenRect.width() < 640 || screenRect.height() < 480)
+    {
+        GTEST_SKIP() << "屏幕太小，放不下全屏在途笔迹用例";
+    }
+
+    const QColor frozenColor{180, 180, 180};
+    const QRect  selection{QPoint{screenRect.left() + (screenRect.width() - 240) / 2, screenRect.top() + (screenRect.height() - 180) / 2}, QSize{240, 180}};
+    auto         window = makeWindow();
+    ASSERT_NE(window, nullptr);
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    window->startAnnotation(makeFrozenCanvas(screenRect.size(), selection, frozenColor), screenRect, screenRect, selection);
+    settleStagePaints(*window);
+    ASSERT_TRUE(view->gpuStageActiveForTesting()) << "全屏冻屏应改由 GPU 单表面上屏";
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
+    ASSERT_TRUE(engine().setPenParameters(PenParameters{.color = QColor(0, 220, 60), .lineWidth = 6, .fontSize = 16, .fillStyle = 0}).has_value());
+    settleStagePaints(*window);
+
+    const QImage      textureBefore = view->gpuAnnotationsForTesting();
+    ASSERT_FALSE(textureBefore.isNull());
+    const std::size_t buildsBefore  = view->gpuAnnotationsBuildCountForTesting();
+    const qreal       dpr           = textureBefore.devicePixelRatio();
+
+    const QPoint startGlobal = QPoint{selection.left() + 40, selection.center().y()};
+    QMouseEvent   press{QEvent::MouseButtonPress, QPointF{view->mapFromGlobal(startGlobal)}, QPointF{startGlobal}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &press);
+    const QPoint onPathGlobal = startGlobal + QPoint{6, 0};
+    QMouseEvent   move{QEvent::MouseMove, QPointF{view->mapFromGlobal(onPathGlobal)}, QPointF{onPathGlobal}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &move);
+    QTest::qWait(40);
+    QApplication::processEvents();
+
+    const QPoint viewPoint{qRound((onPathGlobal.x() - screenRect.x()) * 1.0), qRound((onPathGlobal.y() - screenRect.y()) * 1.0)};
+    const QPoint texturePoint{qRound((viewPoint.x() - view->canvasDisplayRectForTesting().left()) * dpr), qRound((viewPoint.y() - view->canvasDisplayRectForTesting().top()) * dpr)};
+    const QImage heldTexture = view->gpuAnnotationsForTesting();
+    ASSERT_FALSE(heldTexture.isNull());
+    ASSERT_TRUE(heldTexture.rect().contains(texturePoint));
+    EXPECT_TRUE(gpuStageColorNear(heldTexture.pixelColor(texturePoint), QColor(0, 220, 60), 40)) << "在途预览应先画进常驻纹理";
+
+    QMouseEvent release{QEvent::MouseButtonRelease, QPointF{view->mapFromGlobal(onPathGlobal)}, QPointF{onPathGlobal}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &release);
+    QTest::qWait(40);
+    QApplication::processEvents();
+
+    const QImage settledTexture = view->gpuAnnotationsForTesting();
+    ASSERT_FALSE(settledTexture.isNull());
+    EXPECT_EQ(view->gpuAnnotationsBuildCountForTesting(), buildsBefore) << "被引擎拒收的笔画不应触发整建";
+    const QColor settledPixel = settledTexture.pixelColor(texturePoint);
+    EXPECT_EQ(settledPixel.alpha(), 0) << "被拒收的预览应被擦掉，实际 " << settledPixel.name().toStdString() << " alpha=" << settledPixel.alpha();
+    window->hide();
+}
+
+/**
  * @brief 全屏 GPU 纹理里的旋转柄必须落在图形正上方
  * @details 纹理原点是画布左上，控件原点才是窗口左上，两者差一个画布原点偏移。旧实现把柄算在控件坐标里、
  *          线却按纹理坐标连，连线斜着甩向图形右下，柄本身也跑到视觉位置之外。判据直接量纹理里那段连线。

@@ -337,6 +337,14 @@ namespace GyanisScribe::Gui
                              {
                                  applyPendingStageSelectionDrag();
                              }
+#ifdef Q_OS_WIN
+                             if (m_hasPendingStrokeMove)
+                             {
+                                 applyPendingGpuStrokeMove();
+                             }
+                             // 折点续画/切档取消/改样式都不一定发 canvasChanged：拍末把上一版预览区擦回真实状态
+                             refreshGpuPendingStrokePreview(m_gpuPreviewPaintedBounds, m_gpuAnnotationsRevision);
+#endif
                          });
         // 引擎的图形变了就重绘：这里不缓存合成图，在途的那一条也要立刻看得见。
         // 顺带夹一次平移偏移：换了画布（尺寸变了）就从左上角看起，图形编辑不影响偏移
@@ -390,6 +398,11 @@ namespace GyanisScribe::Gui
         m_stageResizeGrip        = Core::SelectionGrip::None;
         m_hasPendingStageSelectionDrag = false;
         m_pendingStageSelectionDrag    = QPoint{};
+#ifdef Q_OS_WIN
+        m_hasPendingStrokeMove             = false;
+        m_pendingStrokePoint               = QPoint{};
+        m_gpuAnnotationsPendingDirtyPixels = {};
+#endif
         m_dragUpdateTimer.stop();
         m_firstFramePainted      = false;
         // 原生边框窗以顶层窗口为属主：属主先落好屏幕几何，这里才能算出绝对位置
@@ -428,6 +441,9 @@ namespace GyanisScribe::Gui
         m_gpuStageActive      = false;
         m_gpuAnnotations      = {};
         m_gpuAnnotationsDirty = true;
+        m_gpuAnnotationsRevision           = 0;
+        m_gpuAnnotationsPendingDirtyPixels = {};
+        m_hasPendingStrokeMove             = false;
 #endif
         m_frozenStageActive      = false;
         m_frozenImage            = {};
@@ -527,6 +543,31 @@ namespace GyanisScribe::Gui
     QImage AnnotationView::gpuAnnotationsForTesting() const
     {
         return m_gpuAnnotations;
+    }
+
+    std::size_t AnnotationView::gpuAnnotationsPartialRepaintCountForTesting() const noexcept
+    {
+        return m_gpuAnnotationsPartialRepaintCount;
+    }
+
+    quint64 AnnotationView::gpuAnnotationsRepaintedPixelsForTesting() const noexcept
+    {
+        return m_gpuAnnotationsRepaintedPixels;
+    }
+
+    quint64 AnnotationView::gpuAnnotationsFullUploadCountForTesting() const noexcept
+    {
+        return m_gpuStagePresenter != nullptr ? m_gpuStagePresenter->annotationsFullUploadCountForTesting() : 0;
+    }
+
+    quint64 AnnotationView::gpuAnnotationsPartialUploadCountForTesting() const noexcept
+    {
+        return m_gpuStagePresenter != nullptr ? m_gpuStagePresenter->annotationsPartialUploadCountForTesting() : 0;
+    }
+
+    quint64 AnnotationView::gpuAnnotationsUploadedPixelsForTesting() const noexcept
+    {
+        return m_gpuStagePresenter != nullptr ? m_gpuStagePresenter->annotationsUploadedPixelsForTesting() : 0;
     }
 #endif
 
@@ -912,7 +953,7 @@ namespace GyanisScribe::Gui
         {
             applyPendingCropGeometry();
         }
-        m_dragUpdateTimer.stop();
+        stopDragUpdateTimerIfIdle();
     }
 
     void AnnotationView::commitLocalCrop()
@@ -1035,7 +1076,7 @@ namespace GyanisScribe::Gui
         {
             applyPendingPanOffset();
         }
-        m_dragUpdateTimer.stop();
+        stopDragUpdateTimerIfIdle();
     }
 
     void AnnotationView::requestStageSelectionDrag(const QPoint &globalPoint)
@@ -1078,10 +1119,7 @@ namespace GyanisScribe::Gui
         applyStageSelectionDrag(finalGlobal);
         m_hasPendingStageSelectionDrag = false;
         m_pendingStageSelectionDrag    = QPoint{};
-        if (!m_hasPendingCropGeometry && !m_hasPendingPanOffset)
-        {
-            m_dragUpdateTimer.stop();
-        }
+        stopDragUpdateTimerIfIdle();
     }
 
     QRect AnnotationView::stageSelectionDragTarget(const QPoint &globalPoint) const
@@ -1223,10 +1261,10 @@ namespace GyanisScribe::Gui
         }
         // 屏切换/窗口搬家后倍比会变：纹理按物理像素建，倍比不对就得换图，否则图形会糊
         const bool dprChanged = m_gpuAnnotations.isNull() || std::abs(m_gpuAnnotations.devicePixelRatio() - dpr) > 0.001;
-        if (rebuildAnnotations || dprChanged)
+        // 整建只有三种来由：画布/引擎内容变了（m_gpuAnnotationsDirty）、倍比变了、或调用方明确要求
+        if (rebuildAnnotations || m_gpuAnnotationsDirty || dprChanged)
         {
             rebuildGpuAnnotations();
-            m_gpuAnnotationsDirty = false;
         }
         const QRect localSelection = globalSelection.translated(-m_stageScreenOrigin);
         // dim 为空在 GPU 侧表示「整窗压暗」，这里绝不能让空选框把整块屏幕压黑
@@ -1239,6 +1277,8 @@ namespace GyanisScribe::Gui
         Platform::Windows::GpuStageFrame frame;
         frame.frozen = m_frozenImage;
         frame.annotations = m_gpuAnnotations;
+        frame.annotationsRevision = m_gpuAnnotationsRevision;
+        frame.annotationsDirtyPixels = m_gpuAnnotationsPendingDirtyPixels;
         // 纹理画在画布局部坐标里，原点单独递：拖边框时原点钉住，图形才不会跟着边框滑
         frame.canvasOrigin  = canvasDisplayRect().topLeft();
         frame.selection     = localSelection;
@@ -1253,6 +1293,8 @@ namespace GyanisScribe::Gui
             failGpuStage();
             return false;
         }
+        // 这一版的改动已经交给 GPU；下一版再从空并集开始记
+        m_gpuAnnotationsPendingDirtyPixels = {};
         return true;
     }
 
@@ -1279,7 +1321,138 @@ namespace GyanisScribe::Gui
         }
         // 每次换新图：GPU 窗按 QImage::cacheKey 判断要不要重传纹理
         m_gpuAnnotations = image;
+        ++m_gpuAnnotationsRevision;
+        m_gpuAnnotationsPendingDirtyPixels = {};
+        m_gpuAnnotationsDirty = false;
         ++m_gpuAnnotationsBuildCount;
+    }
+
+    void AnnotationView::repaintGpuAnnotations(const QRect &engineRect)
+    {
+        qreal dpr = devicePixelRatioF();
+        if (!std::isfinite(dpr) || dpr <= 0.0)
+        {
+            dpr = 1.0;
+        }
+        const QSize canvasLogicalSize = m_engine.canvas().logicalSize;
+        const QSize logicalSize       = canvasLogicalSize.isEmpty() ? size() : canvasLogicalSize;
+        const QSize physicalSize{std::max(1, qRound(logicalSize.width() * dpr)), std::max(1, qRound(logicalSize.height() * dpr))};
+        // 尺寸/倍比与常驻缓冲对不上时局部坐标已经失效，只能整建；空白缓冲也从整建开始
+        if (m_gpuAnnotations.isNull() || m_gpuAnnotations.size() != physicalSize || std::abs(m_gpuAnnotations.devicePixelRatio() - dpr) > 0.001)
+        {
+            rebuildGpuAnnotations();
+            return;
+        }
+        const QRect logicalBounds{QPoint{0, 0}, logicalSize};
+        const QRect dirtyLogical = (engineRect.isEmpty() ? logicalBounds : engineRect.normalized()).intersected(logicalBounds);
+        if (dirtyLogical.isEmpty())
+        {
+            return;
+        }
+        // 物理脏区取外扩的 floor/ceil：QPainter 按矩阵裁到设备像素，记的块必须把那圈边全包住
+        const int left   = static_cast<int>(std::floor(dirtyLogical.left() * dpr));
+        const int top    = static_cast<int>(std::floor(dirtyLogical.top() * dpr));
+        const int right  = static_cast<int>(std::ceil((dirtyLogical.left() + dirtyLogical.width()) * dpr));
+        const int bottom = static_cast<int>(std::ceil((dirtyLogical.top() + dirtyLogical.height()) * dpr));
+        const QRect dirtyPixels = QRect{QPoint{left, top}, QPoint{right - 1, bottom - 1}}.intersected(QRect{QPoint{0, 0}, physicalSize});
+        if (dirtyPixels.isEmpty())
+        {
+            return;
+        }
+        {
+            // 只把那块清透明再按原绘制顺序重画（所有图形都走 paintShapes，裁剪让 raster 只碰脏区）：
+            // 区域外保留上一版像素，结果与整张重建逐像素一致
+            QPainter painter{&m_gpuAnnotations};
+            painter.setClipRect(dirtyLogical);
+            painter.setCompositionMode(QPainter::CompositionMode_Source);
+            painter.fillRect(dirtyLogical, Qt::transparent);
+            painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+            paintEngineContent(painter, logicalBounds, QRect{});
+        }
+        ++m_gpuAnnotationsRevision;
+        m_gpuAnnotationsPendingDirtyPixels = m_gpuAnnotationsPendingDirtyPixels.united(dirtyPixels);
+        ++m_gpuAnnotationsPartialRepaintCount;
+        m_gpuAnnotationsRepaintedPixels += static_cast<quint64>(dirtyPixels.width()) * static_cast<quint64>(dirtyPixels.height());
+    }
+
+    void AnnotationView::applyPendingGpuStrokeMove()
+    {
+        m_hasPendingStrokeMove = false;
+        if (!m_stroking || m_gpuStagePresenter == nullptr || !m_gpuStageActive)
+        {
+            stopDragUpdateTimerIfIdle();
+            return;
+        }
+        const QPoint point = m_pendingStrokePoint;
+        const auto   before = m_engine.pendingStrokeBounds();
+        m_engine.moveStroke(point);
+        m_lastCanvasPoint = point;
+        const auto after      = m_engine.pendingStrokeBounds();
+        const auto canvasRect = canvasDisplayRect();
+        const auto canvasSize = m_engine.canvas().logicalSize;
+        QRect      dirty;
+        if (before)
+        {
+            dirty = toWidgetRect(*before, canvasRect, canvasSize);
+        }
+        if (after)
+        {
+            dirty = dirty.united(toWidgetRect(*after, canvasRect, canvasSize));
+        }
+        if (dirty.isEmpty())
+        {
+            update();
+        } else
+        {
+            update(dirty);
+        }
+        // 只重绘并上传上一帧画过的预览与这次新旧包围盒的并集；落定图形与画布其余部分原样留在常驻纹理里
+        QRect preview = m_gpuPreviewPaintedBounds;
+        if (before)
+        {
+            preview = preview.united(*before);
+        }
+        if (after)
+        {
+            preview = preview.united(*after);
+        }
+        m_gpuPreviewPaintedBounds = after.value_or(QRect{});
+        repaintGpuAnnotations(preview);
+        if (m_gpuStagePresenter != nullptr && m_gpuStageActive)
+        {
+            static_cast<void>(refreshGpuStageFrame(m_stageDimSelection, false));
+        }
+        stopDragUpdateTimerIfIdle();
+    }
+
+    void AnnotationView::refreshGpuPendingStrokePreview(const QRect &previousPreview, const quint64 revisionBefore)
+    {
+        if (m_gpuStagePresenter == nullptr || !m_gpuStageActive)
+        {
+            return;
+        }
+        if (m_gpuAnnotationsRevision != revisionBefore)
+        {
+            // 收笔成功时 canvasChanged 已同步整建并交帧，这里不能再用旧预览区多画一遍
+            return;
+        }
+        QRect dirty = previousPreview;
+        const auto after = m_engine.pendingStrokeBounds();
+        if (after)
+        {
+            dirty = dirty.united(*after);
+        }
+        m_gpuPreviewPaintedBounds = after.value_or(QRect{});
+        if (dirty.isEmpty())
+        {
+            return;
+        }
+        // 退化被拒/取消/折线又续一个折点都不发 canvasChanged：旧预览必须在这里擦掉或重画
+        repaintGpuAnnotations(dirty);
+        if (m_gpuStagePresenter != nullptr && m_gpuStageActive)
+        {
+            static_cast<void>(refreshGpuStageFrame(m_stageDimSelection, false));
+        }
     }
 
     void AnnotationView::failGpuStage()
@@ -1292,6 +1465,9 @@ namespace GyanisScribe::Gui
         m_gpuStageActive      = false;
         m_gpuAnnotations      = {};
         m_gpuAnnotationsDirty = true;
+        m_gpuAnnotationsRevision = 0;
+        m_gpuAnnotationsPendingDirtyPixels = {};
+        m_hasPendingStrokeMove = false;
         if (!m_gpuStageWarned)
         {
             m_gpuStageWarned = true;
@@ -1300,6 +1476,21 @@ namespace GyanisScribe::Gui
         update();
     }
 #endif
+
+    void AnnotationView::stopDragUpdateTimerIfIdle()
+    {
+        // 拖拽/合帧还有任一待落帧（含在途笔迹的最后一处位置）就继续走，全部落完才停表
+        bool pending = m_hasPendingCropGeometry || m_hasPendingPanOffset || m_hasPendingStageSelectionDrag;
+#ifdef Q_OS_WIN
+        pending = pending || m_hasPendingStrokeMove;
+        // 在途笔迹靠这拍把后续移动合帧：笔没抬/没取消之前表不能停，否则每个 move 都会立刻落帧
+        pending = pending || (m_stroking && m_gpuStageActive);
+#endif
+        if (!pending)
+        {
+            m_dragUpdateTimer.stop();
+        }
+    }
 
     void AnnotationView::syncStageBorderOverlay(const QRect &globalSelection)
     {
@@ -1809,6 +2000,14 @@ namespace GyanisScribe::Gui
         }
         m_engine.beginStroke(point);
         m_stroking = true;
+#ifdef Q_OS_WIN
+        // 折线续折点不发 canvasChanged：这一段预览也要补进常驻纹理，旧尾巴不能留
+        if (m_gpuStagePresenter != nullptr && m_gpuStageActive)
+        {
+            const quint64 revisionBefore = m_gpuAnnotationsRevision;
+            refreshGpuPendingStrokePreview(m_gpuPreviewPaintedBounds, revisionBefore);
+        }
+#endif
 
         // 文字工具的图形要有内容才算成立，所以起笔之后立刻摆输入框，由输入框提交而不是抬笔提交
         if (m_engine.activeTool() == Core::ToolKind::Text)
@@ -1914,6 +2113,21 @@ namespace GyanisScribe::Gui
         {
             // 只重画笔迹扫过的那一块：在途图形不进 contentBounds，整窗重绘在 4K 画布上每移动一次几毫秒
             const auto before = m_engine.pendingStrokeBounds();
+#ifdef Q_OS_WIN
+            if (m_gpuStagePresenter != nullptr && m_gpuStageActive)
+            {
+                // 鼠标移动按 16ms 节拍合帧：只留最后一处位置；第一帧立即落，用户马上看得见笔尖
+                m_pendingStrokePoint   = point;
+                m_hasPendingStrokeMove = true;
+                if (!m_dragUpdateTimer.isActive())
+                {
+                    m_dragUpdateTimer.start();
+                    applyPendingGpuStrokeMove();
+                }
+                event->accept();
+                return;
+            }
+#endif
             m_engine.moveStroke(point);
             m_lastCanvasPoint = point;
             const auto after = m_engine.pendingStrokeBounds();
@@ -1937,15 +2151,6 @@ namespace GyanisScribe::Gui
             {
                 update(dirty);
             }
-
-#ifdef Q_OS_WIN
-            if (m_gpuStagePresenter != nullptr && m_gpuStageActive)
-            {
-                // 在途笔迹走的是 paintShapes 的 pending 分支，不会发 canvasChanged：
-                // 每个 move 都把预览重新烘进 GPU 标注纹理，松手前也看得见
-                static_cast<void>(refreshGpuStageFrame(m_stageDimSelection, true));
-            }
-#endif
             event->accept();
             return;
         }
@@ -1993,10 +2198,7 @@ namespace GyanisScribe::Gui
             {
                 applyPendingStageSelectionDrag();
             }
-            if (!m_hasPendingCropGeometry && !m_hasPendingPanOffset)
-            {
-                m_dragUpdateTimer.stop();
-            }
+            stopDragUpdateTimerIfIdle();
             m_stageDimSelection = m_stageSelection;
         }
         if (m_panDragging)
@@ -2053,11 +2255,15 @@ namespace GyanisScribe::Gui
             } else
             {
                 // 笔停在半路：按松手收口，那一笔落在用户最后看到的位置
+                const quint64 revisionBefore = m_gpuAnnotationsRevision;
+                const QRect   previewBefore  = m_gpuPreviewPaintedBounds;
                 if (auto settled = m_engine.endStroke(); !settled)
                 {
                     Base::Logger::info(std::format("这一笔没有落成图形：{}", settled.error().message));
                 }
                 m_stroking = false;
+                refreshGpuPendingStrokePreview(previewBefore, revisionBefore);
+                stopDragUpdateTimerIfIdle();
             }
         }
     }
@@ -2158,8 +2364,35 @@ namespace GyanisScribe::Gui
         {
             // 抬笔点也要当成一次行进：有的拖拽最后一跳只发 release 不发 move，少这一步图形就会停在半路
             const auto released = toCanvasPoint(event->pos(), currentDisplayRect(), m_engine.canvas().logicalSize);
+#ifdef Q_OS_WIN
+            if (m_gpuStagePresenter != nullptr && m_gpuStageActive && !m_awaitingText)
+            {
+                // GPU 在途预览：先把节拍里还没落的中间位置收掉（抬笔点就是要落的那一帧），
+                // 再只重画旧预览与最终范围；收笔成功由 canvasChanged 整建，不会多烘一遍
+                const auto    before         = m_engine.pendingStrokeBounds();
+                const quint64 revisionBefore = m_gpuAnnotationsRevision;
+                m_hasPendingStrokeMove = false;
+                m_engine.moveStroke(released);
+                m_lastCanvasPoint = released;
+                m_stroking        = false;
+                const auto settled     = m_engine.endStroke();
+                if (!settled)
+                {
+                    Base::Logger::info(std::format("这一笔没有落成图形：{}", settled.error().message));
+                }
+                if (m_gpuAnnotationsRevision == revisionBefore)
+                {
+                    refreshGpuPendingStrokePreview(m_gpuPreviewPaintedBounds.united(before.value_or(QRect{})), revisionBefore);
+                }
+                stopDragUpdateTimerIfIdle();
+                event->accept();
+                return;
+            }
+#endif
+            // 抬笔点若还在节拍里没落，笔迹以这里为准直接补到最后
+            m_hasPendingStrokeMove = false;
             m_engine.moveStroke(released);
-
+            m_lastCanvasPoint = released;
             // 文字那一条由输入框收笔，这里收会把还没填内容的图形塞进撤销栈
             if (!m_awaitingText)
             {
@@ -2262,6 +2495,8 @@ namespace GyanisScribe::Gui
         }
 
         // 提交路径：先填内容再收笔，收笔会把这条图形放进撤销栈
+        const quint64 revisionBefore = m_gpuAnnotationsRevision;
+        const QRect   previewBefore  = m_gpuPreviewPaintedBounds;
         if (auto filled = m_engine.setPendingText(text); !filled)
         {
             Base::Logger::warning(std::format("文字标注没能落定：{}", filled.error().message));
@@ -2272,6 +2507,8 @@ namespace GyanisScribe::Gui
         }
         m_stroking     = false;
         m_awaitingText = false;
+        refreshGpuPendingStrokePreview(previewBefore, revisionBefore);
+        stopDragUpdateTimerIfIdle();
     }
 
     void AnnotationView::cancelTextEditor()
@@ -2285,12 +2522,16 @@ namespace GyanisScribe::Gui
         }
 
         // 取消这一条：文本没提交过，引擎会把这条退化图形拒掉——拒掉正是「取消成功」的样子
+        const quint64 revisionBefore = m_gpuAnnotationsRevision;
+        const QRect   previewBefore  = m_gpuPreviewPaintedBounds;
         if (auto cancelled = m_engine.endStroke(); cancelled)
         {
             Base::Logger::warning("按 Esc 取消文字标注，但引擎仍然收下了一条图形：这条不该走到这里");
         }
         m_stroking     = false;
         m_awaitingText = false;
+        refreshGpuPendingStrokePreview(previewBefore, revisionBefore);
+        stopDragUpdateTimerIfIdle();
         closeTextEditor();
     }
 

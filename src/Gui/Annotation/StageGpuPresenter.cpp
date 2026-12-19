@@ -124,6 +124,21 @@ namespace GyanisScribe::Gui
         return isActive() ? m_gpu->setFrame(frame) : false;
     }
 
+    quint64 StageGpuPresenter::annotationsFullUploadCountForTesting() const noexcept
+    {
+        return m_gpu != nullptr ? m_gpu->annotationsFullUploadCountForTesting() : 0;
+    }
+
+    quint64 StageGpuPresenter::annotationsPartialUploadCountForTesting() const noexcept
+    {
+        return m_gpu != nullptr ? m_gpu->annotationsPartialUploadCountForTesting() : 0;
+    }
+
+    quint64 StageGpuPresenter::annotationsUploadedPixelsForTesting() const noexcept
+    {
+        return m_gpu != nullptr ? m_gpu->annotationsUploadedPixelsForTesting() : 0;
+    }
+
     bool StageGpuPresenter::eventFilter(QObject *watched, QEvent *event)
     {
         // show/激活/改尺寸后系统都会重排置顶 z 序，这三处重新压回标注窗下面

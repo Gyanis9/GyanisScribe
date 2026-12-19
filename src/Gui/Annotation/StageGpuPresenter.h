@@ -75,6 +75,11 @@ namespace GyanisScribe::Gui
         /// 生产路径是否成功把 GPU 窗排除出屏幕捕获；失败只降级展示，不拦建窗
         [[nodiscard]] bool captureExcludedForTesting() const noexcept;
 
+        /// 透传 GPU 窗的上传计数：整张重建 / 子矩形更新 / 累计上传像素
+        [[nodiscard]] quint64 annotationsFullUploadCountForTesting() const noexcept;
+        [[nodiscard]] quint64 annotationsPartialUploadCountForTesting() const noexcept;
+        [[nodiscard]] quint64 annotationsUploadedPixelsForTesting() const noexcept;
+
         /// 先让 GPU 窗露脸，再压到标注窗正下方；不可用或平台显示失败返回 false
         bool show();
 
