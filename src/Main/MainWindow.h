@@ -33,6 +33,7 @@
 class QCheckBox;
 class QNetworkAccessManager;
 class QResizeEvent;
+class QHideEvent;
 
 namespace GyanisScribe::Core
 {
@@ -483,6 +484,13 @@ namespace GyanisScribe::Main
 
     protected:
         void resizeEvent(QResizeEvent *event) override;
+
+        /**
+         * @brief 主窗藏起来（关窗只是隐藏）时取消还在飞的更新下载
+         * @details 用户已经离开这次安装：关窗后不许下载完就拉起安装器再让进程退出。
+         *          取消清掉半成品并把关于页恢复成「下载并安装」，重新打开即可再来一轮。
+         */
+        void hideEvent(QHideEvent *event) override;
 
         /**
          * @brief 把色板文件内容写满目标文件

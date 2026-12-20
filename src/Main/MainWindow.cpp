@@ -63,6 +63,7 @@
 #include <QFile>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QHideEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QList>
@@ -332,22 +333,33 @@ namespace
      * @param settings 配置存储
      * @return 归调用方所有的复选框，由 addRow 挂上父对象
      */
-    QCheckBox *makeCursorHighlightCheck(GyanisScribe::Core::ISettingsStore &settings)
+    QCheckBox *makeCursorHighlightCheck(GyanisScribe::Core::ISettingsStore &settings, const std::function<void(const QString &)> &reportError = {})
     {
         auto *check = new GyanisScribe::Gui::CheckBox;
         check->setText(GyanisScribe::Base::uiText("在录制画面中标记光标位置"));
         check->setAccessibleName(GyanisScribe::Base::uiText("光标高亮"));
-        check->setToolTip(GyanisScribe::Base::uiText("整屏、区域与窗口录屏均生效；录制窗口时按平台提供的客户区左上角定位，无法获取该位置时不绘制标记。"));
+        const QString defaultTip = GyanisScribe::Base::uiText("整屏、区域与窗口录屏均生效；录制窗口时按平台提供的客户区左上角定位，无法获取该位置时不绘制标记。");
+        check->setToolTip(defaultTip);
         check->setChecked(settings.boolValue(GyanisScribe::Core::kRecordCursorHighlight, false));
 
         // 接线排在设初值之后：摆到位不等于用户改过，否则一开设置页就把默认值写进配置
         QObject::connect(check, &QCheckBox::toggled, check,
-                         [&settings](bool checked)
+                         [&settings, check, reportError, defaultTip](bool checked)
                          {
                              if (auto written = settings.setValue(GyanisScribe::Core::kRecordCursorHighlight, checked); !written)
                              {
                                  Logger::warning(std::format("录屏光标高亮开关没能写入：{}", written.error().message));
+                                 const QString reason = QString::fromStdString(written.error().message);
+                                 const QSignalBlocker blocker(check);
+                                 check->setToolTip(reason);
+                                 check->setChecked(settings.boolValue(GyanisScribe::Core::kRecordCursorHighlight, false));
+                                 if (reportError)
+                                 {
+                                     reportError(reason);
+                                 }
+                                 return;
                              }
+                             check->setToolTip(defaultTip);
                          });
         return check;
     }
@@ -359,23 +371,34 @@ namespace
      * @details 默认档与 CaptureService 读的是同一个常量：两处各写一份就会造成
      *          「界面显示已开、编排按未开走」这种两边不同解。
      */
-    QCheckBox *makeIncludeCursorCheck(GyanisScribe::Core::ISettingsStore &settings)
+    QCheckBox *makeIncludeCursorCheck(GyanisScribe::Core::ISettingsStore &settings, const std::function<void(const QString &)> &reportError = {})
     {
         auto *check = new GyanisScribe::Gui::CheckBox;
         check->setText(GyanisScribe::Base::uiText("在截图中绘制"));
         check->setAccessibleName(GyanisScribe::Base::uiText("含鼠标指针"));
-        check->setToolTip(
-                GyanisScribe::Base::uiText("整屏与区域截图生效；滚动长截图按帧拼接，绘制指针会留下重复影像，因此不应用。非 Windows 平台无法获取系统指针形状，启用后也不会显示。"));
+        const QString defaultTip =
+                GyanisScribe::Base::uiText("整屏与区域截图生效；滚动长截图按帧拼接，绘制指针会留下重复影像，因此不应用。非 Windows 平台无法获取系统指针形状，启用后也不会显示。");
+        check->setToolTip(defaultTip);
         check->setChecked(settings.boolValue(GyanisScribe::Core::kCaptureIncludeCursor, GyanisScribe::Core::kDefaultCaptureIncludeCursor));
 
         // 接线排在设初值之后：摆到位不等于用户改过，否则一开设置页就把默认值写进配置
         QObject::connect(check, &QCheckBox::toggled, check,
-                         [&settings](bool checked)
+                         [&settings, check, reportError, defaultTip](bool checked)
                          {
                              if (auto written = settings.setValue(GyanisScribe::Core::kCaptureIncludeCursor, checked); !written)
                              {
                                  Logger::warning(std::format("截图含指针开关没能写入：{}", written.error().message));
+                                 const QString reason = QString::fromStdString(written.error().message);
+                                 const QSignalBlocker blocker(check);
+                                 check->setToolTip(reason);
+                                 check->setChecked(settings.boolValue(GyanisScribe::Core::kCaptureIncludeCursor, GyanisScribe::Core::kDefaultCaptureIncludeCursor));
+                                 if (reportError)
+                                 {
+                                     reportError(reason);
+                                 }
+                                 return;
                              }
+                             check->setToolTip(defaultTip);
                          });
         return check;
     }
@@ -392,7 +415,7 @@ namespace
      * @details 接线排在设初值之后：摆到位不等于用户改过，否则一开设置页就把默认值写进配置
      */
     QCheckBox *makeSettingCheck(GyanisScribe::Core::ISettingsStore &settings, const std::string_view key, const bool defaultOn, const QString &label, const QString &accessibleName,
-                                const QString &tooltip)
+                                const QString &tooltip, const std::function<void(const QString &)> &reportError = {})
     {
         auto *check = new GyanisScribe::Gui::CheckBox;
         check->setText(label);
@@ -401,12 +424,23 @@ namespace
         check->setChecked(settings.boolValue(key, defaultOn));
 
         QObject::connect(check, &QCheckBox::toggled, check,
-                         [&settings, key](const bool checked)
+                         [&settings, key, check, reportError, defaultOn, defaultTip = tooltip](const bool checked)
                          {
                              if (auto written = settings.setValue(key, checked); !written)
                              {
                                  Logger::warning(std::format("设置项 {} 没能写入：{}", key, written.error().message));
+                                 const QString reason = QString::fromStdString(written.error().message);
+                                 // 回滚到配置里的真实值：协调器只认配置，界面不能挂着一个没存下的勾
+                                 const QSignalBlocker blocker(check);
+                                 check->setToolTip(reason);
+                                 check->setChecked(settings.boolValue(key, defaultOn));
+                                 if (reportError)
+                                 {
+                                     reportError(reason);
+                                 }
+                                 return;
                              }
+                             check->setToolTip(defaultTip);
                          });
         return check;
     }
@@ -419,12 +453,13 @@ namespace
      * @details 能点却不起作用的开关比灰掉更糟：用户勾上之后会以为实时取景生效了，
      *          结果框选时画面照样冻着。所以能力位为假时连默认档也不提，直接换成原因。
      */
-    QCheckBox *makeLivePreviewCheck(Core::ISettingsStore &settings, const GyanisScribe::Platform::PlatformCapabilities &capabilities)
+    QCheckBox *makeLivePreviewCheck(Core::ISettingsStore &settings, const GyanisScribe::Platform::PlatformCapabilities &capabilities,
+                                    const std::function<void(const QString &)> &reportError = {})
     {
         auto *check = makeSettingCheck(settings, Core::kCaptureLivePreview, Core::kDefaultCaptureLivePreview,
                                        GyanisScribe::Base::uiText("框选时持续刷新屏幕内容"), GyanisScribe::Base::uiText("实时取景"),
                                        GyanisScribe::Base::uiText("开启后框选期间屏幕内容持续刷新，确认时取最新一帧；关闭后整屏冻结，可截住菜单与悬停提示。"
-                                                                  "需要平台支持把遮罩排除在屏幕捕获之外。"));
+                                                                  "需要平台支持把遮罩排除在屏幕捕获之外。"), reportError);
         if (!capabilities.captureExclusion)
         {
             check->setEnabled(false);
@@ -438,7 +473,7 @@ namespace
      * @param settings 配置存储
      * @return 归调用方所有的下拉框
      */
-    QComboBox *makeUiLanguageCombo(GyanisScribe::Core::ISettingsStore &settings)
+    QComboBox *makeUiLanguageCombo(GyanisScribe::Core::ISettingsStore &settings, const std::function<void(const QString &)> &reportError = {})
     {
         auto *combo = new GyanisScribe::Gui::ComboBox;
         for (const auto &choice: kLanguageChoices)
@@ -460,7 +495,7 @@ namespace
         }
 
         QObject::connect(combo, &QComboBox::currentIndexChanged, combo,
-                         [&settings, combo](int index)
+                         [&settings, combo, reportError](int index)
                          {
                              const auto choice = appLanguageAt(index);
                              if (!choice)
@@ -471,7 +506,20 @@ namespace
                              if (auto written = settings.setValue(GyanisScribe::Core::kUiLanguage, token); !written)
                              {
                                  Logger::warning(std::format("界面语言没能保存：{}（当前选的是 {}）", written.error().message, combo->currentText().toStdString()));
+                                 const QString reason = QString::fromStdString(written.error().message);
+                                 combo->setToolTip(reason);
+                                 const QSignalBlocker blocker(combo);
+                                 const auto stored = settings.stringValue(GyanisScribe::Core::kUiLanguage,
+                                                                          QString::fromUtf8(std::string{GyanisScribe::Gui::appLanguageText(AppLanguage::Chinese)}));
+                                 const auto parsed = GyanisScribe::Gui::parseAppLanguage(stored.toStdString());
+                                 combo->setCurrentIndex(indexOfAppLanguage(parsed ? *parsed : AppLanguage::Chinese));
+                                 if (reportError)
+                                 {
+                                     reportError(reason);
+                                 }
+                                 return;
                              }
+                             combo->setToolTip(GyanisScribe::Base::uiText("切换语言需重启智录后生效。"));
                          });
         return combo;
     }
@@ -482,7 +530,7 @@ namespace
      * @return 归调用方所有的下拉框
      * @details 选项只显示档名，与其余设置行使用同一套纯文字排版。
      */
-    QComboBox *makeThemeCombo(GyanisScribe::Gui::ThemeManager &theme)
+    QComboBox *makeThemeCombo(GyanisScribe::Gui::ThemeManager &theme, const std::function<void(const QString &)> &reportError = {})
     {
         auto *combo = new GyanisScribe::Gui::ComboBox;
         for (const auto &choice: kThemeChoices)
@@ -492,14 +540,25 @@ namespace
         combo->setAccessibleName(GyanisScribe::Base::uiText("主题"));
         combo->setCurrentIndex(indexOfThemeKind(theme.requestedKind()));
         QObject::connect(combo, &QComboBox::currentIndexChanged, combo,
-                         [&theme](int index)
+                         [&theme, combo, reportError](int index)
                          {
                              if (const auto kind = themeKindAt(index); kind)
                              {
                                  if (auto applied = theme.setTheme(*kind); !applied)
                                  {
                                      Logger::warning(std::format("主题没能切换：{}", applied.error().message));
+                                     const QString reason = QString::fromStdString(applied.error().message);
+                                     combo->setToolTip(reason);
+                                     const QSignalBlocker blocker(combo);
+                                     // setTheme 写配置失败时不会改 requestedKind：按它摆回去就是配置里的真实主题
+                                     combo->setCurrentIndex(indexOfThemeKind(theme.requestedKind()));
+                                     if (reportError)
+                                     {
+                                         reportError(reason);
+                                     }
+                                     return;
                                  }
+                                 combo->setToolTip(QString{});
                              }
                          });
         return combo;
@@ -510,7 +569,7 @@ namespace
      * @param settings 配置存储
      * @return 归调用方所有的下拉框
      */
-    QComboBox *makeOcrLanguageCombo(GyanisScribe::Core::ISettingsStore &settings)
+    QComboBox *makeOcrLanguageCombo(GyanisScribe::Core::ISettingsStore &settings, const std::function<void(const QString &)> &reportError = {})
     {
         auto *combo = new GyanisScribe::Gui::ComboBox;
         // 显示的是一句语言名，存下的是标签：设置里写着的仍是 zh-Hans / en 这类对外词表里的值
@@ -527,13 +586,25 @@ namespace
             combo->setCurrentIndex(index);
         }
         QObject::connect(combo, &QComboBox::currentIndexChanged, combo,
-                         [&settings, combo](int index)
+                         [&settings, combo, reportError](int index)
                          {
                              const auto tag = combo->itemData(index).toString();
                              if (auto written = settings.setValue(GyanisScribe::Core::kOcrLanguage, tag); !written)
                              {
                                  Logger::warning(std::format("识别语言没能保存：{}（当前选的是 {}）", written.error().message, tag.toStdString()));
+                                 const QString reason = QString::fromStdString(written.error().message);
+                                 combo->setToolTip(reason);
+                                 const QSignalBlocker blocker(combo);
+                                 const auto stored = settings.stringValue(GyanisScribe::Core::kOcrLanguage, QString::fromUtf8(GyanisScribe::Core::kDefaultOcrLanguage));
+                                 const int actual = combo->findData(stored, Qt::UserRole, Qt::MatchFixedString);
+                                 combo->setCurrentIndex(actual >= 0 ? actual : 0);
+                                 if (reportError)
+                                 {
+                                     reportError(reason);
+                                 }
+                                 return;
                              }
+                             combo->setToolTip(QString{});
                          });
         return combo;
     }
@@ -543,7 +614,7 @@ namespace
      * @param settings 配置存储
      * @return 归调用方所有的下拉框
      */
-    QComboBox *makeColorFormatCombo(GyanisScribe::Core::ISettingsStore &settings)
+    QComboBox *makeColorFormatCombo(GyanisScribe::Core::ISettingsStore &settings, const std::function<void(const QString &)> &reportError = {})
     {
         auto *combo = new GyanisScribe::Gui::ComboBox;
         combo->addItems(GyanisScribe::Core::colorFormatLabels());
@@ -551,7 +622,7 @@ namespace
         const auto stored = GyanisScribe::Core::parseColorFormat(settings.stringValue(GyanisScribe::Core::kPickFormat, QStringLiteral("Hex")).toStdString());
         combo->setCurrentIndex(GyanisScribe::Core::indexOfColorFormat(stored ? *stored : GyanisScribe::Core::ColorFormat::Hex));
         QObject::connect(combo, &QComboBox::currentIndexChanged, combo,
-                         [&settings](int index)
+                         [&settings, combo, reportError](int index)
                          {
                              const auto format = GyanisScribe::Core::colorFormatAt(index);
                              if (!format)
@@ -563,7 +634,18 @@ namespace
                              if (auto written = settings.setValue(GyanisScribe::Core::kPickFormat, token); !written)
                              {
                                  Logger::warning(std::format("颜色写法没能保存：{}", written.error().message));
+                                 const QString reason = QString::fromStdString(written.error().message);
+                                 combo->setToolTip(reason);
+                                 const QSignalBlocker blocker(combo);
+                                 const auto stored = GyanisScribe::Core::parseColorFormat(settings.stringValue(GyanisScribe::Core::kPickFormat, QStringLiteral("Hex")).toStdString());
+                                 combo->setCurrentIndex(GyanisScribe::Core::indexOfColorFormat(stored ? *stored : GyanisScribe::Core::ColorFormat::Hex));
+                                 if (reportError)
+                                 {
+                                     reportError(reason);
+                                 }
+                                 return;
                              }
+                             combo->setToolTip(QString{});
                          });
         return combo;
     }
@@ -664,7 +746,8 @@ namespace
      *          读坏了不替用户改写配置：下拉框按默认那一档摆，日志点名那串原文。
      */
     QComboBox *makeTrayClickCombo(GyanisScribe::Core::ISettingsStore &settings, const GyanisScribe::App::TrayClickRole role,
-                                  const GyanisScribe::Platform::PlatformCapabilities &capabilities)
+                                  const GyanisScribe::Platform::PlatformCapabilities &capabilities,
+                                  const std::function<void(const QString &)> &reportError = {})
     {
         auto        combo   = new GyanisScribe::Gui::ComboBox;
         const auto &info    = GyanisScribe::App::trayClickRoleInfo(role);
@@ -676,7 +759,8 @@ namespace
             combo->addItem(choice.label);
         }
         combo->setAccessibleName(GyanisScribe::Base::uiText(info.label));
-        combo->setToolTip(GyanisScribe::Base::uiText("右键单击由系统弹出菜单；双击会在第一次松开时计为一次单击。本项仅控制左键或中键单击。"));
+        const QString defaultTip = GyanisScribe::Base::uiText("右键单击由系统弹出菜单；双击会在第一次松开时计为一次单击。本项仅控制左键或中键单击。");
+        combo->setToolTip(defaultTip);
         if (!complaint.empty())
         {
             Logger::warning(std::format("托盘点击读不出：{}，下拉框按默认那一档摆", complaint));
@@ -684,7 +768,7 @@ namespace
         const auto at = std::ranges::find(choices, decision.token, &GyanisScribe::App::TrayClickChoice::token);
         combo->setCurrentIndex(at == choices.end() ? 0 : static_cast<int>(std::distance(choices.begin(), at)));
         QObject::connect(combo, &QComboBox::currentIndexChanged, combo,
-                         [&settings, key = std::string{info.key}, choices](const int index)
+                         [&settings, combo, role, key = std::string{info.key}, choices, reportError, defaultTip](const int index)
                          {
                              if (index < 0 || static_cast<std::size_t>(index) >= choices.size())
                              {
@@ -694,7 +778,20 @@ namespace
                              if (auto written = settings.setValue(key, QString::fromUtf8(choices[static_cast<std::size_t>(index)].token.data())); !written)
                              {
                                  Logger::warning(std::format("托盘点击没能保存：{}", written.error().message));
+                                 const QString reason = QString::fromStdString(written.error().message);
+                                 combo->setToolTip(reason);
+                                 const QSignalBlocker blocker(combo);
+                                 std::string complaint;
+                                 const auto actual = GyanisScribe::App::resolveTrayClick(settings, role, complaint);
+                                 const auto at = std::ranges::find(choices, actual.token, &GyanisScribe::App::TrayClickChoice::token);
+                                 combo->setCurrentIndex(at == choices.end() ? 0 : static_cast<int>(std::distance(choices.begin(), at)));
+                                 if (reportError)
+                                 {
+                                     reportError(reason);
+                                 }
+                                 return;
                              }
+                             combo->setToolTip(defaultTip);
                          });
         return combo;
     }
@@ -798,7 +895,7 @@ namespace
         return spin;
     }
 
-    QSpinBox *makeFrameRateSpin(GyanisScribe::Core::ISettingsStore &settings)
+    QSpinBox *makeFrameRateSpin(GyanisScribe::Core::ISettingsStore &settings, const std::function<void(const QString &)> &reportError = {})
     {
         auto *spin = new GyanisScribe::Gui::SpinBox;
         spin->setRange(1, GyanisScribe::Core::kMaximumFrameRate);
@@ -811,12 +908,26 @@ namespace
         spin->setValue(shownValueForSetting(title, stored, parsed, GyanisScribe::Core::kDefaultFrameRate));
 
         QObject::connect(spin, &QSpinBox::valueChanged, spin,
-                         [&settings, title](int value)
+                         [&settings, title, spin, reportError](int value)
                          {
                              if (auto written = settings.setValue(GyanisScribe::Core::kRecordDefaultFrameRate, value); !written)
                              {
                                  Logger::warning(std::format("{} 没能写入：{}", title.toStdString(), written.error().message));
+                                 const QString reason = QString::fromStdString(written.error().message);
+                                 spin->setToolTip(reason);
+                                 const QSignalBlocker blocker(spin);
+                                 const auto actual = settings.intValue(GyanisScribe::Core::kRecordDefaultFrameRate, GyanisScribe::Core::kDefaultFrameRate);
+                                 const auto parsed = GyanisScribe::Core::parseFrameRateSetting(actual);
+                                 const int shown   = shownValueForSetting(title, actual, parsed, GyanisScribe::Core::kDefaultFrameRate);
+                                 // GIF 档下这一格的上限被压到 24：回滚也不能把没被配置接受的值显示成已生效
+                                 spin->setValue(std::min(shown, spin->maximum()));
+                                 if (reportError)
+                                 {
+                                     reportError(reason);
+                                 }
+                                 return;
                              }
+                             spin->setToolTip(QString{});
                          });
         return spin;
     }
@@ -1698,6 +1809,18 @@ namespace GyanisScribe::Main
         setCompact(event->size().width() < 1040);
     }
 
+    void MainWindow::hideEvent(QHideEvent *event)
+    {
+        // 关窗只会隐藏、进程还在托盘里：下载还没完就把它取消，免得后台完成时绕过用户把安装器拉起来并退出进程。
+        // cancel 同步发 cancelled，关于页的按钮和状态随之回到「下载并安装」，重新打开即可再点。
+        // 最小化也会发 hideEvent（spontaneous 且 isMinimized）：那只是缩到任务栏、人还在用这个程序，不取消下载。
+        if (m_updateDownloader != nullptr && m_updateDownloader->isRunning() && !(event->spontaneous() && isMinimized()))
+        {
+            m_updateDownloader->cancel();
+        }
+        QWidget::hideEvent(event);
+    }
+
     void MainWindow::setCompact(const bool compact)
     {
         if (m_compact == compact)
@@ -2202,8 +2325,9 @@ namespace GyanisScribe::Main
         auto *page = new GyanisScribe::Gui::SettingsPage{
                 uiText("通用"),
                 uiText("界面语言决定菜单、托盘提示与设置页文案，切换后需重启智录生效。历史记录条数上限与保留天数设为 0 时表示不限制。"), this};
+        const auto reportWriteError = [this](const QString &reason) { emit messageForUser(reason, GyanisScribe::Gui::ToastKind::Danger); };
         auto *section = page->addSection(uiText("界面与语言"));
-        section->addRow(uiText("界面语言"), {}, makeUiLanguageCombo(m_settings));
+        section->addRow(uiText("界面语言"), {}, makeUiLanguageCombo(m_settings, reportWriteError));
 
         section = page->addSection(uiText("历史记录"));
         section->addRow(uiText("历史记录条数上限"), {},
@@ -2216,7 +2340,8 @@ namespace GyanisScribe::Main
                          makeSettingCheck(m_settings, GyanisScribe::Core::kHistoryKeepUnsaved, false, uiText("存入历史记录"), uiText("保留未保存的截图"),
                                           QString::fromUtf8(GyanisScribe::Base::uiFormat(
                                                   uiTextUtf8("启用后，每张截图都会在程序数据目录保留一份像素副本；因按 Esc 取消而丢弃的截图也会进入历史记录（最多保留 {} 张）"),
-                                                  static_cast<int>(GyanisScribe::Core::kUnsavedArchiveCapacity)).c_str())));
+                                                  static_cast<int>(GyanisScribe::Core::kUnsavedArchiveCapacity)).c_str()),
+                                          reportWriteError));
         m_memoryToggle = new GyanisScribe::Gui::CheckBox;
         m_memoryToggle->setText(uiText("仅为手动截图建立索引"));
         m_memoryToggle->setAccessibleName(uiText("截图记忆"));
@@ -2229,12 +2354,12 @@ namespace GyanisScribe::Main
         section->addRow(uiText("分组轮换顺序"), {}, makeGroupRotationEdit(m_settings));
         for (const auto &role: GyanisScribe::App::trayClickRoles())
         {
-            section->addRow(uiText(role.label), {}, makeTrayClickCombo(m_settings, role.role, m_capabilities));
+            section->addRow(uiText(role.label), {}, makeTrayClickCombo(m_settings, role.role, m_capabilities, reportWriteError));
         }
         section->addRow(uiText("开机自启动"), uiText("登录系统后自动启动本程序"), makeAutostartCheck(m_integration));
         section->addRow(uiText("步骤截图"), uiText("录制结束后自动打码"),
                          makeSettingCheck(m_settings, GyanisScribe::Core::kStepsAutoRedact, false, uiText("录制结束后自动打码"), uiText("自动打码步骤截图"),
-                                          uiText("录制结束后自动检查并打码本次的步骤截图；默认关闭，关闭时可在审核窗里自行删改。")));
+                                          uiText("录制结束后自动检查并打码本次的步骤截图；默认关闭，关闭时可在审核窗里自行删改。"), reportWriteError));
 
         section = page->addSection(uiText("数据与备份"));
         section->addRow(uiText("备份与恢复"), {}, buildTransferRow(), SettingsRowPlacement::Below);
@@ -2464,37 +2589,38 @@ namespace GyanisScribe::Main
     {
         auto *page = new GyanisScribe::Gui::SettingsPage{
                 uiText("截图"), uiText("截图与标注输出文件保存在指定目录。取色复制的文本按下方格式生成。"), this};
+        const auto reportWriteError = [this](const QString &reason) { emit messageForUser(reason, GyanisScribe::Gui::ToastKind::Danger); };
         auto *section = page->addSection(uiText("截图行为"));
         section->addRow(uiText("截图完成后"), {}, makeCaptureIntentCombo(m_settings));
         section->addRow(uiText("显示截图信息面板"), uiText("在标注窗口旁显示"),
                          makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureShowInfoPanel, false, uiText("在标注窗口旁显示"), uiText("显示截图信息面板"),
                                           uiText("启用后，每次打开标注窗口都会在工具栏旁显示信息面板，包含应用、窗口标题、屏幕与捕获时间。"
-                                                 "默认关闭；面板仅在本机显示，不写入历史或日志。")));
+                                                 "默认关闭；面板仅在本机显示，不写入历史或日志。"), reportWriteError));
         section->addRow(uiText("截图延时"), {}, makeCaptureDelaySpin(m_settings));
-        section->addRow(uiText("实时取景"), uiText("框选时持续刷新屏幕内容"), makeLivePreviewCheck(m_settings, m_capabilities));
-        section->addRow(uiText("鼠标指针"), uiText("在截图中绘制"), makeIncludeCursorCheck(m_settings));
+        section->addRow(uiText("实时取景"), uiText("框选时持续刷新屏幕内容"), makeLivePreviewCheck(m_settings, m_capabilities, reportWriteError));
+        section->addRow(uiText("鼠标指针"), uiText("在截图中绘制"), makeIncludeCursorCheck(m_settings, reportWriteError));
         section->addRow(uiText("自动保存"), uiText("每张截图均保存到输出目录"),
                          makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureAutoSave, false, uiText("每张截图均保存到输出目录"), uiText("自动保存所有截图"),
-                                          uiText("截图完成后立即按上方格式与目录保存一份，不显示提示；若“截图完成后”已选择“保存到文件”或“保存并复制”，则不会重复保存。")));
+                                          uiText("截图完成后立即按上方格式与目录保存一份，不显示提示；若“截图完成后”已选择“保存到文件”或“保存并复制”，则不会重复保存。"), reportWriteError));
         section->addRow(uiText("截图音效"), uiText("截图完成时播放系统提示音"),
                          makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureSound, false, uiText("截图完成时播放系统提示音"), uiText("截图音效"),
-                                          uiText("使用系统提示音，无需提供音频文件。")));
+                                          uiText("使用系统提示音，无需提供音频文件。"), reportWriteError));
         section->addRow(uiText("截图后执行的命令"), {}, makeExecCommandEdit(m_settings), SettingsRowPlacement::Below);
 
         section = page->addSection(uiText("圆角与输出边框"));
         section->addRow(uiText("圆角处理"), uiText("将输出图片四角裁剪为圆角"),
                          makeSettingCheck(m_settings, GyanisScribe::Core::kCaptureRoundCorners, GyanisScribe::Core::kDefaultCaptureRoundCorners,
                                           uiText("将输出图片四角裁剪为圆角"), uiText("圆角处理"),
-                                          uiText("仅对区域截图生效：输出图片四角为透明像素，半径由下方设置决定；整屏、窗口与滚动长截图不应用圆角。")));
+                                          uiText("仅对区域截图生效：输出图片四角为透明像素，半径由下方设置决定；整屏、窗口与滚动长截图不应用圆角。"), reportWriteError));
         section->addRow(uiText("圆角半径"), {}, makeCornerRadiusSpin(m_settings));
         section->addRow(uiText("输出边框"), uiText("为输出图片添加中灰色边框"),
                          makeSettingCheck(m_settings, GyanisScribe::Core::kOutputBorder, false, uiText("为输出图片添加中灰色边框"), uiText("输出边框"),
-                                          uiText("保存文件、复制到剪贴板与打印时均添加边框；贴到屏幕的贴图不添加，因为那是显示而非输出。")));
+                                          uiText("保存文件、复制到剪贴板与打印时均添加边框；贴到屏幕的贴图不添加，因为那是显示而非输出。"), reportWriteError));
         section->addRow(uiText("边框宽度"), {}, makeBorderWidthSpin(m_settings));
         section->addRow(uiText("边框颜色"), {}, makeBorderColorEdit(m_settings));
         section->addRow(uiText("输出投影"), uiText("为输出图片添加轻投影"),
                          makeSettingCheck(m_settings, GyanisScribe::Core::kOutputShadow, false, uiText("为输出图片添加轻投影"), uiText("输出投影"),
-                                          uiText("与边框同组生效：保存文件、复制到剪贴板与打印时均添加；保存为 JPG 时会在投影下方垫白色背景。")));
+                                          uiText("与边框同组生效：保存文件、复制到剪贴板与打印时均添加；保存为 JPG 时会在投影下方垫白色背景。"), reportWriteError));
         section->addRow(uiText("投影宽度"), {}, makeShadowWidthSpin(m_settings));
 
         section = page->addSection(uiText("保存与命名"));
@@ -2507,13 +2633,13 @@ namespace GyanisScribe::Main
         section->addRow(uiText("文件名模板"), {}, makeNameTemplateRow(m_settings), SettingsRowPlacement::Below);
 
         section = page->addSection(uiText("读数与辅助显示"));
-        section->addRow(uiText("颜色复制格式"), {}, makeColorFormatCombo(m_settings));
+        section->addRow(uiText("颜色复制格式"), {}, makeColorFormatCombo(m_settings, reportWriteError));
         section->addRow(uiText("放大镜视野"), {}, makeMagnifierViewCombo(m_settings));
         section->addRow(uiText("尺寸单位"), {}, makeSizeUnitCombo(m_settings));
         section->addRow(uiText("窗口检测排除程序"), {}, makeDetectionExcludesEdit(m_settings), SettingsRowPlacement::Below);
         section->addRow(uiText("十六进制字母大小写"), uiText("使用大写字母"),
                          makeSettingCheck(m_settings, GyanisScribe::Core::kPickHexUppercase, true, uiText("使用大写字母"), uiText("十六进制字母大小写"),
-                                          uiText("关闭后输出为 #3c78c8 形式；仅影响十六进制写法，其它格式不受影响。")));
+                                          uiText("关闭后输出为 #3c78c8 形式；仅影响十六进制写法，其它格式不受影响。"), reportWriteError));
 
         section = page->addSection(uiText("回溯缓冲"));
         // 写盘失败时把原因弹成气泡并留在控件的提示里：整组回溯设置共用同一条可见反馈路径
@@ -2635,6 +2761,7 @@ namespace GyanisScribe::Main
         auto *page = new GyanisScribe::Gui::SettingsPage{
                 uiText("标注"), uiText("新建标注窗口使用以下默认线宽与字号；之后的修改会由工具栏记录，下次以最近使用的档位打开。"
                                              "自定义色板留空时使用内置八色；下方按钮可导出或导入整套配色。"), this};
+        const auto reportWriteError = [this](const QString &reason) { emit messageForUser(reason, GyanisScribe::Gui::ToastKind::Danger); };
         auto *section = page->addSection(uiText("默认样式"));
         section->addRow(uiText("默认线宽"), {},
                          makeStepCombo(m_settings, GyanisScribe::Core::kAnnotationDefaultWidth, GyanisScribe::Gui::kAnnotationWidths,
@@ -2647,7 +2774,7 @@ namespace GyanisScribe::Main
         section->addRow(uiText("色板导入与导出"), {}, buildPaletteTransferRow(), SettingsRowPlacement::Below);
         section->addRow(uiText("空白画布背景"), uiText("使用透明背景"),
                          makeSettingCheck(m_settings, GyanisScribe::Core::kAnnotationBlankCanvasTransparent, false, uiText("使用透明背景"), uiText("空白画布背景"),
-                                          uiText("透明区域在画布上以棋盘格显示；保存为 PNG/WebP 时保留透明，保存为 JPG 时会先垫白色背景。")));
+                                          uiText("透明区域在画布上以棋盘格显示；保存为 PNG/WebP 时保留透明，保存为 JPG 时会先垫白色背景。"), reportWriteError));
         return page;
     }
 
@@ -2656,12 +2783,13 @@ namespace GyanisScribe::Main
     GyanisScribe::Gui::SettingsPage *MainWindow::buildPinPage()
     {
         auto *page = new GyanisScribe::Gui::SettingsPage{uiText("贴图"), uiText("新建贴图使用此默认不透明度。滚轮调整仅影响当前贴图，不修改此设置。"), this};
+        const auto reportWriteError = [this](const QString &reason) { emit messageForUser(reason, GyanisScribe::Gui::ToastKind::Danger); };
         auto *section = page->addSection(uiText("默认外观"));
         section->addRow(uiText("新贴图默认不透明度"), {}, makeOpacitySpin(m_settings));
         section->addRow(uiText("吸附距离"), {}, makeEdgeSnapDistanceSpin(m_settings));
         section->addRow(uiText("禁止拖边调整大小"), uiText("禁止拖动边缘或手柄"),
                          makeSettingCheck(m_settings, GyanisScribe::Core::kPinDisableFrameResize, false, uiText("禁止拖动边缘或手柄"), uiText("禁止拖边调整大小"),
-                                          uiText("仅关闭调整尺寸的交互点；整张移动、滚轮缩放与右键菜单不受影响。")));
+                                          uiText("仅关闭调整尺寸的交互点；整张移动、滚轮缩放与右键菜单不受影响。"), reportWriteError));
         return page;
     }
 
@@ -2675,6 +2803,7 @@ namespace GyanisScribe::Main
                                              "填写具体数值时按该码率控制，GIF 不使用此项。编码器可固定为某个可用项；自动模式会在编码前逐项检测并选择第一个可用项。"
                                              "录制倒计时为 0 时立即开始。音频设备无法列出时下拉框仅保留“不录制”，悬停可查看原因；"
                                              "保存为 GIF 时音频选项会禁用，因为该格式不支持声音。以上设置均从下次录屏开始生效。"), this};
+        const auto reportWriteError = [this](const QString &reason) { emit messageForUser(reason, GyanisScribe::Gui::ToastKind::Danger); };
         auto *section = page->addSection(uiText("输出与范围"));
         section->addRow(uiText("录屏输出目录"), {},
                          makePathRow(m_settings, GyanisScribe::Core::kPathRecording, uiText("录屏输出目录"),
@@ -2683,7 +2812,7 @@ namespace GyanisScribe::Main
         section->addRow(uiText("录制范围"), {}, makeRecordScopeCombo(m_settings));
         auto *formatCombo = makeRecordFormatCombo(m_settings);
         section->addRow(uiText("输出格式"), {}, formatCombo);
-        auto *frameRateSpin = makeFrameRateSpin(m_settings);
+        auto *frameRateSpin = makeFrameRateSpin(m_settings, reportWriteError);
         section->addRow(uiText("默认帧率"), {}, frameRateSpin);
         section->addRow(uiText("录制倒计时"), {}, makeCountdownSpin(m_settings));
         section->addRow(uiText("最长录制时长"), {}, makeMaximumDurationSpin(m_settings));
@@ -2691,17 +2820,17 @@ namespace GyanisScribe::Main
         section->addRow(uiText("视频编码器"), {}, makeVideoEncoderCombo(m_settings, *m_videoEncoders));
 
         section = page->addSection(uiText("光标高亮"));
-        section->addRow(uiText("光标高亮"), uiText("在录制画面中标记光标位置"), makeCursorHighlightCheck(m_settings));
+        section->addRow(uiText("光标高亮"), uiText("在录制画面中标记光标位置"), makeCursorHighlightCheck(m_settings, reportWriteError));
 
         section = page->addSection(uiText("音频"));
         auto *microphoneCombo = makeAudioDeviceCombo(m_settings, GyanisScribe::Core::kRecordAudioMicrophone, uiText("麦克风设备"), *m_audioDevices);
         auto *systemSoundCombo = makeAudioDeviceCombo(m_settings, GyanisScribe::Core::kRecordAudioSystemSound, uiText("系统声音设备"), *m_audioDevices);
         auto *microphoneCheck = makeSettingCheck(m_settings, GyanisScribe::Core::kRecordAudioMicrophoneEnabled, GyanisScribe::Core::kDefaultRecordAudioMicrophoneEnabled,
                                                  uiText("录制时采集麦克风"), uiText("启用麦克风"),
-                                                 uiText("关掉只是本轮录屏不带这一路声音，设备选择不会丢"));
+                                                 uiText("关掉只是本轮录屏不带这一路声音，设备选择不会丢"), reportWriteError);
         auto *systemSoundCheck = makeSettingCheck(m_settings, GyanisScribe::Core::kRecordAudioSystemSoundEnabled, GyanisScribe::Core::kDefaultRecordAudioSystemSoundEnabled,
                                                   uiText("录制时采集系统声音"), uiText("启用系统声音"),
-                                                  uiText("关掉只是本轮录屏不带这一路声音，设备选择不会丢"));
+                                                  uiText("关掉只是本轮录屏不带这一路声音，设备选择不会丢"), reportWriteError);
         section->addRow(uiText("启用麦克风"), uiText("录制时采集麦克风"), microphoneCheck);
         section->addRow(uiText("麦克风"), {}, microphoneCombo);
         section->addRow(uiText("启用系统声音"), uiText("录制时采集系统声音"), systemSoundCheck);
@@ -2735,8 +2864,9 @@ namespace GyanisScribe::Main
         auto *page = new GyanisScribe::Gui::SettingsPage{
                 uiText("文字识别"),
                 uiText("可识别的文字取决于识别模型。模型随安装包提供，通常不需要修改；目录留空时按程序目录与应用数据目录查找。"), this};
+        const auto reportWriteError = [this](const QString &reason) { emit messageForUser(reason, GyanisScribe::Gui::ToastKind::Danger); };
         auto *section = page->addSection(uiText("识别设置"));
-        section->addRow(uiText("识别语言"), {}, makeOcrLanguageCombo(m_settings));
+        section->addRow(uiText("识别语言"), {}, makeOcrLanguageCombo(m_settings, reportWriteError));
         section->addRow(uiText("模型目录"), {},
                          makePathRow(m_settings, GyanisScribe::Core::kOcrModelDirectory, uiText("模型目录"),
                                      GyanisScribe::Base::Paths::applicationDataDirectory() / "ppocr", m_icons),
@@ -2802,9 +2932,10 @@ namespace GyanisScribe::Main
         }
         const auto simpleLabel = uiText("允许单键作为全局热键");
         const auto simpleHint = uiText("允许将字母、数字、标点、方向键以及 Esc、Enter 等单键用作全局快捷键");
+        const auto reportWriteError = [this](const QString &reason) { emit messageForUser(reason, GyanisScribe::Gui::ToastKind::Danger); };
         auto *simple = makeSettingCheck(m_settings, GyanisScribe::Core::kAllowSimpleGlobalHotkeys, false, simpleLabel, simpleLabel,
                                         uiText("默认关闭。启用后，例如将 `R` 绑定为截图：在其他程序中按下 R 也会触发截图，"
-                                               "而该程序无法接收此按键。仅在确需将某个按键专用于智录时启用。"));
+                                               "而该程序无法接收此按键。仅在确需将某个按键专用于智录时启用。"), reportWriteError);
         simple->setEnabled(m_capabilities.globalHotkeys);
         section->addRow(simpleLabel, simpleHint, simple);
         auto *inApp = page->addSection(uiText("应用内快捷键"), uiText("在智录窗口内生效，不受全局热键能力限制。"));
@@ -2843,8 +2974,9 @@ namespace GyanisScribe::Main
     GyanisScribe::Gui::SettingsPage *MainWindow::buildThemePage()
     {
         auto *page = new GyanisScribe::Gui::SettingsPage{uiText("主题"), uiText("配色方案立即生效。高对比度模式使用纯黑文字、纯白背景与加粗边框。"), this};
+        const auto reportWriteError = [this](const QString &reason) { emit messageForUser(reason, GyanisScribe::Gui::ToastKind::Danger); };
         auto *section = page->addSection(uiText("界面主题"));
-        section->addRow(uiText("配色方案"), {}, makeThemeCombo(m_theme));
+        section->addRow(uiText("配色方案"), {}, makeThemeCombo(m_theme, reportWriteError));
         return page;
     }
 

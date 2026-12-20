@@ -97,6 +97,7 @@ using GyanisScribe::TestSupport::OfflineUpdateReply;
 #include <QPoint>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QPointer>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStackedWidget>
@@ -5848,6 +5849,97 @@ TEST_F(MainWindowFixture, AboutCancelsDownloadAndCanStartAgain)
 }
 
 /**
+ * @brief 钉住主窗关掉（只是隐藏）后不再替用户完成安装并退出：下载中藏窗要取消下载，回到可重下的状态
+ * @details 关窗走默认 QWidget 隐藏、进程留在托盘：若下载完成槽照样拉起安装器，用户关掉的设置窗会突然变成安装并退出。
+ *          这里在下载中调 hide()，再尝试把旧回复 finish 掉，launcher 不许被调，半成品要被清掉，重开主窗还能从头下。
+ */
+TEST_F(MainWindowFixture, AboutHideCancelsRunningUpdateDownload)
+{
+    ApplicationVersionGuard restoreVersion{QStringLiteral("1.2.3")};
+    auto ownedNetwork = std::make_unique<OfflineUpdateNetwork>();
+    auto *offline = ownedNetwork.get();
+    m_updateNetwork = std::move(ownedNetwork);
+    const QString installerName = QString::fromLatin1(kAboutInstallerName);
+    const QByteArray payload{"MZ GyanisScribe test installer payload"};
+    const std::filesystem::path expectedPath = GyanisScribe::Base::Paths::cacheDirectory() / "Updates" / installerName.toStdWString();
+    const QString expectedDisplay = QString::fromStdWString(expectedPath.wstring());
+    removeCachedInstaller(installerName);
+    const auto cleanup = qScopeGuard([&installerName] { removeCachedInstaller(installerName); });
+
+    makeWindow();
+    m_window->open(MainWindowPage::About);
+    settleEvents();
+    auto *about = qobject_cast<GyanisScribe::Gui::SettingsPage *>(currentPage());
+    ASSERT_NE(about, nullptr);
+    const AboutUpdateControls controls = aboutUpdateControls(about);
+    ASSERT_NE(controls.check, nullptr);
+    ASSERT_NE(controls.install, nullptr);
+    ASSERT_NE(controls.status, nullptr);
+
+    QStringList launched;
+    m_window->setUpdateInstallLauncherForTesting([&launched](const QString &path)
+    {
+        launched.append(path);
+        return true;
+    });
+    const auto clearCallbacks = qScopeGuard([this]
+    {
+        m_window->setUpdateReadinessCheck({});
+        m_window->setUpdateInstallLauncherForTesting({});
+    });
+
+    offline->queueReply(releaseJsonWithInstaller(QStringLiteral("v9.8.7"), QString::fromLatin1(kAboutReleasePage), installerName, QString::fromLatin1(kAboutAssetUrl), payload.size(), sha256HexOf(payload)));
+    QTest::mouseClick(controls.check, Qt::LeftButton);
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{1});
+    offline->replies().back()->finish();
+    settleEvents();
+    ASSERT_TRUE(controls.install->isVisible());
+    offline->queueReply(payload);
+    controls.install->click();
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{2});
+    QPointer<OfflineUpdateReply> abandoned = offline->replies().back();
+    ASSERT_FALSE(abandoned.isNull());
+    ASSERT_FALSE(abandoned->isFinished());
+    EXPECT_TRUE(std::filesystem::exists(std::filesystem::path{expectedPath.wstring() + L".part"}));
+
+    // 关掉设置窗 == 隐藏（进程还在托盘里），下载必须在此时收手
+    m_window->hide();
+    settleEvents();
+    EXPECT_FALSE(m_window->isVisible());
+    EXPECT_TRUE(abandoned.isNull() || abandoned->isFinished()) << "藏窗后旧下载还挂着";
+    EXPECT_EQ(controls.status->text(), GyanisScribe::Base::uiText("已取消下载更新。"));
+    EXPECT_EQ(controls.install->text(), GyanisScribe::Base::uiText("下载并安装"));
+    EXPECT_TRUE(launched.isEmpty()) << "窗口已隐藏，不许自动拉起安装器";
+    EXPECT_FALSE(std::filesystem::exists(expectedPath));
+    EXPECT_FALSE(std::filesystem::exists(std::filesystem::path{expectedPath.wstring() + L".part"})) << "藏窗取消要删掉半成品";
+    // 旧回应随取消失效：被销毁，或结束信号这时才到，都不能触发安装
+    if (!abandoned.isNull())
+    {
+        abandoned->finish();
+    }
+    settleEvents();
+    EXPECT_TRUE(launched.isEmpty());
+    EXPECT_FALSE(std::filesystem::exists(expectedPath));
+
+    // 从托盘重新打开：页还在，按钮回到可下载态，能从头再来一轮并正常启动
+    m_window->open(MainWindowPage::About);
+    settleEvents();
+    ASSERT_TRUE(m_window->isVisible());
+    EXPECT_EQ(controls.install->text(), GyanisScribe::Base::uiText("下载并安装"));
+    offline->queueReply(payload);
+    controls.install->click();
+    settleEvents();
+    ASSERT_EQ(offline->replies().size(), std::size_t{3}) << "重新打开后应能重新下载";
+    ASSERT_FALSE(offline->replies().back()->isFinished());
+    offline->replies().back()->finish();
+    settleEvents();
+    EXPECT_EQ(launched, QStringList{expectedDisplay});
+    EXPECT_EQ(offline->unexpectedRequests(), 0);
+}
+
+/**
  * @brief 钉住检查结果没有合格安装包时安装按钮保持隐藏，并保留旧的发布页链接文案
  * @details 先让一轮带合格安装包的检查露出按钮，再点检查：进行中就隐藏，回来后没有安装包也继续隐藏。
  */
@@ -6300,6 +6392,138 @@ TEST_F(MainWindowFixture, AboutHidesInstallActionWhenCheckFindsNoVerifiedInstall
         EXPECT_EQ(m_store->stringValue(GyanisScribe::Core::kRecordAudioMicrophone, QString{}), QStringLiteral("@device_b"))
                 << "列不出旧设备时配置原样保留，不该被占位项的空值覆盖";
         EXPECT_EQ(combo->findText(QStringLiteral("麦克风 A")), -1);
+    }
+
+    /**
+     * @brief 钉住通用/主题/录屏/截图/识别页的设置写失败时控件回到真实值并冒 Danger，而不是停在未保存的新值上
+     * @details 复用回溯设置那组的判据：控件回滚、tooltip 写明原因、冒一条 Danger、配置未变。
+     *          这几格同属 makeSettingCheck/下拉工厂一族，曾经只写日志让界面挂着假值。
+     */
+    TEST_F(MainWindowFixture, SharedSettingsFactoriesRollBackAndReportWhenStoreRejectsWrites)
+    {
+        auto failing = std::make_unique<FailingSettingsStore>(m_directory / "settings.ini");
+        FailingSettingsStore *store = failing.get();
+        m_theme.reset();
+        m_store = std::move(failing);
+        m_theme = std::make_unique<ThemeManager>(*m_store);
+        m_theme->applyFromSettings();
+        ASSERT_TRUE(store->setValue(GyanisScribe::Core::kUiLanguage, QStringLiteral("zh")).has_value());
+        ASSERT_TRUE(store->setValue(GyanisScribe::Core::kOcrLanguage, QStringLiteral("zh-Hans")).has_value());
+        ASSERT_TRUE(store->setValue(GyanisScribe::Core::kRecordDefaultFrameRate, 15).has_value());
+        ASSERT_TRUE(store->setValue(GyanisScribe::Core::kPickHexUppercase, true).has_value());
+        const auto realTheme = m_theme->requestedKind();
+        store->failWrites = true;
+
+        makeWindow();
+        QStringList messages;
+        QList<GyanisScribe::Gui::ToastKind> kinds;
+        QObject receiver;
+        QObject::connect(m_window.get(), &MainWindow::messageForUser, &receiver,
+                         [&](const QString &message, const GyanisScribe::Gui::ToastKind kind)
+                         {
+                             messages.append(message);
+                             kinds.append(kind);
+                         });
+        const auto expectLastDanger = [&]()
+        {
+            ASSERT_FALSE(kinds.isEmpty());
+            EXPECT_EQ(kinds.last(), GyanisScribe::Gui::ToastKind::Danger);
+            EXPECT_EQ(messages.last(), store->message);
+        };
+        const auto clearMessages = [&]()
+        {
+            messages.clear();
+            kinds.clear();
+        };
+
+        m_window->open(MainWindowPage::General);
+        settleEvents();
+        auto *language = qobject_cast<QComboBox *>(controlInCurrentPage("界面语言"));
+        ASSERT_NE(language, nullptr);
+        ASSERT_GE(language->count(), 2);
+        clearMessages();
+        language->setCurrentIndex(language->currentIndex() == 0 ? 1 : 0);
+        EXPECT_EQ(language->currentIndex(), 0) << "界面语言写失败后没有回到配置里的 zh";
+        EXPECT_EQ(language->toolTip(), store->message);
+        expectLastDanger();
+        EXPECT_EQ(store->stringValue(GyanisScribe::Core::kUiLanguage, QString{}), QStringLiteral("zh"));
+
+        auto *tray = qobject_cast<QComboBox *>(controlInCurrentPage("左键单击"));
+        ASSERT_NE(tray, nullptr);
+        ASSERT_GE(tray->count(), 2);
+        const int trayIndex = tray->currentIndex();
+        clearMessages();
+        tray->setCurrentIndex(trayIndex == 0 ? 1 : 0);
+        EXPECT_EQ(tray->currentIndex(), trayIndex) << "托盘点击写失败后没有回到配置里的那一档";
+        EXPECT_EQ(tray->toolTip(), store->message);
+        expectLastDanger();
+
+        m_window->open(MainWindowPage::Theme);
+        settleEvents();
+        QComboBox *theme = nullptr;
+        for (auto *combo: currentPage()->findChildren<QComboBox *>())
+        {
+            if (combo->accessibleName() == QStringLiteral("主题"))
+            {
+                theme = combo;
+                break;
+            }
+        }
+        ASSERT_NE(theme, nullptr);
+        ASSERT_GE(theme->count(), 2);
+        const int themeIndex = theme->currentIndex();
+        clearMessages();
+        theme->setCurrentIndex(themeIndex == 0 ? 1 : 0);
+        EXPECT_EQ(theme->currentIndex(), themeIndex) << "主题写失败后下拉没有回到真实主题";
+        EXPECT_EQ(m_theme->requestedKind(), realTheme);
+        EXPECT_EQ(theme->toolTip(), store->message);
+        expectLastDanger();
+
+        m_window->open(MainWindowPage::Record);
+        settleEvents();
+        auto *frameRate = qobject_cast<QSpinBox *>(controlInCurrentPage("默认帧率"));
+        ASSERT_NE(frameRate, nullptr);
+        ASSERT_EQ(frameRate->value(), 15);
+        clearMessages();
+        frameRate->setValue(frameRate->value() == 30 ? 20 : 30);
+        EXPECT_EQ(frameRate->value(), 15) << "帧率写失败后没有回到配置里的 15";
+        EXPECT_EQ(frameRate->toolTip(), store->message);
+        expectLastDanger();
+        EXPECT_EQ(store->intValue(GyanisScribe::Core::kRecordDefaultFrameRate, 0), 15);
+
+        m_window->open(MainWindowPage::Ocr);
+        settleEvents();
+        auto *ocr = qobject_cast<QComboBox *>(controlInCurrentPage("识别语言"));
+        ASSERT_NE(ocr, nullptr);
+        ASSERT_GE(ocr->count(), 2);
+        const int ocrIndex = ocr->currentIndex();
+        clearMessages();
+        ocr->setCurrentIndex(ocrIndex == 0 ? 1 : 0);
+        EXPECT_EQ(ocr->currentIndex(), ocrIndex) << "识别语言写失败后没有回到配置里的 zh-Hans";
+        EXPECT_EQ(ocr->toolTip(), store->message);
+        expectLastDanger();
+        EXPECT_EQ(store->stringValue(GyanisScribe::Core::kOcrLanguage, QString{}), QStringLiteral("zh-Hans"));
+
+        m_window->open(MainWindowPage::Capture);
+        settleEvents();
+        auto *format = qobject_cast<QComboBox *>(controlInCurrentPage("颜色复制格式"));
+        ASSERT_NE(format, nullptr);
+        ASSERT_GE(format->count(), 2);
+        const int formatIndex = format->currentIndex();
+        clearMessages();
+        format->setCurrentIndex(formatIndex == 0 ? 1 : 0);
+        EXPECT_EQ(format->currentIndex(), formatIndex) << "颜色格式写失败后没有回到 Hex";
+        EXPECT_EQ(format->toolTip(), store->message);
+        expectLastDanger();
+        auto *casing = qobject_cast<QCheckBox *>(controlInCurrentPage("十六进制字母大小写"));
+        ASSERT_NE(casing, nullptr);
+        ASSERT_TRUE(casing->isChecked());
+        clearMessages();
+        casing->setChecked(false);
+        EXPECT_TRUE(casing->isChecked()) << "大小写写失败后勾还停在 false";
+        EXPECT_EQ(casing->toolTip(), store->message);
+        expectLastDanger();
+        EXPECT_TRUE(store->boolValue(GyanisScribe::Core::kPickHexUppercase, false));
     }
 
 #include "TestMainWindow.moc"
