@@ -333,6 +333,7 @@ namespace GyanisScribe::Gui
         QTimer      *m_searchTimer   = nullptr; ///< 搜索防抖定时器
 
         ImportProgressDialog *m_importDialog = nullptr; ///< 导入进度对话框，首次显示时创建
+        bool m_importDialogDismissed = false; ///< 本轮导入里用户已关掉进度窗：后续进度不再重新显示，下一轮导入才复位
 
         QTimer                           *m_thumbnailTimer   = nullptr;  ///< 0ms 单次定时器，每响一次启动一张解码
         QFutureWatcher<DecodedThumbnail> *m_thumbnailWatcher = nullptr;  ///< 工作线程结果的回接点

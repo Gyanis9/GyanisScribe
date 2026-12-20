@@ -496,11 +496,18 @@ namespace GyanisScribe::Gui
 
     void MemoryView::setImportProgress(const Core::MemoryImportProgress &progress)
     {
+        // 新一轮导入重新允许弹出进度窗：用户上一轮关掉的那一次只对那一轮有效
+        if (!m_importInProgress)
+        {
+            m_importDialogDismissed = false;
+        }
         m_importInProgress = true;
         if (m_importDialog == nullptr)
         {
             m_importDialog = new ImportProgressDialog{this};
             QObject::connect(m_importDialog, &ImportProgressDialog::cancelRequested, this, &MemoryView::importCancelRequested);
+            // 非模态窗被用户关掉（X / Esc）后，本轮后续进度只更新读数，不再把窗弹回来
+            QObject::connect(m_importDialog, &QDialog::rejected, this, [this] { m_importDialogDismissed = true; });
         }
         // 待识别条数从统计现取：进度结构里没有这一格，而页脚用的同一个索引查询
         if (const auto stats = m_index.stats(static_cast<int>(m_excludedProcesses.size())); stats)
@@ -511,7 +518,7 @@ namespace GyanisScribe::Gui
             m_importDialog->setPendingOcr(-1);
         }
         m_importDialog->setProgress(progress);
-        if (!m_importDialog->isVisible())
+        if (!m_importDialogDismissed && !m_importDialog->isVisible())
         {
             m_importDialog->show();
         }

@@ -936,6 +936,30 @@ TEST_F(MemoryViewFixture, ViewOwnsImportDialog)
     view.hideImportProgress();
     EXPECT_TRUE(dialog->isHidden()) << "导入结束后对话框还开着";
 }
+
+/**
+ * @brief 钉住用户关掉的导入进度窗不再被同一轮后续进度弹回
+ * @details 非模态窗被 X / Esc 关闭后，本轮导入仍在后台跑；后续进度只更新读数，
+ *          直到本轮结束或下一轮导入开始才重新允许显示。
+ */
+TEST_F(MemoryViewFixture, DismissedImportDialogStaysHiddenUntilNextImport)
+{
+    auto view = makeView();
+    view.setImportProgress(Core::MemoryImportProgress{.scanned = 1, .inserted = 1});
+    auto *dialog = view.findChild<ImportProgressDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    ASSERT_FALSE(dialog->isHidden());
+
+    dialog->reject();
+    EXPECT_TRUE(dialog->isHidden()) << "用户关掉的进度窗没有藏起来";
+    view.setImportProgress(Core::MemoryImportProgress{.scanned = 25, .inserted = 25});
+    EXPECT_TRUE(dialog->isHidden()) << "同一轮后续进度把用户关掉的窗又弹回来了";
+
+    view.hideImportProgress();
+    view.setImportProgress(Core::MemoryImportProgress{.scanned = 1, .inserted = 0});
+    EXPECT_FALSE(dialog->isHidden()) << "新一轮导入没有重新显示进度窗";
+    view.hideImportProgress();
+}
 /**
  * @brief 钉住导入期间不重建应用下拉：进度刷新可以更新列表，但下拉档位保持导入前的样子
  * @details 导入每 25 个文件就刷新一次；若每次都清空重填，正在选的应用会抖动并重复全表统计。
