@@ -63,6 +63,14 @@ namespace GyanisScribe::App
         void start();
 
         /**
+         * @brief 取色遮罩是否正在屏幕上
+         * @return 有遮罩且可见时为真
+         * @details close() 之后对象要到事件循环才销毁，那段空档 QPointer 仍非空但遮罩已不在：
+         *          桌面是否被取色占着、能不能只抬旧窗，都要看这个判据。
+         */
+        [[nodiscard]] bool isActive() const;
+
+        /**
          * @brief 贴图上取到的色也走这一条：进同一份「最近取色」，再按设置里的写法抄进剪贴板
          * @param color 贴图上取到的颜色
          */

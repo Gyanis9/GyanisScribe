@@ -20,7 +20,9 @@
 #include <QDateTime>
 #include <QEvent>
 #include <QImage>
+#include <QPointer>
 #include <QRect>
+#include <QScreen>
 #include <QSize>
 #include <QString>
 #include <QTemporaryDir>
@@ -154,4 +156,55 @@ TEST_F(PickCoordinatorFixture, StartWhileOverlayVisibleDoesNotStackASecondOverla
     coordinator.start();
     EXPECT_EQ(pickerCount(), 1);
     EXPECT_EQ(capture.calls, 1);
+}
+
+/**
+ * @brief 钉住上一张遮罩已关、还没轮到 deleteLater 时再取色要重建，不能只抬那张隐藏窗
+ * @details close() 之后 QPointer 仍非空，旧实现看到它非空就直接 raise()+activateWindow()：
+ *          隐藏窗抬不起来，用户按了取色什么也不会发生。判据按 isActive() 区分「还在屏幕上」与「只是对象还没销毁」。
+ */
+TEST_F(PickCoordinatorFixture, StartAfterCloseRebuildsInsteadOfRaisingAHiddenOverlay)
+{
+    FakeCapture capture;
+    PickCoordinator coordinator{*m_settings, *m_theme, capture};
+
+    coordinator.start();
+    ASSERT_EQ(pickerCount(), 1);
+    ASSERT_EQ(capture.calls, 1);
+    ASSERT_TRUE(coordinator.isActive());
+
+    QPointer<ColorPickerOverlay> oldOverlay;
+    for (auto *widget: QApplication::topLevelWidgets())
+    {
+        if (auto *picker = qobject_cast<ColorPickerOverlay *>(widget))
+        {
+            oldOverlay = picker;
+        }
+    }
+    ASSERT_FALSE(oldOverlay.isNull());
+
+    oldOverlay->close();
+    EXPECT_FALSE(coordinator.isActive()) << "遮罩已经关掉（只剩 deleteLater 在队列里），isActive() 还报有";
+    ASSERT_FALSE(oldOverlay.isNull()) << "前提：close() 只是排了 deleteLater，对象此刻还在";
+
+    coordinator.start();
+    EXPECT_EQ(capture.calls, 2) << "上一张遮罩已关时再取色必须重抓一帧，而不是 raise 一张隐藏窗";
+    QPointer<ColorPickerOverlay> fresh;
+    for (auto *widget: QApplication::topLevelWidgets())
+    {
+        auto *picker = qobject_cast<ColorPickerOverlay *>(widget);
+        if (picker != nullptr && picker != oldOverlay)
+        {
+            fresh = picker;
+        }
+    }
+    ASSERT_FALSE(fresh.isNull()) << "旧遮罩还没销毁时再取色没有建新的一层";
+    EXPECT_TRUE(fresh->isVisible());
+    EXPECT_EQ(fresh->geometry().size(), QApplication::primaryScreen()->geometry().size());
+    EXPECT_TRUE(coordinator.isActive());
+
+    // 旧遮罩按排好的 deleteLater 收掉，桌上只剩新的一层
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_TRUE(oldOverlay.isNull());
+    EXPECT_EQ(pickerCount(), 1);
 }
