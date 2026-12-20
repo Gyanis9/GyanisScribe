@@ -3001,6 +3001,16 @@ namespace GyanisScribe
 
         m_controller->startColorPick();
         EXPECT_EQ(countTopLevelWindows<GyanisScribe::Gui::ColorPickerOverlay>(), 1) << "取色入口没铺出遮罩：协调器那条线断了";
+        // 收场：同一进程里后面的用例还要从「没有遮罩」起算
+        for (auto *widget: QApplication::topLevelWidgets())
+        {
+            if (auto *picker = qobject_cast<GyanisScribe::Gui::ColorPickerOverlay *>(widget); picker != nullptr)
+            {
+                QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+                QApplication::sendEvent(picker, &escape);
+            }
+        }
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
 
     /**
@@ -4858,6 +4868,58 @@ TEST_F(AppControllerFixture, UpdateReadinessListsStepAndRewindStates)
     EXPECT_EQ(m_controller->updateReadinessReasonForTesting(), wrap(QStringLiteral("回溯片段正在导出")));
     EXPECT_TRUE(waitUntil([&rewind] { return !rewind.isClipExportingForTesting(); }, 15000)) << "导出任务没在预算内收尾";
     EXPECT_TRUE(m_controller->updateReadinessReasonForTesting().isEmpty()) << "导出收场后就绪检查还挂着";
+}
+
+/**
+ * @brief 钉住取色遮罩占用桌面时截图一族被挡回、重复取色不重抓、收场后门禁复位
+ * @details 遮罩现在也算桌面忙：开着时再铺截图会把取色屏盖掉；重复按取色只应抬起原窗。
+ *          命令行入口 startColorPick 也要过同一道门禁，不能绕过忙碌检查。
+ */
+TEST_F(AppControllerFixture, ColorPickOverlayBlocksOtherCaptureEntriesAndRepeatedPickReusesIt)
+{
+    m_frameScreenName = m_realScreenName;
+    makeController();
+    auto &recording = m_controller->recordingCoordinatorForTesting();
+    recording.recordingStatusChanged(5, false);
+    m_controller->startColorPick();
+    EXPECT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 0) << "录屏在跑时命令行入口仍铺出了取色遮罩";
+    EXPECT_TRUE(waitUntil([] { return visibleToastText().contains(QStringLiteral("先结束当前截图/录屏/回溯")); }));
+    recording.recordingStatusChanged(-1, false);
+
+    m_controller->startColorPick();
+    ASSERT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 1) << "取色遮罩没铺出来";
+    const int grabs = m_source->screenCalls;
+    EXPECT_GT(grabs, 0);
+
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Pick);
+    m_controller->startColorPick();
+    m_controller->trayControllerForTesting().actionRequested(App::TrayAction::PickColor);
+    EXPECT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 1) << "遮罩开着时重复取色又叠了一扇";
+    EXPECT_EQ(m_source->screenCalls, grabs) << "重复取色又抓了一次屏";
+
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Capture);
+    EXPECT_EQ(visibleCaptureOverlay(), nullptr) << "取色遮罩开着时截图仍铺出了遮罩";
+    EXPECT_TRUE(waitUntil([] { return visibleToastText().contains(QStringLiteral("先结束当前截图/录屏/回溯")); }));
+
+    Gui::ColorPickerOverlay *picker = nullptr;
+    for (auto *widget: QApplication::topLevelWidgets())
+    {
+        if (auto *candidate = qobject_cast<Gui::ColorPickerOverlay *>(widget); candidate != nullptr && candidate->isVisible())
+        {
+            picker = candidate;
+            break;
+        }
+    }
+    ASSERT_NE(picker, nullptr);
+    QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+    QApplication::sendEvent(picker, &escape);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Capture);
+    auto *overlay = visibleCaptureOverlay();
+    ASSERT_NE(overlay, nullptr) << "取色收场之后截图仍打不开：门禁没复位";
+    QKeyEvent escapeCapture{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+    QApplication::sendEvent(overlay, &escapeCapture);
 }
 
 } // namespace GyanisScribe

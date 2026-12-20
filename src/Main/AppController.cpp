@@ -573,7 +573,7 @@ namespace GyanisScribe::Main
         // 延时截图还在倒计时时流程标志也还没立，但再过几秒遮罩就会铺满屏；
         // 选区层还在（含已点开始、等起录的那 100ms）也算占着桌面
         if (!m_capture->isCaptureFlowActive() && !m_capture->isDelayPending() && !m_capture->annotationWindow().isVisible() && !m_recordingActive &&
-            !m_recordingRegion->isLayerActive() && !m_rewind->isPickerVisible())
+            !m_recordingRegion->isLayerActive() && !m_rewind->isPickerVisible() && !m_picker->isActive())
         {
             return false;
         }
@@ -642,11 +642,7 @@ namespace GyanisScribe::Main
                 m_capture->startLong();
                 return;
             case GyanisScribe::Core::HotkeyAction::Pick:
-                if (rejectCaptureEntryWhileDesktopBusy())
-                {
-                    return;
-                }
-                m_picker->start();
+                startColorPick();
                 return;
             case GyanisScribe::Core::HotkeyAction::Ocr:
                 // 识别热键：截完直接进结果窗口，中间不弹标注窗
@@ -763,7 +759,17 @@ namespace GyanisScribe::Main
 
     void AppController::startColorPick()
     {
-        // 取色这一族在 PickCoordinator 里，这里只转发：Application 那条命令行 --pick 入口认的是控制器
+        // 遮罩已在时只抬回前台：重复按取色热键不该被「桌面被占着」挡回去
+        if (m_picker->isActive())
+        {
+            m_picker->start();
+            return;
+        }
+        // 命令行 --pick、热键与托盘共用这一道门禁：截图/录屏/回溯/取色正占着桌面时不再叠一层
+        if (rejectCaptureEntryWhileDesktopBusy())
+        {
+            return;
+        }
         m_picker->start();
     }
 
@@ -897,11 +903,7 @@ namespace GyanisScribe::Main
                 m_ocr->pickImageFileAndRecognize();
                 return;
             case GyanisScribe::App::TrayAction::PickColor:
-                if (rejectCaptureEntryWhileDesktopBusy())
-                {
-                    return;
-                }
-                m_picker->start();
+                startColorPick();
                 return;
             case GyanisScribe::App::TrayAction::ClearPinsThrough:
                 m_pinCoordinator->restoreMouseThrough();
