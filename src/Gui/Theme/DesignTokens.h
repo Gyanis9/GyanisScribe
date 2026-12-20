@@ -102,7 +102,7 @@ namespace GyanisScribe::Gui
             kAccentColor,          // accent
             QColor{255, 255, 255}, // onAccent
             QColor{229, 238, 250}, // selection
-            QColor{126, 136, 140}, // icon
+            QColor{26, 26, 25},    // icon
             QColor{54, 117, 20},   // success
             QColor{200, 50, 42},   // danger
             QColor{238, 242, 241}, // mutedFill

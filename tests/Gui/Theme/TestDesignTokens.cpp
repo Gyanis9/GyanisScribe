@@ -106,7 +106,7 @@ TEST(DesignTokens, ApprovedLightAndDarkPalettesMatchEveryRole)
 {
     const std::array expectedLight = {
         QColor(246, 248, 247), QColor(251, 252, 252), QColor(16, 20, 24), QColor(70, 81, 86), QColor(234, 236, 236), QColor(35, 109, 233),
-        QColor(255, 255, 255), QColor(229, 238, 250), QColor(126, 136, 140), QColor(54, 117, 20), QColor(200, 50, 42), QColor(238, 242, 241),
+        QColor(255, 255, 255), QColor(229, 238, 250), QColor(26, 26, 25), QColor(54, 117, 20), QColor(200, 50, 42), QColor(238, 242, 241),
         QColor(254, 254, 254), QColor(242, 243, 243), QColor(236, 237, 238), QColor(29, 97, 213), QColor(229, 238, 250), QColor(228, 231, 231),
     };
     const std::array expectedDark = {

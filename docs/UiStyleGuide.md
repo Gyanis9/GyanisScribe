@@ -272,13 +272,13 @@ QSS 只保留颜色、排版与透明边框占位：
 | accent | `#236DE9` | `#4C8DFF` | `#0B57D0` | 焦点环、主按钮、勾选与滑块的强调色（深色档更亮，以压住深底） |
 | onAccent | `#FFFFFF` | `#101418` | 纯白 | 压在主色上的文字与自绘对勾；深色档主色偏亮，配深色文字才达到 AA |
 | selection | `#E5EEFA` | `#233145` | 纯黄（纯黑正文压上去仍保持最强对比） | 文本选区 |
-| icon | `#7E888C` | `#8D979A` | `#0B0B0A` | SVG `currentColor` 的替换色 |
+| icon | `#1A1A19` | `#8D979A` | `#0B0B0A` | SVG `currentColor` 的替换色 |
 | success / danger | `#367514` / `#C8322A` | `#9BE35A` / `#FF5A50` | `#006400` / `#B00000` | Toast 与状态色（不进入样式表） |
 | accentHover / accentSoft | `#1D61D5` / `#E5EEFA` | `#3D7FF2` / `#233145` | `#08449E` / `#D6E4FB` | 主按钮悬停；导航当前项与勾选的工具按钮 |
 
 浅色与深色中不出现不透明纯黑；半透明色只出现在截图遮罩（`kCaptureMaskColor`、`kCaptureHintBackgroundColor` 与 `kCrosshairColor`，这三支为固定值，不随主题更换）与滚动条滑块。滑块的 rgba 已移入 `Gui::ScrollBar`（浅色档半透明黑、深色档半透明白），样式表中不再包含 rgba；`LightAndDarkSheetsUseNoOpaqueBlack` 只扫描样式表中的不透明纯黑。
 
-对比要求由用例计算：`ThemeManagerFixture` 中的 `contrastRatio` 逐角色核对 WCAG。正文压在本档窗口底与卡片底上须 ≥4.5（AA），**次要文本三档均须 ≥7.0（AAA）**（说明行与正文同字号，弱化只能依靠颜色），焦点环/主按钮描边与图标色须 ≥3.0（非文本对比），选区上的正文与主按钮上的文字须 ≥4.5。状态色另行核对：次要文本压在 `hover` / `pressed` / `mutedFill` / `controlFill` 上须 ≥4.5，正文与主色描边压在 `accentSoft` 上分别须 ≥4.5 与 ≥3.0（选中项的底与其强调色不得混为一片），主按钮悬停时 `onAccent` 须 ≥4.5。高对比度档另加要求：正文对窗口底、次要文本对卡片底、选区上的正文均须 ≥7.0（AAA 级）。
+对比要求由用例计算：`ThemeManagerFixture` 中的 `contrastRatio` 逐角色核对 WCAG。正文压在本档窗口底与卡片底上须 ≥4.5（AA），**次要文本三档均须 ≥7.0（AAA）**（说明行与正文同字号，弱化只能依靠颜色），焦点环/主按钮描边与图标色须 ≥3.0（非文本对比）；图标还要压得住它实际所在的选中底 `accentSoft`、悬停底 `hover` 与按下底 `pressed`，同样须 ≥3.0（浅色档图标因此用深色 `#1A1A19`，灰调 `#7E888C` 在这些底上会退到 3:1 附近）。选区上的正文与主按钮上的文字须 ≥4.5。状态色另行核对：次要文本压在 `hover` / `pressed` / `mutedFill` / `controlFill` 上须 ≥4.5，正文与主色描边压在 `accentSoft` 上分别须 ≥4.5 与 ≥3.0（选中项的底与其强调色不得混为一片），主按钮悬停时 `onAccent` 须 ≥4.5。高对比度档另加要求：正文对窗口底、次要文本对卡片底、选区上的正文均须 ≥7.0（AAA 级）。
 
 「截图对比」给出的是可复现的做法与一条渲染判据，而不是静态图片：
 

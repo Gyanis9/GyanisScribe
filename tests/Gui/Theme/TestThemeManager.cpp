@@ -568,6 +568,12 @@ TEST_F(ThemeManagerFixture, SemanticColorPairsMeetWcagContrast)
             EXPECT_GE(contrastRatio(palette.accent, background), 3.0) << label << " 焦点圈/主按钮描边在这套底色上不足 3:1";
             EXPECT_GE(contrastRatio(palette.icon, background), 3.0) << label << " 图标在这套底色上不足 3:1";
         }
+        // 图标不只待在中性底上：自绘按钮在悬停/按下/选中时把它画在 hover、pressed、accentSoft 上，
+        // 浅色档的灰调 #7E888C 当年在这三档底上退到 3:1 边缘，这里把实际承载底一并钉住
+        for (const auto &background: {palette.hover, palette.pressed, palette.accentSoft})
+        {
+            EXPECT_GE(contrastRatio(palette.icon, background), 3.0) << label << " 图标在悬停/按下/选中底上不足 3:1";
+        }
 
         EXPECT_GE(contrastRatio(palette.text, palette.selection), 4.5) << label << " 选区上的正文读不出";
         EXPECT_GE(contrastRatio(palette.onAccent, palette.accent), 4.5) << label << " 主按钮上的文字读不出";
