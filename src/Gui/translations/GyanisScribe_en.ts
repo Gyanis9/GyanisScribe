@@ -6356,6 +6356,18 @@
             <translation>Update package size mismatch (expected {} bytes, got {} bytes): download it again</translation>
         </message>
         <message>
+            <source>更新包写入不完整（应为 {} 字节，实际落盘 {} 字节）：请重试下载</source>
+            <translation>The update package did not land completely (expected {} bytes, {} bytes written): download it again</translation>
+        </message>
+        <message>
+            <source>无法回读更新包以完成校验（{}）：请检查缓存目录后重试下载</source>
+            <translation>Cannot read the update package back for verification ({}): check the cache folder and download it again</translation>
+        </message>
+        <message>
+            <source>写入更新文件失败（{}）：磁盘空间不足或缓存目录不可写，请清理后重试</source>
+            <translation>Could not write the update file ({}): the disk may be full or the cache folder unwritable; free some space and try again</translation>
+        </message>
+        <message>
             <source>更新包校验失败（SHA-256 不一致）：请重试下载</source>
             <translation>Update package verification failed (SHA-256 mismatch): download it again</translation>
         </message>

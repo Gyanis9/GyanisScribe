@@ -403,7 +403,21 @@ namespace GyanisScribe::App
             emit failed(QString::fromUtf8(Base::uiTextUtf8("写入更新文件失败：磁盘空间不足或缓存目录不可写，请清理后重试").c_str()));
             return;
         }
-        m_file->flush();
+        // flush 返回假或设备置错都说明数据没能安全落到临时文件：不能把没写下去的字节算进进度与哈希
+        if (!m_file->flush() || m_file->error() != QFileDevice::NoError)
+        {
+            const QString reason = m_file->errorString();
+            QPointer<QNetworkReply> reply = m_reply;
+            m_reply = nullptr;
+            if (reply != nullptr)
+            {
+                reply->abort();
+                reply->deleteLater();
+            }
+            discardPartial();
+            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("写入更新文件失败（{}）：磁盘空间不足或缓存目录不可写，请清理后重试"), reason.toStdString()).c_str()));
+            return;
+        }
         m_hash->addData(data);
         m_received += data.size();
         emit progress(m_received, m_asset->size);
@@ -438,8 +452,26 @@ namespace GyanisScribe::App
             reply->deleteLater();
             return;
         }
-        m_file->close();
         const auto asset = *m_asset;
+        const auto failOnDiskWrite = [this, reply](const QString &reason)
+        {
+            m_reply = nullptr;
+            discardPartial();
+            reply->deleteLater();
+            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("写入更新文件失败（{}）：磁盘空间不足或缓存目录不可写，请清理后重试"), reason.toStdString()).c_str()));
+        };
+        // close() 会冲刷缓冲；返回 void，所以错误只能从 flush() 的返回与设备 error() 判读
+        if (!m_file->flush() || m_file->error() != QFileDevice::NoError)
+        {
+            failOnDiskWrite(m_file->errorString());
+            return;
+        }
+        m_file->close();
+        if (m_file->error() != QFileDevice::NoError)
+        {
+            failOnDiskWrite(m_file->errorString());
+            return;
+        }
         if (m_received != asset.size)
         {
             m_reply = nullptr;
@@ -448,7 +480,48 @@ namespace GyanisScribe::App
             emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("更新包大小不符（应为 {} 字节，实际 {} 字节）：请重试下载"), asset.size, m_received).c_str()));
             return;
         }
-        const auto actualDigest = QString::fromLatin1(m_hash->result().toHex());
+        // 增量哈希只覆盖「交给 QFile 的数据」。flush/close 静默丢字节时它仍会通过，所以关文件后再从磁盘回读一遍
+        if (!m_file->open(QIODevice::ReadOnly))
+        {
+            const QString reason = m_file->errorString();
+            m_reply = nullptr;
+            discardPartial();
+            reply->deleteLater();
+            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("无法回读更新包以完成校验（{}）：请检查缓存目录后重试下载"), reason.toStdString()).c_str()));
+            return;
+        }
+        QCryptographicHash diskHash{QCryptographicHash::Sha256};
+        qint64 onDisk = 0;
+        while (!m_file->atEnd())
+        {
+            const auto chunk = m_file->read(1024 * 1024);
+            if (chunk.isEmpty())
+            {
+                break;
+            }
+            diskHash.addData(chunk);
+            onDisk += chunk.size();
+        }
+        const bool diskReadFailed = m_file->error() != QFileDevice::NoError;
+        const QString diskReadError = m_file->errorString();
+        m_file->close();
+        if (diskReadFailed)
+        {
+            m_reply = nullptr;
+            discardPartial();
+            reply->deleteLater();
+            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("无法回读更新包以完成校验（{}）：请检查缓存目录后重试下载"), diskReadError.toStdString()).c_str()));
+            return;
+        }
+        if (onDisk != asset.size)
+        {
+            m_reply = nullptr;
+            discardPartial();
+            reply->deleteLater();
+            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("更新包写入不完整（应为 {} 字节，实际落盘 {} 字节）：请重试下载"), asset.size, onDisk).c_str()));
+            return;
+        }
+        const auto actualDigest = QString::fromLatin1(diskHash.result().toHex());
         if (actualDigest != asset.sha256)
         {
             m_reply = nullptr;
