@@ -4,7 +4,6 @@
 #include "Gui/Theme/DesignTokens.h"
 
 #include <QCursor>
-#include <QGuiApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -229,39 +228,8 @@ namespace GyanisScribe::Gui
         requestRepaint(cursorDirtyRegion(previous));
     }
 
-    void ColorPickerOverlay::noteHeldButtons(const Qt::MouseButtons down)
-    {
-        m_absorbNextPress = down.testFlag(Qt::LeftButton);
-    }
-
-    void ColorPickerOverlay::showEvent(QShowEvent *event)
-    {
-        QWidget::showEvent(event);
-        // 热键与托盘菜单多半是鼠标点出来的：遮罩弹出这一刻那一按往往还没松
-        noteHeldButtons(QGuiApplication::mouseButtons());
-    }
-
-    void ColorPickerOverlay::mouseReleaseEvent(QMouseEvent *event)
-    {
-        // 原来那一按松开了：吸收到此为止，之后的点击都是用户看清之后自己点的
-        if (event->button() == Qt::LeftButton)
-        {
-            m_absorbNextPress = false;
-        }
-        QWidget::mouseReleaseEvent(event);
-    }
-
     void ColorPickerOverlay::mousePressEvent(QMouseEvent *event)
     {
-        if (m_absorbNextPress && event->button() == Qt::LeftButton)
-        {
-            // 这一下还是弹出遮罩那一按的尾巴：只跟光标，不取色
-            const auto previous = m_cursor;
-            m_cursor            = event->globalPosition().toPoint();
-            m_hoveredSwatch     = swatchIndexAt(m_cursor);
-            requestRepaint(cursorDirtyRegion(previous));
-            return;
-        }
         if (event->button() == Qt::LeftButton)
         {
             m_cursor = event->globalPosition().toPoint();

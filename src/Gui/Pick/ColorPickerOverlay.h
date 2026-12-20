@@ -78,15 +78,6 @@ namespace GyanisScribe::Gui
         [[nodiscard]] bool isMagnifierVisible() const noexcept;
 
         /**
-         * @brief 记下弹出这一刻哪些鼠标键还按着
-         * @details 正式路径由 showEvent() 用 QGuiApplication::mouseButtons() 填进来；这一笔开成公开方法，
-         *          是因为「按着键弹出」这个状态造不出来（合成事件改不动 QGuiApplication::mouseButtons），
-         *          用例只能把这一笔直接递进去。传 Qt::NoButton 就是普通的、无按键弹出。
-         * @param down 弹出那一刻仍按着的键
-         */
-        void noteHeldButtons(Qt::MouseButtons down);
-
-        /**
          * @brief 交给遮罩的「最近取色」清单
          * @param colors 颜色列表，最近的在前；空表不摆色块行
          * @details 摆在屏幕底边中间：点一下就是取那个颜色（按当前写法复制并关闭），
@@ -123,21 +114,6 @@ namespace GyanisScribe::Gui
          * @param event 绘制事件，本实现不读它
          */
         void paintEvent(QPaintEvent *event) override;
-
-        /**
-         * @brief 记下弹出那一刻左键是否还按着
-         * @details 重写 QWidget::showEvent()：热键与托盘菜单多半是鼠标点出来的，遮罩弹出时那一按常常还没松。
-         *          不记这一笔，同一按的尾巴落到这一层上就会被当成一次真的取色，用户还没看清放大镜读数颜色就没了。
-         * @param event 显示事件，本实现不读它
-         */
-        void showEvent(QShowEvent *event) override;
-
-        /**
-         * @brief 那一按松开时解除吸收
-         * @details 重写 QWidget::mouseReleaseEvent()：松手说明原来那一按已经结束，之后的点击都是用户看清之后自己点的。
-         * @param event 鼠标松开事件
-         */
-        void mouseReleaseEvent(QMouseEvent *event) override;
 
         /**
          * @brief 记下光标位置并重绘
@@ -202,7 +178,6 @@ namespace GyanisScribe::Gui
         QPoint                   m_cursor;             ///< 当前光标的屏幕坐标
         std::vector<QColor>      m_recent;             ///< 最近取色清单，最近的在前；命中的下标与色块行同序
         int                      m_hoveredSwatch = -1; ///< 光标压在色块行第几块上；-1 表示没压在任何一块上
-        bool m_absorbNextPress = false; ///< 弹出时左键还按着：下一次按下先吸收掉，别把热键那一按当成取色
         QRegion m_lastRepaintRegion;    ///< 上一次请求重绘的区域，供用例核对脏区没漏掉旧位置的读数
     };
 
