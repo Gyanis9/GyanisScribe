@@ -24,7 +24,9 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QClipboard>
+#include <QContextMenuEvent>
 #include <QDragEnterEvent>
+#include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QEnterEvent>
 #include <QEvent>
@@ -37,7 +39,9 @@
 #include <QMimeData>
 #include <QMovie>
 #include <QScreen>
+#include <QStandardPaths>
 #include <QMouseEvent>
+#include <QTimer>
 #include <QToolButton>
 #include <algorithm>
 #include <QPoint>
@@ -3281,6 +3285,185 @@ namespace GyanisScribe
         EXPECT_EQ(cropped.size(), QSize(20, 20)) << "失活后重新画的框没按新框裁";
         EXPECT_EQ(cropped.pixelColor(1, 1), QColor(255, 0, 0));
         EXPECT_EQ(cropped.pixelColor(18, 18), QColor(255, 255, 0));
+    }
+
+    /**
+     * @brief 钉住保存/复制为文件失败时说给用户听，且原图不被写坏
+     * @details 五条出口共用同一句提示：菜单保存、在文件夹中查看、标注里 Ctrl+S、
+     *          标注工具栏的保存按钮、复制为文件。格式那一格存坏时写盘前就失败，
+     *          不写猜出来的文件；复制为文件写不下去时不改剪贴板、不动像素。
+     */
+    TEST_F(PinWindowFixture, SaveAndFileCopyFailuresReachTheUserWithoutTouchingThePin)
+    {
+        const auto target = std::filesystem::temp_directory_path() / std::format("GyanisScribe-PinSaveFail-{}", ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        std::error_code ignored;
+        std::filesystem::remove_all(target, ignored);
+        ASSERT_TRUE(settings().setValue(GyanisScribe::Core::kPathScreenshot, QVariant(Base::Paths::toDisplayText(target))).has_value());
+        ASSERT_TRUE(settings().setValue(GyanisScribe::Core::kSaveImageFormat, QVariant(QStringLiteral("NoSuchFormat"))).has_value());
+
+        auto &window = makeWindow();
+        const QImage before = window.image();
+        QStringList messages;
+        QObject::connect(&window, &Gui::PinWindow::saveFailed, [&messages](const QString &message) { messages.append(message); });
+
+        {
+            const std::unique_ptr<QMenu> menu{window.buildContextMenu()};
+            QAction *saveAction = findMenuAction(*menu, QString::fromUtf8("保存"));
+            ASSERT_NE(saveAction, nullptr);
+            saveAction->trigger();
+        }
+        ASSERT_EQ(messages.size(), 1) << "菜单保存失败没把原因交给用户";
+        EXPECT_FALSE(messages.constLast().trimmed().isEmpty());
+
+        {
+            const std::unique_ptr<QMenu> menu{window.buildContextMenu()};
+            QAction *revealAction = findMenuAction(*menu, QString::fromUtf8("在文件夹中查看"));
+            ASSERT_NE(revealAction, nullptr);
+            revealAction->trigger();
+        }
+        ASSERT_EQ(messages.size(), 2) << "保存失败时「在文件夹中查看」静默返回";
+        EXPECT_FALSE(messages.constLast().trimmed().isEmpty());
+        EXPECT_FALSE(std::filesystem::exists(target)) << "格式存坏时不该写出猜出来的文件";
+
+        window.startAnnotation();
+        ASSERT_TRUE(window.isAnnotating());
+        pressKey(window, Qt::Key_S, Qt::ControlModifier);
+        ASSERT_EQ(messages.size(), 3) << "标注里 Ctrl+S 保存失败只说给了日志";
+        EXPECT_FALSE(messages.constLast().trimmed().isEmpty());
+        EXPECT_FALSE(window.isAnnotating()) << "保存失败后仍停在标注态";
+
+        window.startAnnotation();
+        ASSERT_TRUE(window.isAnnotating());
+        QToolButton *saveButton = nullptr;
+        for (auto *candidate: window.findChildren<QToolButton *>())
+        {
+            if (candidate->accessibleName() == QString::fromUtf8("保存为文件"))
+            {
+                saveButton = candidate;
+            }
+        }
+        ASSERT_NE(saveButton, nullptr);
+        ASSERT_TRUE(saveButton->isEnabled());
+        saveButton->click();
+        ASSERT_EQ(messages.size(), 4) << "标注工具栏保存失败只说给了日志";
+        EXPECT_FALSE(messages.constLast().trimmed().isEmpty());
+        EXPECT_EQ(window.image(), before) << "保存失败把贴图像素改了";
+
+        QStandardPaths::setTestModeEnabled(true);
+        const auto clipboardDir = Base::Paths::cacheDirectory() / "Clipboard";
+        struct CacheGuard
+        {
+            std::filesystem::path directory;
+            ~CacheGuard()
+            {
+                std::error_code error;
+                std::filesystem::remove(directory, error);
+                QStandardPaths::setTestModeEnabled(false);
+            }
+        } guard{clipboardDir};
+        std::filesystem::remove(clipboardDir, ignored);
+        std::filesystem::create_directories(clipboardDir.parent_path(), ignored);
+        {
+            std::ofstream blocker{clipboardDir};
+            ASSERT_TRUE(static_cast<bool>(blocker)) << "造不出占位的同名文件";
+        }
+        window.copyAsFileToClipboard();
+        ASSERT_EQ(messages.size(), 5) << "复制为文件失败只说给了日志";
+        EXPECT_FALSE(messages.constLast().trimmed().isEmpty());
+        EXPECT_EQ(window.image(), before);
+        std::filesystem::remove_all(target, ignored);
+    }
+
+    /**
+     * @brief 钉住裁剪态独占输入：滚轮、标注、拖放、右键菜单都不抢这一轮裁剪
+     * @details 裁剪框按摆正后的坐标面画；中途滚轮缩放或旋转会让框与像素错位，
+     *          右键菜单是嵌套事件循环，开在裁剪里能让刷新/关闭绕过裁剪态。
+     *          换底图前先收掉旧图上的裁剪会话，恢复进裁剪前的摆正形态。
+     */
+    TEST_F(PinWindowFixture, FreshCropOwnsInputUntilFinishedOrReplaced)
+    {
+        auto &window = makeWindow(makeQuadImage());
+        window.setRotationDegrees(90.0);
+        window.startCropping();
+        ASSERT_TRUE(window.isCropping());
+
+        QWheelEvent zoom{QPointF{20.0, 20.0}, QPointF{20.0, 20.0}, QPoint{}, QPoint{0, 120}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false};
+        QApplication::sendEvent(&window, &zoom);
+        EXPECT_TRUE(nearEqual(window.scale(), 1.0, kScaleTolerance)) << "裁剪中滚轮把贴图缩了";
+        EXPECT_TRUE(nearEqual(window.rotationDegrees(), 0.0, kDegreesTolerance));
+
+        window.startAnnotation();
+        EXPECT_FALSE(window.isAnnotating()) << "裁剪中还能叠进标注";
+
+        QMimeData text;
+        text.setText(QStringLiteral("x"));
+        QDragEnterEvent enter = makeDragEnterEvent(QPoint{5, 5}, &text);
+        QApplication::sendEvent(&window, &enter);
+        EXPECT_FALSE(enter.isAccepted()) << "裁剪中把拖动收下了";
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+        QDragMoveEvent move{QPointF{7.0, 7.0}, Qt::CopyAction, &text, Qt::LeftButton, Qt::NoModifier};
+#else
+        QDragMoveEvent move{QPoint{7, 7}, Qt::CopyAction, &text, Qt::LeftButton, Qt::NoModifier};
+#endif
+        QApplication::sendEvent(&window, &move);
+        EXPECT_FALSE(move.isAccepted()) << "裁剪中拖动经过时放行了";
+
+        auto dropped = 0;
+        QObject::connect(&window, &Gui::PinWindow::dropRequested, [&dropped](const QMimeData *, const QPoint &) { ++dropped; });
+        QDropEvent drop{QPointF{5.0, 5.0}, Qt::CopyAction, &text, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &drop);
+        EXPECT_EQ(dropped, 0) << "裁剪中把载荷放下了";
+
+        auto popupSeen = false;
+        QTimer::singleShot(0,
+                           [&popupSeen]
+                           {
+                               auto *popup = QApplication::activePopupWidget();
+                               popupSeen   = popup != nullptr;
+                               if (popup != nullptr)
+                               {
+                                   popup->close();
+                               }
+                           });
+        QContextMenuEvent context{QContextMenuEvent::Mouse, QPoint{20, 20}, QPoint{120, 120}};
+        QApplication::sendEvent(&window, &context);
+        QCoreApplication::processEvents();
+        EXPECT_FALSE(popupSeen) << "裁剪中右键弹出了菜单";
+        EXPECT_TRUE(window.isCropping());
+
+        window.replaceContent(makeImage());
+        EXPECT_FALSE(window.isCropping()) << "换了底图还停在旧图的裁剪态";
+        EXPECT_TRUE(nearEqual(window.rotationDegrees(), 90.0, kDegreesTolerance)) << "换底图收裁剪没恢复旋转";
+        EXPECT_EQ(window.image().pixelColor(20, 20), QColor(200, 60, 60));
+    }
+
+    /**
+     * @brief 钉住藏起来时裁剪与取色都收掉并恢复形态：再露面不是半截模式
+     * @details 藏起来后收不到后续鼠标键，残留的裁剪/取色会把下一轮点击当成上一轮的延续。
+     */
+    TEST_F(PinWindowFixture, HidingAPinDropsInlineModesAndRestoresTheViewTransform)
+    {
+        if (QGuiApplication::primaryScreen() == nullptr)
+        {
+            GTEST_SKIP() << "这个环境没有屏幕可枚举";
+        }
+        auto &window = makeWindow(makeQuadImage());
+        window.setRotationDegrees(90.0);
+        window.show();
+        QCoreApplication::processEvents();
+        window.startCropping();
+        ASSERT_TRUE(window.isCropping());
+        window.hide();
+        EXPECT_FALSE(window.isCropping()) << "藏起来还停在裁剪态";
+        EXPECT_TRUE(nearEqual(window.rotationDegrees(), 90.0, kDegreesTolerance)) << "藏起来没收掉裁剪的摆正";
+
+        window.show();
+        QCoreApplication::processEvents();
+        window.setColorPickMode(true);
+        ASSERT_TRUE(window.isColorPickMode());
+        window.hide();
+        EXPECT_FALSE(window.isColorPickMode()) << "藏起来还停在取色态";
     }
 
 } // namespace GyanisScribe

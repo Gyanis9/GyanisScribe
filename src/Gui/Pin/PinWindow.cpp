@@ -691,6 +691,7 @@ namespace GyanisScribe::Gui
         if (const auto written = Core::copyImageAsFile(m_image, Base::Paths::cacheDirectory() / "Clipboard", true); !written)
         {
             Base::Logger::warning(std::format("复制为文件没成：{}", written.error().message));
+            emit saveFailed(QString::fromStdString(written.error().message));
         }
     }
 
@@ -1057,7 +1058,7 @@ namespace GyanisScribe::Gui
 
     void PinWindow::startAnnotation()
     {
-        if (m_annotating)
+        if (m_annotating || m_cropping)
         {
             return;
         }
@@ -1137,6 +1138,7 @@ namespace GyanisScribe::Gui
                                  if (const auto saved = saveWithDefaultName(); !saved)
                                  {
                                      Base::Logger::error(saved.error().message);
+                                     emit saveFailed(QString::fromStdString(saved.error().message));
                                  }
                              });
             QObject::connect(m_annotateBridge.get(), &Gui::AnnotationToolbarBridge::pinRequested, this,
@@ -1241,7 +1243,7 @@ namespace GyanisScribe::Gui
 
     void PinWindow::startCropping()
     {
-        if (m_cropping || isAnimated())
+        if (m_cropping || isAnimated() || m_annotating)
         {
             return;
         }
@@ -1343,6 +1345,16 @@ namespace GyanisScribe::Gui
         if (image.isNull())
         {
             return;
+        }
+        // 换底图前先把没做完的会话收掉：未提交的裁剪框属于旧图，留着会套到新图上；
+        // 标注的成品先烘焙进旧图（随后会被新内容替换），不让标注工具栏悬在一张已被换掉的图上
+        if (m_annotating)
+        {
+            finishAnnotation();
+        }
+        if (m_cropping)
+        {
+            finishCropping(false);
         }
 
         m_image       = image;
@@ -1475,6 +1487,7 @@ namespace GyanisScribe::Gui
                 if (const auto saved = saveWithDefaultName(); !saved)
                 {
                     Base::Logger::error(saved.error().message);
+                    emit saveFailed(QString::fromStdString(saved.error().message));
                 }
                 return;
             case Gui::ShortcutAction::Pin:
@@ -2161,6 +2174,16 @@ namespace GyanisScribe::Gui
         {
             finishAnnotation();
         }
+        // 藏起来时裁剪与取色都是没做完的瞬态会话：丢掉未提交的裁剪框并恢复摆正形态，
+        // 免得再露面时仍是半截裁剪态或十字光标（也不留下一个会吃鼠标的残留模式）
+        if (m_cropping)
+        {
+            finishCropping(false);
+        }
+        if (m_colorPickMode)
+        {
+            setColorPickMode(false);
+        }
         // 停而不是暂停：藏起来的贴图再过一会儿多半也不会被看到，让它一直记着帧反而是白烧 CPU
         if (m_movie != nullptr)
         {
@@ -2171,7 +2194,8 @@ namespace GyanisScribe::Gui
     void PinWindow::wheelEvent(QWheelEvent *event)
     {
         // 标注模式：滚轮不缩不转——那两种手势会把视图铺着的坐标面改掉
-        if (m_annotating)
+        // 裁剪模式同理：裁剪框按摆正后的坐标面画，缩放/旋转/改透明度会让框与像素错位
+        if (m_annotating || m_cropping)
         {
             return;
         }
@@ -2454,6 +2478,7 @@ namespace GyanisScribe::Gui
                             if (const auto saved = saveWithDefaultName(); !saved)
                             {
                                 Base::Logger::error(saved.error().message);
+                                emit saveFailed(QString::fromStdString(saved.error().message));
                             }
                         });
         menu->addAction(GyanisScribe::Base::uiText("在文件夹中查看"), this,
@@ -2465,12 +2490,14 @@ namespace GyanisScribe::Gui
                             if (const auto saved = saveWithDefaultName(); !saved)
                             {
                                 Base::Logger::error(saved.error().message);
+                                emit saveFailed(QString::fromStdString(saved.error().message));
                                 return;
                             }
                             const auto shown = Base::Paths::toDisplayText(directory);
                             if (!QDesktopServices::openUrl(QUrl::fromLocalFile(shown)))
                             {
                                 Base::Logger::warning(std::format("文件夹打不开：{}", shown.toStdString()));
+                                emit saveFailed(QString::fromStdString(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("文件夹打不开：{}，请检查该目录是否存在或可访问。"), shown.toStdString())));
                             }
                         });
 
@@ -2744,7 +2771,8 @@ namespace GyanisScribe::Gui
     void PinWindow::contextMenuEvent(QContextMenuEvent *event)
     {
         // 标注模式：右键不出菜单——退出标注走 Esc，菜单里的动作会与正在画的这一张打架
-        if (m_annotating)
+        // 裁剪同理：菜单是嵌套事件循环，开在裁剪中会让刷新/批量/关闭等动作绕过裁剪态
+        if (m_annotating || m_cropping)
         {
             return;
         }
@@ -2757,7 +2785,8 @@ namespace GyanisScribe::Gui
     void PinWindow::dragEnterEvent(QDragEnterEvent *event)
     {
         // 标注中不收拖放：这一阵子这张图是一张画布，往画布上丢文件不是任何人的意图
-        if (m_annotating)
+        // 裁剪中同理：新贴图/替换内容不能落在正在画框的这张图上
+        if (m_annotating || m_cropping)
         {
             return;
         }
@@ -2773,6 +2802,10 @@ namespace GyanisScribe::Gui
     void PinWindow::dragMoveEvent(QDragMoveEvent *event)
     {
         // 与进入同一判据：拖动途中不逐格放行的话，这一拖根本落不下来
+        if (m_annotating || m_cropping)
+        {
+            return;
+        }
         if (dragPayloadIsPinnable(event->mimeData()))
         {
             event->acceptProposedAction();
@@ -2781,7 +2814,7 @@ namespace GyanisScribe::Gui
 
     void PinWindow::dropEvent(QDropEvent *event)
     {
-        if (m_annotating || event->mimeData() == nullptr)
+        if (m_annotating || m_cropping || event->mimeData() == nullptr)
         {
             return;
         }

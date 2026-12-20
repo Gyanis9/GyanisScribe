@@ -1891,4 +1891,140 @@ namespace GyanisScribe
             EXPECT_EQ(static_cast<const Gui::PinWindow &>(*pins.pinAt(1)).image().pixelColor(1, 1), secondB) << "重启后第二张读到的不是新缓存";
         }
     }
+
+    /**
+     * @brief 钉住「收起全部」与「关闭全部」都不会挡住新贴的图，而整桌收起仍能过夜
+     * @details 新增贴图清掉内存里的全局收起后必须真的露脸；closeAll 也要把这一档落掉，
+     *          否则新贴的图一出来就被挡在屏外，用户以为贴图丢了。持久化的整桌收起不能因此丢。
+     */
+    TEST_F(PinManagerFixture, NewPinRevealsItselfAfterConcealAllAndAfterCloseAll)
+    {
+        auto &pins = makeManager();
+        pins.addPin(makeSolidImage(QColor{210, 40, 40}), QPoint(20, 20));
+        pins.addPin(makeSolidImage(QColor{40, 190, 70}), QPoint(200, 40));
+        ASSERT_EQ(pins.setAllPinsConcealed(true), 2);
+        EXPECT_FALSE(isOnDesk(pins.pinAt(0)));
+        EXPECT_FALSE(isOnDesk(pins.pinAt(1)));
+
+        pins.addPin(makeSolidImage(QColor{40, 70, 220}), QPoint(380, 60));
+        ASSERT_EQ(pins.count(), 3);
+        EXPECT_TRUE(isOnDesk(pins.pinAt(2))) << "整桌收起时新贴的图被挡在屏外：用户以为贴图丢了";
+        EXPECT_TRUE(isOnDesk(pins.pinAt(0))) << "同一组里已收起的贴图该随新图一起摆回来";
+
+        ASSERT_EQ(pins.setAllPinsConcealed(true), 3);
+        ASSERT_TRUE(pins.saveLayout().has_value()) << "布局没写下去";
+        {
+            Gui::PinManager reopened{settings(), integration()};
+            ASSERT_EQ(reopened.restoreLayout(), 3);
+            EXPECT_FALSE(isOnDesk(reopened.pinAt(0))) << "持久化的整桌收起没过夜";
+            EXPECT_FALSE(isOnDesk(reopened.pinAt(1)));
+            EXPECT_FALSE(isOnDesk(reopened.pinAt(2)));
+        }
+
+        pins.closeAll();
+        EXPECT_EQ(pins.count(), 0);
+        pins.addPin(makeSolidImage(QColor{230, 200, 40}), QPoint(20, 20));
+        ASSERT_EQ(pins.count(), 1);
+        EXPECT_TRUE(isOnDesk(pins.pinAt(0))) << "关闭全部之后新贴的图被残留的收起状态挡住";
+        EXPECT_FALSE(pins.hasActiveInlineMode());
+    }
+
+    /**
+     * @brief 钉住分组保存失败时名字、成员分组与显隐都原样退回，而且用户看得到原因
+     * @details 直接调用与贴图右键菜单这两条入口都要么落账要么回滚，不能内存改了磁盘没改。
+     */
+    TEST_F(PinManagerFixture, FailedGroupSaveRollsBackNameMembershipAndVisibility)
+    {
+        FailingKeySettings failing{settings()};
+        Gui::PinManager    pins{failing, integration()};
+        pins.addPin(makeSolidImage(QColor{210, 40, 40}), QPoint(20, 20));
+        pins.addPin(makeSolidImage(QColor{40, 190, 70}), QPoint(200, 40));
+        ASSERT_TRUE(pins.movePinToGroup(1, 2).has_value());
+        const auto switched = pins.switchToNextGroup();
+        ASSERT_TRUE(switched.has_value()) << switched.error().message;
+        ASSERT_EQ(pins.activeGroup(), 2);
+        ASSERT_TRUE(pins.renameGroup(2, QStringLiteral("参照对比")).has_value());
+        const auto &member = static_cast<const Gui::PinWindow &>(*pins.pinAt(1));
+        ASSERT_EQ(member.group(), 2);
+        const bool visibleBefore = isOnDesk(pins.pinAt(1));
+        const bool hiddenBefore  = isOnDesk(pins.pinAt(0));
+        ASSERT_TRUE(visibleBefore);
+        ASSERT_FALSE(hiddenBefore);
+
+        QStringList messages;
+        QObject::connect(&pins, &Gui::PinManager::pinMessageForUser, [&messages](const QString &message)
+                         {
+                             messages.append(message);
+                         });
+        failing.failKey = keyText(Core::kPinGroupNames);
+
+        const auto renamed = pins.renameGroup(2, QStringLiteral("新名"));
+        EXPECT_FALSE(renamed.has_value()) << "替身让配置写失败，改名却报了成功";
+        EXPECT_EQ(pins.groupName(2), QStringLiteral("参照对比")) << "改名写盘失败后内存仍留着新名字";
+        EXPECT_EQ(static_cast<const Gui::PinWindow &>(*pins.pinAt(1)).group(), 2);
+        EXPECT_EQ(isOnDesk(pins.pinAt(1)), visibleBefore);
+        EXPECT_EQ(isOnDesk(pins.pinAt(0)), hiddenBefore);
+
+        const auto cleared = pins.renameGroup(2, QStringLiteral("   "));
+        EXPECT_FALSE(cleared.has_value());
+        EXPECT_EQ(pins.groupName(2), QStringLiteral("参照对比")) << "清空名字写盘失败后旧名字没退回来";
+
+        const auto deleted = pins.deleteGroup(2);
+        EXPECT_FALSE(deleted.has_value()) << "替身让配置写失败，删组却报了成功";
+        EXPECT_EQ(pins.groupName(2), QStringLiteral("参照对比")) << "删组写盘失败后名字丢了";
+        EXPECT_TRUE(pins.groupsInUse().contains(2)) << "删组写盘失败后这一组从册上消失了";
+        EXPECT_EQ(static_cast<const Gui::PinWindow &>(*pins.pinAt(1)).group(), 2) << "删组写盘失败后成员没放回原组";
+        EXPECT_EQ(isOnDesk(pins.pinAt(1)), visibleBefore) << "删组写盘失败后显隐变了";
+        EXPECT_EQ(isOnDesk(pins.pinAt(0)), hiddenBefore);
+        const auto onDisk = Core::loadGroupNames(settings());
+        ASSERT_TRUE(onDisk.has_value()) << onDisk.error().message;
+        EXPECT_EQ(onDisk->value(2), QStringLiteral("参照对比"));
+
+        auto *withMenus = static_cast<Gui::PinWindow *>(pins.pinAt(1));
+        emit withMenus->renameGroupRequested(2, QStringLiteral("另一名"));
+        emit withMenus->deleteGroupRequested(2);
+        ASSERT_EQ(messages.size(), 2) << "右键菜单改名/删组失败没有把原因交给界面";
+        EXPECT_FALSE(messages.at(0).isEmpty());
+        EXPECT_FALSE(messages.at(1).isEmpty());
+        EXPECT_EQ(pins.groupName(2), QStringLiteral("参照对比"));
+        EXPECT_EQ(static_cast<const Gui::PinWindow &>(*pins.pinAt(1)).group(), 2);
+        EXPECT_EQ(isOnDesk(pins.pinAt(1)), visibleBefore);
+        EXPECT_EQ(isOnDesk(pins.pinAt(0)), hiddenBefore);
+        failing.failKey.clear();
+    }
+
+    /**
+     * @brief 钉住贴图内的取色/裁剪/标注都算桌面忙碌，直到结束或窗口被收起为止
+     * @details 这些模式接管鼠标与快捷键；门禁漏掉它们，全局热键就能在拖裁剪框时再起一层遮罩。
+     */
+    TEST_F(PinManagerFixture, InlineModesCountAsDesktopBusyUntilHiddenOrFinished)
+    {
+        auto &pins = makeManager();
+        pins.addPin(makeSolidImage(QColor{90, 140, 210}), QPoint(20, 20));
+        auto &pin = static_cast<Gui::PinWindow &>(*pins.pinAt(0));
+        EXPECT_FALSE(pins.hasActiveInlineMode()) << "空闲的贴图不该占住桌面门禁";
+
+        pin.setColorPickMode(true);
+        EXPECT_TRUE(pins.hasActiveInlineMode()) << "贴图取色接管了鼠标，却不算桌面忙碌";
+        pin.setColorPickMode(false);
+        EXPECT_FALSE(pins.hasActiveInlineMode());
+
+        pin.startCropping();
+        ASSERT_TRUE(pin.isCropping());
+        EXPECT_TRUE(pins.hasActiveInlineMode()) << "裁剪期被漏掉：全局热键可在拖框时另起一层";
+        pin.show();
+        QCoreApplication::processEvents();
+        pin.hide();
+        EXPECT_FALSE(pin.isCropping()) << "隐藏后裁剪态没被收尾";
+        EXPECT_FALSE(pins.hasActiveInlineMode()) << "收起的贴图还占着桌面门禁";
+
+        pin.show();
+        QCoreApplication::processEvents();
+        pin.startAnnotation();
+        ASSERT_TRUE(pin.isAnnotating());
+        EXPECT_TRUE(pins.hasActiveInlineMode()) << "标注期没纳入桌面忙碌门禁";
+        pin.finishAnnotation();
+        EXPECT_FALSE(pin.isAnnotating());
+        EXPECT_FALSE(pins.hasActiveInlineMode());
+    }
 } // namespace GyanisScribe

@@ -34,9 +34,18 @@ namespace GyanisScribe::App
         QObject::connect(&m_fetcher, &GyanisScribe::App::ImageFetcher::failed, this,
                          [this](const QString &reason)
                          {
+                             // fetch 期间同步发来的 failed 是「上一个请求被新地址替换」：新请求已经在飞，
+                             // 这不是新请求的失败，不提示也不动它的落点
+                             if (m_supersedingFetch)
+                             {
+                                 return;
+                             }
                              m_pendingFetchPoint.reset();
                              emit messageForUser(reason, GyanisScribe::Gui::ToastKind::Information);
                          });
+        // 贴图这一层的失败原因（保存/复制为文件/分组改名删组落账失败）接到同一个用户出口
+        QObject::connect(&m_pins, &GyanisScribe::Gui::PinManager::pinMessageForUser, this,
+                         [this](const QString &message) { emit messageForUser(message, GyanisScribe::Gui::ToastKind::Information); });
     }
 
     void PinCoordinator::pinAnother(const QImage &image, const QPoint &anchor)
@@ -64,12 +73,15 @@ namespace GyanisScribe::App
 
     void PinCoordinator::fetchImageUrl(const QUrl &url, std::optional<QPoint> dropPoint)
     {
-        // 先把「正在取」说出来：取图是异步的，不说这一句用户会以为「按了没反应」
+        // 先落新请求的落点，再让 fetch 收掉旧请求：替换时旧请求的 failed 是同步发来的，
+        // m_supersedingFetch 期间忽略它，免得它清掉新落点或把旧失败提示盖到「正在取」上
+        m_pendingFetchPoint = dropPoint;
+        m_supersedingFetch = true;
+        m_fetcher.fetch(url);
+        m_supersedingFetch = false;
+        // 「正在取」在发起之后再说：取图是异步的，不说这一句用户会以为「按了没反应」
         emit messageForUser(QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("正在从网页获取图片：{}"), url.toString().toStdString()).c_str()),
                             GyanisScribe::Gui::ToastKind::Information);
-        m_fetcher.fetch(url);
-        // 落点放在 fetch 之后写：替换在飞请求时 fetch 会同步发 failed，旧的失败回调会 reset 掉它
-        m_pendingFetchPoint = dropPoint;
     }
 
     void PinCoordinator::pinAt(const QImage &image, const QPoint &anchor)

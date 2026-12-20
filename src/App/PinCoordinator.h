@@ -165,6 +165,7 @@ namespace GyanisScribe::App
         GyanisScribe::Gui::PinManager                     &m_pins;              ///< 贴图管理器，不拥有
         GyanisScribe::App::ImageFetcher                    m_fetcher;           ///< 网页取图：拖进来的可以是一条图片地址
         std::optional<QPoint>                              m_pendingFetchPoint; ///< 在飞那一张取回来落在哪儿；空表示跟光标走
+        bool                                               m_supersedingFetch = false; ///< fetch 在同步收掉旧请求：那次 failed 属于被替换的旧请求，不提示也不清新落点
         QPointer<GyanisScribe::Gui::PinGroupManagerWindow> m_window;            ///< 组管理窗，开着一扇就复用那一扇
     };
 

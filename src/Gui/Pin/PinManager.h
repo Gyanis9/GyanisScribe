@@ -180,6 +180,14 @@ namespace GyanisScribe::Gui
         [[nodiscard]] int visiblePinCount() const;
 
         /**
+         * @brief 有没有哪张贴图正处在独占鼠标输入的瞬态模式里（标注 / 裁剪 / 取色）
+         * @return 至少一张在标注、裁剪或取色时为 true
+         * @details 这些模式下贴图接管鼠标与快捷键（Esc 退出、回车提交、裁剪框要拖），
+         *          全局热键/取色/截屏若此刻另起一层遮罩会跟它抢输入，桌面忙碌门禁应据此拦下
+         */
+        [[nodiscard]] bool hasActiveInlineMode() const;
+
+        /**
          * @brief 把全部贴图一起收起或摆回
          * @param concealed 收起还是摆回
          * @return 这次真的改变了状态的张数（本来就是那一档的不计）
@@ -447,6 +455,13 @@ namespace GyanisScribe::Gui
          *          「一张都没写成」与「全写成」都从这里出，界面层不用猜。
          */
         void pinBatchSaveReported(const Gui::PinBatchSaveReport &report);
+
+        /**
+         * @brief 贴图这一层有一句要当面说给用户的话（保存失败、复制为文件失败、分组改名/删组落账失败的原因）
+         * @param message 已可展示的中文原因
+         * @details 这里只管把原因交出去；用气泡还是日志由界面层判（PinCoordinator 接到 messageForUser）
+         */
+        void pinMessageForUser(const QString &message);
 
     private:
         /// 一张贴图离开在册表的两条路：关闭留得回，销毁回不来

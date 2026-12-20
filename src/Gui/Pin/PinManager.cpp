@@ -250,6 +250,7 @@ namespace GyanisScribe::Gui
                              if (const auto renamed = renameGroup(group, name); !renamed)
                              {
                                  Base::Logger::warning(renamed.error().message);
+                                 emit pinMessageForUser(QString::fromStdString(renamed.error().message));
                              }
                          });
         QObject::connect(raw, &PinWindow::deleteGroupRequested, this,
@@ -262,6 +263,7 @@ namespace GyanisScribe::Gui
                              if (const auto deleted = deleteGroup(group); !deleted)
                              {
                                  Base::Logger::warning(deleted.error().message);
+                                 emit pinMessageForUser(QString::fromStdString(deleted.error().message));
                              }
                          });
 
@@ -307,9 +309,14 @@ namespace GyanisScribe::Gui
         // 新贴图落在当前显示的那一组：它在别的组里会一贴出来就看不见，最容易被当成贴图坏了
         raw->setGroup(m_activeGroup);
 
-        // 新贴图自己该看得见：Solo 那一档跟着落掉（否则它一贴出来就被挡在屏外）
+        // 新贴图自己该看得见：Solo 与全局收起都跟着落掉（否则它一贴出来就被挡在屏外，
+        // 用户以为新贴的图丢了）。「收起全部」只在内存里落，下一次 saveLayout 才写盘
         m_solo = nullptr;
         publishSolo();
+        m_allConcealed = false;
+
+        // 保存/复制为文件失败的原因由这一条统一交出去，界面层接 pinMessageForUser
+        QObject::connect(raw, &PinWindow::saveFailed, this, &PinManager::pinMessageForUser);
 
         m_pins.push_back(std::move(pin));
         m_pins.back()->move(globalTopLeft);
@@ -541,6 +548,10 @@ namespace GyanisScribe::Gui
         m_activeGroup  = m_settings.intValue(Core::kPinActiveGroup, Core::kFirstPinGroup);
         m_allConcealed = m_settings.boolValue(Core::kPinAllConcealed, false);
 
+        // addPin 会把「收起全部」清掉（新贴一张应当可见）：恢复这一批时它只负责摆图，
+        // 整桌收起态留到循环后还原，由最后那次 applyGroupVisibility 一并生效
+        const bool restoredConcealed = m_allConcealed;
+
         int restored = 0;
         for (const auto &state: *loaded)
         {
@@ -581,6 +592,7 @@ namespace GyanisScribe::Gui
 
         // 记下的活动组可能已经没有贴图了（那一组的图被删了）：回落到第一组并把显隐重算一遍，
         // 否则恢复出来是一张都看不见，用户以为贴图全丢了
+        m_allConcealed = restoredConcealed;
         normalizeActiveGroup();
         applyGroupVisibility();
         return restored;
@@ -620,6 +632,19 @@ namespace GyanisScribe::Gui
             }
         }
         return visible;
+    }
+
+    bool PinManager::hasActiveInlineMode() const
+    {
+        for (const auto &pin: m_pins)
+        {
+            // 收起的窗口不进任何交互态（hideEvent 已收尾），也不该算作占用桌面
+            if (pin != nullptr && !pin->isConcealed() && (pin->isAnnotating() || pin->isCropping() || pin->isColorPickMode()))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     int PinManager::setAllPinsConcealed(const bool concealed)
@@ -913,6 +938,10 @@ namespace GyanisScribe::Gui
                     GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("分组编号无效：{}。分组编号从 {} 开始，请在贴图的右键菜单中操作。"), group, Core::kFirstPinGroup)});
         }
 
+        // 先记下旧名字：写盘失败时内存要原样退回去，否则菜单与磁盘各说一套
+        const bool hadOldName = m_groupNames.contains(group);
+        const QString oldName = m_groupNames.value(group);
+
         // 空名就是取消命名：表里不留空值，界面对没名字的组一律显示「分组 N」
         const auto trimmed = name.trimmed();
         if (trimmed.isEmpty())
@@ -925,6 +954,13 @@ namespace GyanisScribe::Gui
 
         if (const auto saved = Core::saveGroupNames(m_settings, m_groupNames); !saved)
         {
+            if (hadOldName)
+            {
+                m_groupNames.insert(group, oldName);
+            } else
+            {
+                m_groupNames.remove(group);
+            }
             return saved;
         }
         // 菜单里那些标签读的是窗口手里的那份名字表，落账之后要重推一次才会当场改口
@@ -941,22 +977,35 @@ namespace GyanisScribe::Gui
                                                                                                                 "如需将贴图移出第一组，请使用「移动到分组」。")});
         }
 
-        auto moved = 0;
+        const bool hadOldName = m_groupNames.contains(group);
+        const QString oldName = m_groupNames.value(group);
+
+        std::vector<PinWindow *> movedPins;
         for (auto &pin: m_pins)
         {
             if (pin != nullptr && pin->group() == group)
             {
                 // 并回第一组而不是扔掉：删一组要清的是「这一组」这个标签，不是上面摆着的图
                 pin->setGroup(Core::kFirstPinGroup);
-                ++moved;
+                movedPins.push_back(pin.get());
             }
         }
         m_groupNames.remove(group);
 
         if (const auto saved = Core::saveGroupNames(m_settings, m_groupNames); !saved)
         {
+            // 落账失败：把刚并回第一组的那些贴图放回原组，名字也还原，再交回原因（不改显隐、不发成功信号）
+            for (auto *pin: movedPins)
+            {
+                pin->setGroup(group);
+            }
+            if (hadOldName)
+            {
+                m_groupNames.insert(group, oldName);
+            }
             return std::unexpected(saved.error());
         }
+        const auto moved = static_cast<int>(movedPins.size());
         normalizeActiveGroup();
         applyGroupVisibility();
         emit pinGroupDeleted(group, moved);
@@ -1088,6 +1137,8 @@ namespace GyanisScribe::Gui
             recordClosedPin(*pin);
             pin->close();
         }
+        // 整桌都收走了，「收起全部」这一档也随之为空桌上的假状态，下一次贴新图不该被它挡住
+        m_allConcealed = false;
         // 一张都不剩时活动组回到第一组：下次贴一张回来落在有名字的一组上，而不是一个幽灵组号
         normalizeActiveGroup();
         emit pinCountChanged(0);

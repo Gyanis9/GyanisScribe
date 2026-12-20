@@ -2632,6 +2632,10 @@
             <translation>Cannot write "{}". Check that the folder is writable.</translation>
         </message>
         <message>
+            <source>文件夹打不开：{}，请检查该目录是否存在或可访问。</source>
+            <translation>Cannot open the folder: {}; check that the folder exists and is accessible.</translation>
+        </message>
+        <message>
             <source>已保存报告与截图：%1</source>
             <translation>Report and screenshot saved to %1</translation>
         </message>

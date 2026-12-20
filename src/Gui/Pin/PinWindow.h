@@ -748,6 +748,12 @@ namespace GyanisScribe::Gui
          */
         void batchSaveRequested();
 
+        /**
+         * @brief 一次保存/复制为文件 / 打开保存目录失败：原因交给上层说给用户听
+         * @param message 可直接展示的失败原因（来自 Base::Error::message）
+         */
+        void saveFailed(const QString &message);
+
     protected:
         /**
          * @brief 绘制图片、选中边框与手柄
