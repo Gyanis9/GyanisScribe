@@ -28,6 +28,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QGuiApplication>
@@ -38,16 +39,19 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPointer>
 #include <QPainter>
 #include <QPalette>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QSlider>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextEdit>
 #include <QToolButton>
+#include <QWindow>
 #include <QWheelEvent>
 #include <QPoint>
 #include <QProcess>
@@ -5302,6 +5306,167 @@ TEST_F(AnnotationWindowFixture, StageBorderPhysicalRectFollowsDpr)
     const QRect secondarySelection{2020, 100, 200, 100};
     EXPECT_EQ(GyanisScribe::Gui::stageBorderPhysicalRect(secondarySelection, secondaryScreen, 1.0, 0),
               QRect(100, 100, 200, 100));
+}
+
+/**
+ * @brief 钉住非冻屏标注窗的工具栏子控件：窗口快捷键照旧生效，控件自己的按键仍归控件
+ * @details 窗口截图与空白画布的工具栏是独立的 Qt::Tool 顶层窗。焦点落在滑条、字号下拉或按钮上时，
+ *          按键只能在工具栏那棵子树里找接收者，到不了 AnnotationWindow::keyPressEvent。
+ *          窗口必须给工具栏子树装过滤器把撤销、保存、关闭、换工具与空格平移转回去；
+ *          但无修饰的方向键是滑条与下拉调自己的档，按钮的空格就是按按钮，这些不能被截走。
+ */
+TEST_F(AnnotationWindowFixture, ToolbarControlsForwardWindowShortcutsButKeepTheirOwnKeys)
+{
+    auto window = makeWindow();
+    ASSERT_NE(window, nullptr);
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
+    QApplication::processEvents();
+    ASSERT_TRUE(window->isVisible());
+    ASSERT_TRUE(window->toolbar().isVisible());
+    EXPECT_TRUE(window->toolbar().isWindow()) << "非冻屏小窗的工具栏应是独立浮窗，这条用例的前提不成立";
+
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Rectangle).has_value());
+    auto *slider = window->toolbar().findChild<QSlider *>();
+    ASSERT_NE(slider, nullptr);
+    ASSERT_TRUE(slider->isVisible());
+
+    engine().beginStroke(QPoint{20, 20});
+    engine().moveStroke(QPoint{80, 60});
+    ASSERT_TRUE(engine().endStroke().has_value());
+    ASSERT_TRUE(engine().canUndo());
+
+    window->toolbar().activateWindow();
+    QApplication::processEvents();
+    slider->setFocus();
+    QTest::qWait(120);
+    QApplication::processEvents();
+    ASSERT_TRUE(slider->hasFocus()) << "滑条没拿到键盘焦点，测不到焦点在工具栏这条真实路径（active=" << (QApplication::activeWindow() != nullptr ? QApplication::activeWindow()->metaObject()->className() : "none") << "）";
+
+    // 无 Ctrl 的方向键是滑条自己的：只改线宽档，不撤销，也不把焦点送走
+    const int stepBefore = slider->value();
+    const int widthBefore = window->toolbar().currentWidth();
+    pressKeyOn(*slider, Qt::Key_Right);
+    EXPECT_EQ(slider->value(), stepBefore + 1) << "滑条上的右方向键被截走，调不了线宽";
+    EXPECT_EQ(window->toolbar().currentWidth(), GyanisScribe::Gui::kAnnotationWidths[static_cast<std::size_t>(slider->value())]);
+    EXPECT_NE(window->toolbar().currentWidth(), widthBefore) << "方向键改了档位却没用上新线宽";
+    EXPECT_TRUE(engine().canUndo()) << "滑条上的方向键走到了撤销";
+    EXPECT_TRUE(slider->hasFocus());
+
+    pressKeyOn(*slider, Qt::Key_Z, Qt::ControlModifier);
+    EXPECT_FALSE(engine().canUndo()) << "焦点在滑条上时 Ctrl+Z 没有撤销";
+
+    pressKeyOn(*slider, Qt::Key_T);
+    EXPECT_EQ(engine().activeTool(), ToolKind::Text) << "焦点在滑条上时字母键没有切工具";
+    EXPECT_TRUE(window->toolbar().isVisible());
+
+    QComboBox *fontSizeCombo = nullptr;
+    for (auto *candidate: window->toolbar().findChildren<QComboBox *>())
+    {
+        if (candidate->accessibleName() == GyanisScribe::Base::uiText("字号"))
+        {
+            fontSizeCombo = candidate;
+            break;
+        }
+    }
+    ASSERT_NE(fontSizeCombo, nullptr) << "工具栏上找不到字号下拉";
+    ASSERT_TRUE(fontSizeCombo->isVisible());
+    window->toolbar().activateWindow();
+    QApplication::processEvents();
+    fontSizeCombo->setFocus();
+    QTest::qWait(120);
+    QApplication::processEvents();
+    ASSERT_TRUE(fontSizeCombo->hasFocus()) << "字号下拉没拿到键盘焦点";
+
+    // 无 Ctrl 的方向键是下拉自己的：改字号档，不是微调选中项
+    const int sizeIndexBefore = fontSizeCombo->currentIndex();
+    const int sizeBefore = window->toolbar().currentFontSize();
+    const Qt::Key stepKey = sizeIndexBefore + 1 < fontSizeCombo->count() ? Qt::Key_Down : Qt::Key_Up;
+    const int expectedIndex = stepKey == Qt::Key_Down ? sizeIndexBefore + 1 : sizeIndexBefore - 1;
+    pressKeyOn(*fontSizeCombo, stepKey);
+    EXPECT_EQ(fontSizeCombo->currentIndex(), expectedIndex) << "字号下拉上的方向键被截走";
+    EXPECT_EQ(window->toolbar().currentFontSize(), fontSizeCombo->currentData().toInt());
+    EXPECT_NE(window->toolbar().currentFontSize(), sizeBefore) << "方向键改了档位却没用上新字号";
+
+    QSignalSpy saveSpy(window.get(), &AnnotationWindow::saveRequested);
+    QSignalSpy closedSpy(window.get(), &AnnotationWindow::closed);
+    ASSERT_TRUE(saveSpy.isValid());
+    ASSERT_TRUE(closedSpy.isValid());
+    pressKeyOn(*fontSizeCombo, Qt::Key_S, Qt::ControlModifier);
+    EXPECT_EQ(saveSpy.count(), 1) << "焦点在字号下拉上时 Ctrl+S 没有交出成品";
+    EXPECT_FALSE(window->isVisible()) << "Ctrl+S 之后标注窗还留在屏上";
+    EXPECT_FALSE(window->toolbar().isVisible()) << "Ctrl+S 之后工具栏还浮在桌面上";
+    EXPECT_EQ(closedSpy.count(), 1) << "Ctrl+S 之后没有发 closed()（或发重了）";
+
+    // 另一轮：按钮的空格按按钮，滑条的空格加拖仍是临时抓手，Esc 从获焦控件也能关窗
+    auto second = makeWindow();
+    ASSERT_NE(second, nullptr);
+    second->startAnnotation(makeCanvas({200, 400}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{100, 100, 200, 400});
+    QApplication::processEvents();
+    second->resize(200, 100);
+    QApplication::processEvents();
+    ASSERT_TRUE(second->isVisible());
+    ASSERT_TRUE(second->toolbar().isVisible());
+    // 用窗口自己的键路把工具切回矩形（走桥同步引擎与按钮）：直接改引擎不会回灌按钮，工具栏仍停在上一轮的「文字」
+    pressKeyOn(*second, Qt::Key_R);
+    ASSERT_EQ(engine().activeTool(), ToolKind::Rectangle);
+
+    auto *textButton = second->toolbar().toolButtonAt(7);
+    ASSERT_NE(textButton, nullptr);
+    QVERIFY(!textButton->isChecked());
+    second->toolbar().activateWindow();
+    QApplication::processEvents();
+    textButton->setFocus();
+    QTest::qWait(120);
+    QApplication::processEvents();
+    ASSERT_TRUE(textButton->hasFocus()) << "工具按钮没拿到键盘焦点";
+    pressKeyOn(*textButton, Qt::Key_Space);
+    EXPECT_TRUE(textButton->isDown()) << "空格按下没有把按钮压下去";
+    QKeyEvent buttonSpaceRelease{QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier};
+    QApplication::sendEvent(textButton, &buttonSpaceRelease);
+    EXPECT_EQ(engine().activeTool(), ToolKind::Text) << "焦点在按钮上时空格没有当成按按钮";
+    EXPECT_TRUE(textButton->isChecked()) << "空格按下松开之后工具按钮没有选中";
+
+    // 切回矩形档，滑条重新出现
+    pressKeyOn(*textButton, Qt::Key_R);
+    ASSERT_EQ(engine().activeTool(), ToolKind::Rectangle);
+    auto *secondSlider = second->toolbar().findChild<QSlider *>();
+    ASSERT_NE(secondSlider, nullptr);
+    ASSERT_TRUE(secondSlider->isVisible());
+    second->toolbar().activateWindow();
+    QApplication::processEvents();
+    secondSlider->setFocus();
+    QTest::qWait(120);
+    QApplication::processEvents();
+    ASSERT_TRUE(secondSlider->hasFocus()) << "换了一轮之后滑条不再拿得到键盘焦点";
+
+    auto *view = second->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    const bool undoBeforePan = engine().canUndo();
+    pressKeyOn(*secondSlider, Qt::Key_Space);
+    const auto panPressLocal = QPointF{100.0, 50.0};
+    const auto panPressGlobal = QPointF{view->mapToGlobal(panPressLocal.toPoint())};
+    QMouseEvent panPress{QEvent::MouseButtonPress, panPressLocal, panPressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &panPress);
+    for (int step = 1; step <= 3; ++step)
+    {
+        const auto offset = QPointF{0.0, -10.0 * step};
+        QMouseEvent panMove{QEvent::MouseMove, panPressLocal + offset, panPressGlobal + offset, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &panMove);
+    }
+    QMouseEvent panRelease{QEvent::MouseButtonRelease, panPressLocal + QPointF{0.0, -30.0}, panPressGlobal + QPointF{0.0, -30.0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(view, &panRelease);
+    QTest::qWait(60);
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 30)) << "焦点在滑条上时按空格再左拖没有平移画布";
+    EXPECT_EQ(engine().canUndo(), undoBeforePan) << "空格加左拖落了笔";
+    QKeyEvent panSpaceRelease{QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier};
+    QApplication::sendEvent(secondSlider, &panSpaceRelease);
+
+    QSignalSpy secondClosed(second.get(), &AnnotationWindow::closed);
+    ASSERT_TRUE(secondClosed.isValid());
+    pressKeyOn(*secondSlider, Qt::Key_Escape);
+    EXPECT_EQ(secondClosed.count(), 1) << "焦点在滑条上时 Esc 没有关窗";
+    EXPECT_FALSE(second->isVisible()) << "按了 Esc 标注窗还留在屏上";
+    EXPECT_FALSE(second->toolbar().isVisible()) << "按了 Esc 工具栏还浮在桌面上";
 }
 
 #ifdef Q_OS_WIN

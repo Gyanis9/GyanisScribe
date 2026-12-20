@@ -21,6 +21,7 @@
 #include <optional>
 
 class QCloseEvent;
+class QEvent;
 class QMoveEvent;
 class QResizeEvent;
 
@@ -360,6 +361,17 @@ namespace GyanisScribe::Gui
          * @details 与按下同一条路：焦点在行内输入框时空格被它吃掉，这里也就收不到抬起。
          */
         void keyReleaseEvent(QKeyEvent *event) override;
+
+        /**
+         * @brief 工具栏子控件上的按键：把窗口认得的界面快捷键接回来
+         * @param watched 被观察的工具栏或其子控件
+         * @param event 事件
+         * @return 已转交窗口处理掉返回 true
+         * @details 小窗里工具栏是独立顶层窗，焦点落在滑条或下拉上以后按键沿父链走到工具栏就停了，
+         *          撤销、保存、关闭、换工具与空格抓手都到不了窗口。这里只接窗口认得的界面键，
+         *          控件自己的调档键（方向、翻页、按钮空格）与弹层打开时的按键仍归控件。
+         */
+        bool eventFilter(QObject *watched, QEvent *event) override;
 
         /**
          * @brief 窗口状态变了：失去激活时当空格已经松开
