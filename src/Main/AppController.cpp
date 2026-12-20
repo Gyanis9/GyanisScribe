@@ -569,11 +569,19 @@ namespace GyanisScribe::Main
 
     bool AppController::desktopBusy(const QString &message)
     {
+        // 有贴图正在标注/裁剪/取色：它接管着鼠标与快捷键，另铺一层全屏遮罩会跟它抢输入
+        if (m_pins->hasActiveInlineMode())
+        {
+            notifyUser(message.isEmpty() ? desktopBusyMessage() : message, GyanisScribe::Gui::ToastKind::Information);
+            return true;
+        }
         // 整屏、上次选区与空白画布这几路不开流程标志，标注窗已经立起来时同样算没收场；
         // 延时截图还在倒计时时流程标志也还没立，但再过几秒遮罩就会铺满屏；
         // 选区层还在（含已点开始、等起录的那 100ms）也算占着桌面
+        // 录屏这一项同时看镜像与协调器：镜像在停止那一拍就被清成 false，而协调器还要把成品编码完才算闲；
+        // 回溯一项看 isBusy()，不只盯着胶片条可不可见——选帧解码的那几百毫秒窗口也是收起的
         if (!m_capture->isCaptureFlowActive() && !m_capture->isDelayPending() && !m_capture->annotationWindow().isVisible() && !m_recordingActive &&
-            !m_recordingRegion->isLayerActive() && !m_rewind->isPickerVisible() && !m_picker->isActive())
+            m_recording->isIdle() && !m_recordingRegion->isLayerActive() && !m_rewind->isBusy() && !m_picker->isActive())
         {
             return false;
         }
@@ -593,6 +601,19 @@ namespace GyanisScribe::Main
         if (!m_recording->isIdle())
         {
             m_recording->toggle();
+            return;
+        }
+        // 空闲时起录同样先看桌面有没有别的遮罩/窗口占着：截图、标注、取色、回溯都能铺满屏，
+        // 再叠一层选区窗会抢走输入，录屏也会把那些遮罩拍进成品。停止那一支在上面，不受此限
+        // 选区层是录屏自己的入口在管：层已铺出（或正在交接）时这一按压是收层/忽略，
+        // 不能拿「桌面被占着」挡回去，否则层一立起就再也收不掉
+        if (m_recordingRegion->isLayerActive())
+        {
+            m_recordingRegion->begin();
+            return;
+        }
+        if (desktopBusy())
+        {
             return;
         }
         // 选区层说接管了（层已铺出，或已经提示没有可用屏幕）就到此为止
@@ -678,7 +699,7 @@ namespace GyanisScribe::Main
                 // 遮罩会把用户正在标注的那一窗拍进去，所以先挡住并说清出路。
                 // 判据统一走 desktopBusy：录屏、选区层、回溯选择器都在里；选择器已经开着时这一按是置前，
                 // 不按占用挡回，交给 showPicker() 把它抬到前面
-                if (!m_rewind->isPickerVisible() && desktopBusy(GyanisScribe::App::rewindBusyMessage()))
+                if (!m_rewind->isBusy() && desktopBusy(GyanisScribe::App::rewindBusyMessage()))
                 {
                     return;
                 }
@@ -900,6 +921,10 @@ namespace GyanisScribe::Main
                 return;
             case GyanisScribe::App::TrayAction::RecognizeFile:
                 // 需求给 OCR 列了三种来路：框选区域、贴图、以及盘上的一张图，这一条走最后那种
+                if (rejectCaptureEntryWhileDesktopBusy())
+                {
+                    return;
+                }
                 m_ocr->pickImageFileAndRecognize();
                 return;
             case GyanisScribe::App::TrayAction::PickColor:
@@ -1129,9 +1154,22 @@ namespace GyanisScribe::Main
         {
             ongoing << GyanisScribe::Base::uiText("截图或标注还没完成");
         }
+        else if (m_capture->annotationWindow().isVisible())
+        {
+            // 整屏、上次选区、逐屏、窗口与空白画布这几路不立流程标志，只有标注窗可见
+            ongoing << GyanisScribe::Base::uiText("截图或标注还没完成");
+        }
+        if (m_picker->isActive())
+        {
+            ongoing << GyanisScribe::Base::uiText("取色遮罩还开着");
+        }
         if (m_rewind->isPickerVisible())
         {
             ongoing << GyanisScribe::Base::uiText("回溯选择器还开着");
+        } else if (m_rewind->isBusy())
+        {
+            // 选中的帧在解码、或回溯框选还没收场：胶片条是收起的，但这一族仍占着桌面
+            ongoing << GyanisScribe::Base::uiText("回溯截图还没结束");
         }
         if (m_rewind->isClipExportingForTesting())
         {

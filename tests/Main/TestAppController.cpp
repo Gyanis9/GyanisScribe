@@ -889,9 +889,24 @@ namespace GyanisScribe
                 clock.start();
                 while (clock.elapsed() < milliseconds)
                 {
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
+            }
+
+            /// 把还开着的取色遮罩用 Esc 收起并派发掉延迟删除：用例收尾用，免得留给下一格去数
+            static void closeVisibleColorPickers()
+            {
+                for (auto *widget: QApplication::topLevelWidgets())
+                {
+                    auto *candidate = qobject_cast<Gui::ColorPickerOverlay *>(widget);
+                    if (candidate != nullptr && candidate->isVisible())
+                    {
+                        QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+                        QApplication::sendEvent(candidate, &escape);
+                    }
+                }
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
             }
 
             std::filesystem::path                m_root;                                                    ///< 这一格用例自己的临时目录
@@ -4920,6 +4935,182 @@ TEST_F(AppControllerFixture, ColorPickOverlayBlocksOtherCaptureEntriesAndRepeate
     ASSERT_NE(overlay, nullptr) << "取色收场之后截图仍打不开：门禁没复位";
     QKeyEvent escapeCapture{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
     QApplication::sendEvent(overlay, &escapeCapture);
+}
+
+/**
+ * @brief 钉住录屏入口在空闲时也要过桌面占用门禁，停止那一支不受限
+ * @details 截图遮罩 / 取色遮罩 / 贴图内联取色模式占着桌面时再起录会叠窗并把这些遮罩录进成品。
+ *          先证被挡（热键与托盘都试），收场后证仍能起录，再证录屏中按停止不被门禁拦下。
+ */
+TEST_F(AppControllerFixture, RecordingEntryRespectsDesktopBusyButStopStillWorks)
+{
+    m_frameScreenName    = m_realScreenName;
+    m_recordingDirectory = m_root / "videos";
+    m_recordingCountdown = 0;
+    makeController();
+    auto &recording = m_controller->recordingCoordinatorForTesting();
+    auto *region    = m_controller->recordingRegionControllerForTesting();
+    ASSERT_NE(region, nullptr);
+
+    // 取色遮罩占着桌面：Hotkey 与托盘都不能起录
+    m_controller->startColorPick();
+    ASSERT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 1);
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+    EXPECT_FALSE(recording.isRecording()) << "取色遮罩开着时录屏热键仍起了录";
+    EXPECT_FALSE(region->isLayerActive());
+    EXPECT_TRUE(waitUntil([] { return visibleToastText().contains(QStringLiteral("先结束当前截图/录屏/回溯")); }));
+    m_controller->trayControllerForTesting().actionRequested(App::TrayAction::ToggleRecord);
+    EXPECT_FALSE(recording.isRecording()) << "取色遮罩开着时托盘录屏仍起了录";
+    EXPECT_FALSE(region->isLayerActive());
+    for (auto *widget: QApplication::topLevelWidgets())
+    {
+        auto *candidate = qobject_cast<Gui::ColorPickerOverlay *>(widget);
+        if (candidate != nullptr && candidate->isVisible())
+        {
+            QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+            QApplication::sendEvent(candidate, &escape);
+        }
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    ASSERT_TRUE(waitUntil([this] { return m_controller->updateReadinessReasonForTesting().isEmpty(); }, 3000));
+
+    // 框选遮罩占着桌面：同样不能起录
+    auto &capture = m_controller->capture();
+    capture.startInteractive(App::CaptureIntent::Annotate);
+    ASSERT_NE(visibleCaptureOverlay(), nullptr);
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+    EXPECT_FALSE(recording.isRecording()) << "框选遮罩开着时录屏仍起了录";
+    EXPECT_FALSE(region->isLayerActive());
+    {
+        QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(visibleCaptureOverlay(), &escape);
+    }
+    ASSERT_FALSE(capture.isCaptureFlowActive());
+    pumpFor(50);
+
+    // 收场之后同一出口恢复：录屏范围是整屏时同样先铺选区层（之后在层里点开始），证明门禁已复位
+    ASSERT_TRUE(m_settings->setValue(Core::kRecordScope, QStringLiteral("FullScreen")).has_value());
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+    ASSERT_TRUE(region->isOverlayVisibleForTesting()) << "遮罩收场后录屏热键仍铺不出选区层：门禁没复位";
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+    ASSERT_FALSE(region->isOverlayVisibleForTesting()) << "第二按没把选区层收起";
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    pumpFor(50);
+
+    // 录屏中再按同一热键是停止，停止那一支不能被「桌面正忙」挡回（离屏没有可用的真实屏名，起录这一步直接注入）
+    App::RecordingStartRequest request;
+    request.mode       = Core::RecordMode::FullScreen;
+    request.screenName = QString::fromLatin1(kGhostScreenName);
+    const auto started = recording.startRecording(request);
+    ASSERT_TRUE(started.has_value()) << started.error().message;
+    ASSERT_TRUE(recording.isRecording());
+    pumpFor(400);
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
+    ASSERT_FALSE(recording.isRecording()) << "录屏中按同一热键没停下来：停止那一支被门禁拦了";
+    EXPECT_TRUE(waitUntil([&recording] { return recording.isIdle(); }, 15000));
+}
+
+/**
+ * @brief 钉住录屏停止后编码期仍算桌面占用，编码完才放行；就绪检查同时点名标注窗与取色遮罩
+ */
+TEST_F(AppControllerFixture, EncodingRecordingAndUnflaggedOverlaysBlockCapture)
+{
+    m_frameScreenName    = m_realScreenName;
+    m_frameRegion        = QRect{0, 0, kFrameWidth, kFrameHeight};
+    m_recordingDirectory = m_root / "videos";
+    m_recordingCountdown = 0;
+    makeController();
+    const auto wrap = [](const QString &item) { return QStringLiteral("还有未完成的%1。请先保存或结束它们，再继续更新。").arg(item); };
+
+    // 整屏截图开标注窗：不立流程标志，但就绪检查必须认它
+    auto &capture = m_controller->capture();
+    capture.startFullScreen(App::CaptureIntent::Annotate);
+    auto &window = capture.annotationWindow();
+    ASSERT_TRUE(window.isVisible());
+    ASSERT_FALSE(capture.isCaptureFlowActive());
+    EXPECT_EQ(m_controller->updateReadinessReasonForTesting(), wrap(QStringLiteral("截图或标注还没完成")));
+    {
+        QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+        QApplication::sendEvent(&window, &escape);
+    }
+    ASSERT_FALSE(window.isVisible());
+    pumpFor(50);
+    ASSERT_TRUE(m_controller->updateReadinessReasonForTesting().isEmpty());
+
+    // 取色遮罩开着：就绪检查点名它
+    m_controller->startColorPick();
+    ASSERT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 1);
+    EXPECT_EQ(m_controller->updateReadinessReasonForTesting(), wrap(QStringLiteral("取色遮罩还开着")));
+    for (auto *widget: QApplication::topLevelWidgets())
+    {
+        auto *candidate = qobject_cast<Gui::ColorPickerOverlay *>(widget);
+        if (candidate != nullptr && candidate->isVisible())
+        {
+            QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+            QApplication::sendEvent(candidate, &escape);
+        }
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    ASSERT_TRUE(waitUntil([this] { return m_controller->updateReadinessReasonForTesting().isEmpty(); }, 3000));
+
+    // 录屏停止后进入编码：镜像已清成 false，但协调器还没闲，截图/取色一族仍不能放进来
+    auto &recording = m_controller->recordingCoordinatorForTesting();
+    App::RecordingStartRequest request;
+    request.mode       = Core::RecordMode::FullScreen;
+    request.screenName = QString::fromLatin1(kGhostScreenName);
+    ASSERT_TRUE(recording.startRecording(request).has_value());
+    pumpFor(400);
+    recording.toggle();
+    ASSERT_FALSE(recording.isRecording());
+    ASSERT_FALSE(recording.isIdle()) << "停止后编码没在跑，这一格的前提不成立";
+    const int grabsBefore = m_source->screenCalls;
+    m_controller->startColorPick();
+    EXPECT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 0) << "编码期间仍铺出了取色遮罩";
+    EXPECT_TRUE(waitUntil([] { return visibleToastText().contains(QStringLiteral("先结束当前截图/录屏/回溯")); }));
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Capture);
+    EXPECT_EQ(visibleCaptureOverlay(), nullptr) << "编码期间仍铺出了截图遮罩";
+    EXPECT_EQ(m_source->screenCalls, grabsBefore) << "被挡下的取色不该去抓屏";
+    EXPECT_TRUE(waitUntil([&recording] { return recording.isIdle(); }, 15000)) << "这一轮编码没在预算内收尾";
+    m_controller->startColorPick();
+    EXPECT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 1) << "编码收场后取色仍被挡：门禁没复位";
+    closeVisibleColorPickers();
+}
+
+/**
+ * @brief 钉住贴图的标注/裁剪/取色内联模式挡下全屏取色与截图，直到退出该模式
+ */
+TEST_F(AppControllerFixture, PinInlineModeBlocksGlobalColorPickUntilExited)
+{
+    m_frameScreenName = m_realScreenName;
+    m_seedPinLayout   = true;
+    makeController();
+    Gui::PinWindow *pinWindow = nullptr;
+    for (auto *widget: QApplication::topLevelWidgets())
+    {
+        auto *candidate = qobject_cast<Gui::PinWindow *>(widget);
+        if (candidate != nullptr && candidate->isVisible())
+        {
+            pinWindow = candidate;
+            break;
+        }
+    }
+    ASSERT_NE(pinWindow, nullptr) << "预置的贴图没摆回桌面";
+    pinWindow->setColorPickMode(true);
+    ASSERT_TRUE(pinWindow->isColorPickMode());
+
+    const int grabsBefore = m_source->screenCalls;
+    m_controller->startColorPick();
+    EXPECT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 0) << "贴图正在取色时又铺了一层全屏取色遮罩";
+    EXPECT_TRUE(waitUntil([] { return visibleToastText().contains(QStringLiteral("先结束当前截图/录屏/回溯")); }));
+    m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Capture);
+    EXPECT_EQ(visibleCaptureOverlay(), nullptr) << "贴图正在取色时仍铺出了截图遮罩";
+    EXPECT_EQ(m_source->screenCalls, grabsBefore) << "被挡下的全屏取色不该去抓屏";
+    EXPECT_TRUE(pinWindow->isColorPickMode()) << "被挡下时把贴图的取色模式也改了";
+
+    pinWindow->setColorPickMode(false);
+    m_controller->startColorPick();
+    EXPECT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 1) << "贴图退出取色后全屏取色仍被挡：门禁没复位";
+    closeVisibleColorPickers();
 }
 
 } // namespace GyanisScribe

@@ -4548,6 +4548,14 @@
             <translation>Stop step recording or finish the review window first</translation>
         </message>
         <message>
+            <source>取色遮罩还开着</source>
+            <translation>The color picker is still open</translation>
+        </message>
+        <message>
+            <source>回溯截图还没结束</source>
+            <translation>Rewind is still finishing a frame</translation>
+        </message>
+        <message>
             <source>该屏幕已不存在，无法重新截取画面。请将贴图移至仍连接的屏幕后再刷新</source>
             <translation>This screen is gone, so there is nothing to re-capture. Move the pin back onto a screen that is still there, then refresh it</translation>
         </message>
