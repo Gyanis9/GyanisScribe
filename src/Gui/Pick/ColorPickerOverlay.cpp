@@ -38,6 +38,12 @@ namespace GyanisScribe::Gui
         QWidget(parent), m_frame(std::move(frame)), m_screenGeometry(screenGeometry), m_format(format), m_hexCasing(casing), m_magnifierView(view), m_palette(palette),
         m_cursor(QCursor::pos())
     {
+        // 有 parent 时仍要顶成独立窗口：从取色对话框里开时它是 application-modal 对话框的 transient child，
+        // 这样模态锁拦不到遮罩，同时遮罩又是独立全屏顶层窗而不是嵌在对话框里的子控件
+        if (parent != nullptr)
+        {
+            setWindowFlags(windowFlags() | Qt::Window);
+        }
         // 遮罩盖住整块屏幕，坐标一律用屏幕坐标：逻辑坐标与冻帧像素之间靠 Core::framePixelFor 换算
         setGeometry(m_screenGeometry);
         setMouseTracking(true);

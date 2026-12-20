@@ -496,6 +496,10 @@
             <translation>This screen couldn't be captured: {}. Try again.</translation>
         </message>
         <message>
+            <source>屏幕取色拿到了空图：本平台可能不允许直接抓取屏幕</source>
+            <translation>Screen color picking got an empty image: this platform may not allow direct screen capture</translation>
+        </message>
+        <message>
             <source>已从网页获取图片（{}×{}）并贴到屏幕上</source>
             <translation>Fetched this image from the web ({}×{}) and pinned it to the screen</translation>
         </message>

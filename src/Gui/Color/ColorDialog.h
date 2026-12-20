@@ -11,6 +11,7 @@
 
 #include <QColor>
 #include <QDialog>
+#include <QPointer>
 
 #include <vector>
 
@@ -26,6 +27,7 @@ namespace GyanisScribe::Core
 namespace GyanisScribe::Gui
 {
     class Button;
+    class ColorPickerOverlay;
     class ColorField;
     class ColorSwatchGrid;
     class LineEdit;
@@ -98,6 +100,7 @@ namespace GyanisScribe::Gui
         ColorSwatchGrid *m_paletteGrid = nullptr; ///< 常用色
         ColorSwatchGrid *m_recentGrid  = nullptr; ///< 最近使用
         Button          *m_addPaletteButton = nullptr; ///< 加入色板
+        QPointer<ColorPickerOverlay> m_picker; ///< 屏幕取色遮罩；还开着时连点按钮只抬旧窗，不重抓一帧
     };
 
 } // namespace GyanisScribe::Gui

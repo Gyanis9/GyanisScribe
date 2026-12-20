@@ -14,6 +14,7 @@
 #include "Gui/Color/ColorSwatchGrid.h"
 #include "Gui/Controls/Button.h"
 #include "Gui/Controls/LineEdit.h"
+#include "Gui/Controls/MessageDialog.h"
 #include "Gui/Controls/SpinBox.h"
 #include "Gui/Pick/ColorPickerOverlay.h"
 #include "Gui/Theme/CornerStyle.h"
@@ -327,6 +328,12 @@ namespace GyanisScribe::Gui
     void ColorDialog::pickFromScreen()
     {
         // 不嵌事件循环等结果：仓内没有这个先例，遮罩又自带 Esc 与点击两条出口
+        if (m_picker)
+        {
+            m_picker->raise();
+            m_picker->activateWindow();
+            return;
+        }
         QScreen *screen = Core::screenAtGlobalPoint(QCursor::pos());
         if (screen == nullptr)
         {
@@ -334,22 +341,54 @@ namespace GyanisScribe::Gui
         }
         if (screen == nullptr)
         {
+            MessageDialog::inform(this, {.title = uiText("选择标注颜色"), .body = uiText("这台机器上没有可用的屏幕，取色没法开始"), .confirmText = uiText("知道了")});
             return;
         }
         const QImage grabbed = screen->grabWindow(0).toImage();
         if (grabbed.isNull())
         {
             Base::Logger::warning("屏幕取色拿到了空图：本平台可能不允许直接抓取屏幕");
+            MessageDialog::inform(this,
+                                  {.title = uiText("选择标注颜色"),
+                                   .body = uiText("这一屏抓不下来：{}。请重试一次").arg(uiText("屏幕取色拿到了空图：本平台可能不允许直接抓取屏幕")),
+                                   .confirmText = uiText("知道了")});
             return;
         }
-        auto *overlay = new ColorPickerOverlay{Core::frameFromGrabbedImage(grabbed, screen, screen->geometry().size()), screen->geometry(), Core::ColorFormat::Hex,
-                                               Core::HexCasing::Uppercase, Core::MagnifierView::Narrow, activePalette()};
+        // 与热键/托盘那条取色同一套设置：写法、字母档、放大镜视野现读配置，读坏了按默认档继续
+        std::string complaint;
+        const auto  format = Core::colorFormatOrDefault(m_settings.stringValue(Core::kPickFormat, QStringLiteral("Hex")).toStdString(), complaint);
+        if (!complaint.empty())
+        {
+            Base::Logger::warning(std::format("取色写法读不出，按默认继续：{}", complaint));
+        }
+        std::string magnifierComplaint;
+        const auto  magnifierView =
+                Core::magnifierViewOrDefault(m_settings.stringValue(Core::kCaptureMagnifierView, QStringLiteral("narrow")).toStdString(), magnifierComplaint);
+        if (!magnifierComplaint.empty())
+        {
+            Base::Logger::warning(std::format("放大镜视野读不出，按默认继续：{}", magnifierComplaint));
+        }
+        // parent 传对话框：遮罩成了 exec() 的 application-modal 对话框的 transient child，Qt 才不会把它的
+        // 鼠标与键盘拦在模态锁外面（遮罩本身在构造里固定为 Qt::Window 顶层窗）
+        auto *overlay = new ColorPickerOverlay{Core::frameFromGrabbedImage(grabbed, screen, screen->geometry().size()), screen->geometry(), format,
+                                               Core::hexCasingOf(m_settings.boolValue(Core::kPickHexUppercase, true)), magnifierView, activePalette(), this};
+        m_picker = overlay;
         overlay->setRecentColors(m_recent);
         QObject::connect(overlay, &ColorPickerOverlay::colorPicked, this,
                          [this](const QColor &color, const QString &)
                          {
                              // 遮罩盖在对话框上，取完还回到对话框继续调，不直接收场
                              setColor(color, -1);
+                         });
+        // 遮罩收起（取完色、Esc/右键取消或连遮罩一起销毁）之后把焦点还给对话框，继续调色或确定/取消
+        QObject::connect(overlay, &QObject::destroyed, this,
+                         [this]
+                         {
+                             if (isVisible())
+                             {
+                                 raise();
+                                 activateWindow();
+                             }
                          });
         overlay->showFullScreen();
         overlay->raise();

@@ -10,14 +10,20 @@
 #include "Gui/Color/ColorSwatchGrid.h"
 #include "Gui/Controls/Button.h"
 #include "Gui/Controls/SpinBox.h"
+#include "Gui/Pick/ColorPickerOverlay.h"
 
 #include <QApplication>
 #include <QColor>
-#include <QTest>
+#include <QCoreApplication>
+#include <QGuiApplication>
 #include <QLineEdit>
+#include <QPointer>
 #include <QPushButton>
+#include <QScreen>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
 #include <QWidget>
 
 #include <gtest/gtest.h>
@@ -34,6 +40,7 @@ using GyanisScribe::Core::SettingsStore;
 using GyanisScribe::Gui::ColorDialog;
 using GyanisScribe::Gui::ColorField;
 using GyanisScribe::Gui::ColorSwatchGrid;
+using GyanisScribe::Gui::ColorPickerOverlay;
 using GyanisScribe::Gui::SpinBox;
 
 namespace
@@ -48,7 +55,9 @@ namespace
             static int   argumentCount  = 1;
             static char  argumentZero[] = "TestGuiColor";
             static char *arguments[]    = {argumentZero, nullptr};
-            application                 = std::make_unique<QApplication>(argumentCount, arguments);
+            // 屏幕取色要有一块离屏屏可以抓；用例结束前一直用同一套离屏后端
+            qputenv("QT_QPA_PLATFORM", "offscreen");
+            application = std::make_unique<QApplication>(argumentCount, arguments);
         }
 
         static void TearDownTestSuite()
@@ -269,4 +278,67 @@ TEST_F(ColorDialogFixture, SwatchGridsCarryAccessibleNamesAndDialogIsSurface)
         EXPECT_FALSE(grid->accessibleName().isEmpty());
         EXPECT_FALSE(grid->accessibleDescription().isEmpty());
     }
+}
+
+/**
+ * @brief 钉住模态对话框里的屏幕取色：遮罩收得到输入、按取色设置成像、取完焦点回到对话框
+ * @details 标注工具栏用 exec() 打开颜色对话框；遮罩若是没有父的无主窗会被模态锁拦死。
+ *          这里从真实 exec() 里点按钮，再用走平台事件队列的 QWindow 鼠标点击取色，
+ *          才能证明遮罩既是最顶层又挂在对话框的模态树里。同样的设置也决定读数和放大镜。
+ */
+TEST_F(ColorDialogFixture, PickingFromScreenInsideTheModalDialogIsInteractiveAndUsesPickSettings)
+{
+    const auto store = makeStore();
+    ASSERT_TRUE(store->setValue(GyanisScribe::Core::kPickFormat, QStringLiteral("Rgb")).has_value());
+    ASSERT_TRUE(store->setValue(GyanisScribe::Core::kPickHexUppercase, false).has_value());
+    ASSERT_TRUE(store->setValue(GyanisScribe::Core::kCaptureMagnifierView, QStringLiteral("off")).has_value());
+
+    ColorDialog dialog{*store, QColor{1, 2, 3}};
+    QPointer<ColorPickerOverlay> guard;
+    bool sawOverlay    = false;
+    bool settingsTaken = false;
+    bool stacked       = false;
+    QColor expected{};
+    bool pickedOk = false;
+    bool restored = false;
+
+    QTimer::singleShot(0, &dialog, [&] {
+        auto *button = dialog.findChild<QPushButton *>(QStringLiteral("colorPickFromScreen"));
+        if (button == nullptr)
+        {
+            dialog.reject();
+            return;
+        }
+        QTest::mouseClick(button, Qt::LeftButton);
+        auto *overlay = dialog.findChild<ColorPickerOverlay *>();
+        if (overlay == nullptr || !overlay->isVisible())
+        {
+            dialog.reject();
+            return;
+        }
+        sawOverlay = true;
+        settingsTaken = overlay->parent() == &dialog && overlay->isWindow() && overlay->windowHandle() != nullptr
+                        && overlay->windowHandle()->transientParent() == dialog.windowHandle()
+                        && overlay->geometry().size() == QGuiApplication::primaryScreen()->geometry().size()
+                        && overlay->currentText().startsWith(QStringLiteral("rgb(")) && !overlay->isMagnifierVisible();
+
+        QTest::mouseClick(button, Qt::LeftButton);
+        stacked = dialog.findChildren<ColorPickerOverlay *>().size() != 1;
+
+        guard = overlay;
+        const QPoint localPoint{5, 5};
+        expected = overlay->colorAt(overlay->mapToGlobal(localPoint));
+        QTest::mouseClick(overlay->windowHandle(), Qt::LeftButton, Qt::NoModifier, localPoint);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        pickedOk = guard.isNull() && dialog.selectedColor() == expected;
+        restored = dialog.isVisible() && dialog.isActiveWindow();
+        dialog.accept();
+    });
+
+    EXPECT_EQ(dialog.exec(), QDialog::Accepted);
+    EXPECT_TRUE(sawOverlay) << "模态对话框里点屏幕取色没铺出遮罩";
+    EXPECT_TRUE(settingsTaken) << "遮罩没按 kPickFormat/kCaptureMagnifierView 成像或没挂在对话框的模态树上";
+    EXPECT_FALSE(stacked) << "遮罩还开着时再点取色又叠了一扇";
+    EXPECT_TRUE(pickedOk) << "模态对话框下的点击没取到光标处的颜色或遮罩没收掉";
+    EXPECT_TRUE(restored) << "取色收场后颜色对话框没拿回激活";
 }
