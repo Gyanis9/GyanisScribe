@@ -200,6 +200,7 @@ namespace GyanisScribe::Gui
 
     void CaptureService::startInteractiveWithFrame(const Base::CapturedImage &frame)
     {
+        m_cursorOverride.reset();
         closeOverlays();
 
         // 回溯帧记的是抓帧那一刻的屏名与几何：布局改过之后这块画面已经对不上现在的屏幕，
@@ -455,6 +456,8 @@ namespace GyanisScribe::Gui
 
     void CaptureService::cancelInteractive()
     {
+        // 这一轮按 P 翻出来的指针档跟着本轮作废：下一轮从设置重新算起
+        m_cursorOverride.reset();
         const auto hadOverlays = !m_overlays.empty();
         closeOverlays();
         m_holdOverlaysAfterDelivery = false;
@@ -663,6 +666,11 @@ namespace GyanisScribe::Gui
         QObject::connect(hud, &LongCaptureHud::cancelled, this, &CaptureService::cancelLongCapture);
         m_longHud = QPointer<LongCaptureHud>(hud);
         hud->show();
+        // 控制条是顶层置顶窗，不排除就会被后面的抓帧接进长图，在成品里留下一条重复的控制条
+        if (const auto excluded = m_integration.excludeWindowFromCapture(static_cast<quintptr>(hud->winId())); !excluded)
+        {
+            Base::Logger::warning(std::format("长截图控制条没排除在捕获之外，成品里可能留下控制条：{}", excluded.error().message));
+        }
         placeLongHud();
         hud->setReadout(longReadout(true));
 

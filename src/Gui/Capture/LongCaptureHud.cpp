@@ -43,9 +43,21 @@ namespace GyanisScribe::Gui
             }
         }
 
-        // 四个方向都放不下（选区几乎占满整屏）：贴到可用区右下角，至少不会被选区拍进去
-        const QRect fallback{QPoint{available.right() - hudSize.width() + 1, available.bottom() - hudSize.height() + 1}, hudSize};
-        return available.contains(fallback) ? fallback : QRect{available.topLeft(), hudSize};
+        // 四个方向都放不下（选区几乎占满整屏）：退回候选里露在可用区内面积最大的那个。
+        // 候选天然在选区外，宁可让控制条被屏幕边缘裁掉一截，也不能退进选区被接进成品。
+        QRect best{};
+        qsizetype bestArea = -1;
+        for (const auto &corner: candidates)
+        {
+            const QRect placed{corner, hudSize};
+            const qsizetype area = placed.intersected(available).width() * static_cast<qsizetype>(placed.intersected(available).height());
+            if (area > bestArea)
+            {
+                best     = placed;
+                bestArea = area;
+            }
+        }
+        return best;
     }
 
     LongCaptureHud::LongCaptureHud(QWidget *parent) : QWidget(parent)

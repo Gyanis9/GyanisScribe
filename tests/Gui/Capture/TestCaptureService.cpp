@@ -1758,6 +1758,34 @@ TEST_F(CaptureServiceFixture, CursorToggleCanTurnTheCursorOffForOneRound)
 
     EXPECT_TRUE(source.requestedCursorScreens.empty()) << "翻成不含指针之后还去画指针，那一档就成了摆设";
 }
+/**
+ * @brief 钉住取消框选也会丢掉这一轮的指针档
+ * @details 在遮罩里按 P 翻出来的「本轮含指针」只属于当轮：Esc 收场后再走整屏、上次区域那几路，
+ *          必须回到设置值。取消路径若不清，上一轮翻出来的档会跟着下一张成品走，设置页写「不含指针」也拦不住。
+ */
+TEST_F(CaptureServiceFixture, CancelInteractiveDropsTheCursorOverrideOfThatRound)
+{
+    SettingsStore settings(m_iniFile);
+    ASSERT_TRUE(settings.setValue(GyanisScribe::Core::kCaptureIncludeCursor, QVariant(false)).has_value());
+
+    FakeCaptureSource source;
+    source.cursorSprite = makeGreenSprite(QPoint(10, 10));
+
+    CaptureService service(source, settings, *platform);
+    Outcome outcome;
+    wire(service, outcome);
+    service.startInteractive();
+    auto *overlay = findOverlay();
+    ASSERT_NE(overlay, nullptr) << "框选入口没铺出遮罩";
+    service.setCursorIncludedForRound(true);
+    QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::KeyboardModifiers{}};
+    QApplication::sendEvent(overlay, &escape);
+    ASSERT_EQ(outcome.cancellations, 1) << "Esc 没收掉框选这一轮";
+
+    service.captureFullScreen();
+    ASSERT_TRUE(outcome.image.has_value());
+    EXPECT_TRUE(source.requestedCursorScreens.empty()) << "取消框选后上一轮翻出来的指针档还在，下一张整屏截图被它带上了指针";
+}
 
 /**
  * @brief 钉住排除清单真的从悬停候选里拿掉了那几张

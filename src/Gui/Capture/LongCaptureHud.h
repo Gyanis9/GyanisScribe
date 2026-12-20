@@ -37,7 +37,7 @@ namespace GyanisScribe::Gui
          * @param region 正在截的那块区域，全局逻辑坐标
          * @param available 这块屏去掉任务栏的可用区，全局逻辑坐标
          * @param hudSize 控制条自己的尺寸
-         * @return 完整落在 available 内、且贴在选区外侧的矩形；四个方向都放不下时贴着可用区右下角
+         * @return 完整落在 available 内、且贴在选区外侧的矩形；四个方向都放不下时取可见面积最大的候选，宁可被屏幕边缘裁掉也不与 region 相交
          */
         [[nodiscard]] static QRect positionFor(const QRect &region, const QRect &available, const QSize &hudSize);
 

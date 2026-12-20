@@ -72,10 +72,16 @@ TEST_F(LongCaptureHudFixture, HudLandsOutsideTheRegionItMustNotBeSeenIn)
     EXPECT_TRUE(flipped.bottom() < atBottom.top() || flipped.left() > atBottom.right() || flipped.top() > atBottom.bottom()) << "贴到屏底时没躲开选区";
     EXPECT_TRUE(available.contains(flipped)) << "躲开选区时不许跑出这块屏";
 
-    // 选区几乎占满整屏：四个方向都放不下，仍要给出一个可用区内的矩形（宁可靠角也别出屏）
+    // 选区几乎占满整屏：四个方向都放不下，宁可让控制条出屏被裁一截，也绝不压进选区被接进成品
     const QRect almostFull{40, 40, 700, 500};
     const auto  squeezed = LongCaptureHud::positionFor(almostFull, available, hudSize);
-    EXPECT_TRUE(available.contains(squeezed)) << "没地方摆时也该留在屏内";
+    EXPECT_FALSE(squeezed.intersects(almostFull)) << "没地方摆时退进了选区";
+    EXPECT_FALSE(squeezed.intersected(available).isEmpty()) << "出屏裁切也要露在屏内";
+    // 选区就是整屏：四条候选全在屏外，仍不得与选区相交
+    const QRect full = available;
+    const auto  outside = LongCaptureHud::positionFor(full, available, hudSize);
+    EXPECT_FALSE(outside.intersects(full)) << "整屏选中时退进了选区";
+    EXPECT_EQ(outside.size(), hudSize) << "摆位改了控制条尺寸";
 
     // 尺寸给空就不摆：空矩形会让控件塌成一个点，用户连按钮都按不到
     EXPECT_TRUE(LongCaptureHud::positionFor(middle, available, QSize{}).isNull());
