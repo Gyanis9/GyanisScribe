@@ -260,7 +260,9 @@ namespace GyanisScribe::Gui
         if (event->modifiers() == Qt::NoModifier && event->key() >= Qt::Key_1 && event->key() <= Qt::Key_8)
         {
             const auto index = event->key() - Qt::Key_1;
-            if (index >= 0 && static_cast<std::size_t>(index) < m_recent.size())
+            // 屏幕上摆得下几块就只认几块：窄屏裁掉的色块按键也取不到，用户看不见的东西不应被选中
+            const auto shown = Core::recentSwatchRects(m_screenGeometry, static_cast<int>(m_recent.size())).size();
+            if (index >= 0 && static_cast<std::size_t>(index) < shown)
             {
                 deliverColor(m_recent[static_cast<std::size_t>(index)]);
                 return;

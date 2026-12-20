@@ -537,6 +537,41 @@ TEST_F(PickFixture, RecentSwatchesPickTheStoredColorNotThePixelUnderneath)
 }
 
 /**
+ * @brief 钉住窄屏上被裁掉的色块连数字键也取不到
+ * @details 90 宽的屏摆 3 块只画得出第一块（几何由 recentSwatchRects 那一处算）。
+ *          数字键 2、3 若还认清单里的全部条目，用户看不到色块却能被按键取走颜色；
+ *          键位必须按「此刻画得出来的块数」算，未显示的键照旧交回基类、遮罩不关。
+ */
+TEST_F(PickFixture, NarrowScreenNumberKeysOnlyReachDrawnSwatches)
+{
+    const auto frame   = makeFrame({90, 200}, 1.0, {45, 100}, QColor{10, 200, 20});
+    auto       overlay = makeOverlay(frame, {0, 0, 90, 200}, ColorFormat::Hex);
+    overlay->show();
+    ASSERT_TRUE(overlay->isVisible());
+    overlay->setRecentColors({QColor{255, 0, 0}, QColor{0, 0, 255}, QColor{0, 128, 0}});
+
+    auto *pointer = overlay.get();
+    ASSERT_EQ(recentSwatchRects({0, 0, 90, 200}, 3).size(), 1U) << "前提：这块屏只画得出一块色块";
+
+    std::vector<QColor> picked;
+    QObject::connect(pointer, &ColorPickerOverlay::colorPicked, pointer, [&picked](const QColor &color, const QString &) { picked.push_back(color); });
+
+    QKeyEvent second{QEvent::KeyPress, Qt::Key_2, Qt::NoModifier};
+    QApplication::sendEvent(pointer, &second);
+    EXPECT_TRUE(picked.empty()) << "数字键 2 取走了屏幕上没有画出来的第二块色块";
+    EXPECT_TRUE(overlay->isVisible()) << "没认的键不该顺手收掉遮罩";
+
+    QKeyEvent third{QEvent::KeyPress, Qt::Key_3, Qt::NoModifier};
+    QApplication::sendEvent(pointer, &third);
+    EXPECT_TRUE(picked.empty()) << "数字键 3 取走了屏幕上没有画出来的第三块色块";
+
+    QKeyEvent first{QEvent::KeyPress, Qt::Key_1, Qt::NoModifier};
+    QApplication::sendEvent(pointer, &first);
+    ASSERT_EQ(picked.size(), 1U);
+    EXPECT_EQ(picked[0], QColor(255, 0, 0)) << "画出来的第一块按键也应取得到";
+}
+
+/**
  * @brief 钉住遮罩能画出一整屏且不崩
  * @details 放大镜、网格与信息条都在 paintEvent 里现算：坐标算错会画到屏外或直接不出现，
  *          grab() 是能在无界面环境下把这条抓住的最省事判据。
