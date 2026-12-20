@@ -59,7 +59,9 @@ VC++ 运行库随包分发。可执行体导入 `MSVCP140.dll` 与 `VCRUNTIME140
 
 入口按全机建：`InstallDir` 在 `$PROGRAMFILES64` 下，`SetShellVarContext` 默认却是 `current`，只给执行安装的那个用户建快捷方式，同一台机器换个用户登录就找不到入口。安装段因此用 `SetShellVarContext all`，`$SMPROGRAMS` 与 `$DESKTOP` 解析到 `ProgramData` 与 `Public`；卸载段先按全机删一遍，再切回 `current` 删一遍——0.1.0 把入口建在用户目录里，少了这一步会留下指向空目录的入口。安装段同样先按 `current` 清一遍，从那一版升级上来桌面与开始菜单才各只有一个「智录」。
 
-上述测量早先针对更换 OCR 载荷之前的版本；换载荷之后按同一路数复测过：把安装器静默装到 `C:\Program Files\GyanisScribe`（全机入口），把 `PATH` 收窄到只剩 `System32` 后跑 `--selftest`，退出码 0，日志里是「智录 0.1.1 启动」与「文字识别后端 PaddleOCR 就绪」；`ffmpeg.exe -version` 退出码同样 0。随后 `Uninstaller.exe /S` 退出码 0，安装目录、两条注册表键与四条快捷方式全清。这是 0.1.1（当时装完 60 个文件）的实测记录；0.1.2 的包为 59 个文件，安装器已改为按清单卸载并新增路径/进程守卫，新版装—升级—卸流程需按上面的方法重新实跑验收。
+上述测量早先针对更换 OCR 载荷之前的版本；换载荷之后按同一路数复测过：把安装器静默装到 `C:\Program Files\GyanisScribe`（全机入口），把 `PATH` 收窄到只剩 `System32` 后跑 `--selftest`，退出码 0，日志里是「智录 0.1.1 启动」与「文字识别后端 PaddleOCR 就绪」；`ffmpeg.exe -version` 退出码同样 0。随后 `Uninstaller.exe /S` 退出码 0，安装目录、两条注册表键与四条快捷方式全清。这是 0.1.1（当时装完 60 个文件）的实测记录；0.1.2 的包为 59 个文件，安装器已改为按清单卸载并新增路径/进程守卫。
+
+0.1.5（2026-12-20）修复清单读取宏的 EOF 死循环后，在隔离目录 `G:\Applications\Audit015\GyanisScribe`（不与已安装的正式目录共用）用提权静默安装器重跑了装—升—卸：先装 0.1.3（48 个文件，6430 ms，退出码 0），在它的 `install-manifest.txt` 末尾注入两条并建出对应文件；再运行不带 `/D=` 的 0.1.5 安装器 `/S`，7.8 秒后退出码 0，安装位置自动落到注册表记录的隔离目录，主程序版本 0.1.5，manifest 回到 46 行，两条废弃文件与废弃目录被清理，注册表的 `InstallDir`、`DisplayVersion` 与 `InstallLocation` 都指向隔离目录与 0.1.5。隔离安装版收窄 `PATH` 后 `--selftest` 退出码 0，`ffmpeg.exe -version` 退出码 0。正常启动隔离安装版并等 5 秒后运行 `GyanisScribe.exe --quit-for-update`，退出码 0，旧实例在随后的 12 秒等待窗口内自行退出（退出码 0）；再次正常启动它并直接运行 `/S /UPDATE` 安装器，7.5 秒后退出码 0，旧进程消失、新进程由隔离目录的主程序在安装完成后启动。随后结束该测试进程并运行 `Uninstaller.exe /S`，退出码 0，隔离目录、32 位视图的两条注册表键、全机开始菜单目录、公共桌面快捷方式与 `HKCU\...\Run` 值全部清掉。整个过程未改动 `G:\Applications\GyanisScribe` 下的正式安装，测试后已按备份恢复注册表与快捷方式并核对。交互模式的确认框（未保存工作提示、强制结束确认）与安装器内「先 `--quit-for-update` 等待、仍未退再强杀」的交互分支没有做界面点击实测；本轮实测的是单独的 `--quit-for-update` 请求与静默 `/S /UPDATE`（直接结束旧进程并重启）两条路径，取消分支未点过。
 
 当前 `scripts/WindowsPackage.ps1` 部署的是 `ppocr/` 三件模型与 `onnxruntime.dll`（随包清单以该脚本为准）。
 
@@ -73,28 +75,28 @@ VC++ 运行库随包分发。可执行体导入 `MSVCP140.dll` 与 `VCRUNTIME140
 
 ### 当前结果
 
-| 线 | 命令 | 结果 |
-| --- | --- | --- |
-| Windows Release | `scripts\WindowsBuild.bat release` | 本轮未运行（2026-11-14）；条数以最近一次门禁输出为准 |
-| Windows Debug | `scripts\WindowsBuild.bat debug` | 1959 条：1952 通过、4 条环境门控跳过、3 条失败（2026-11-14） |
+0.1.5（2026-12-20）两档各自全量构建（Debug 与 Release，`cmake --build build\<preset> --parallel 16`）后，用 `ctest --test-dir build\<preset> -j1 --timeout 300` 串行跑完，两档结果一致：
 
-三条失败均出自先于 OCR 后端切换的界面改版，与本轮识别后端无关，重跑一次仍然失败：
+| 线 | 结果 |
+| --- | --- |
+| Windows Debug | 2441 条：2434 通过、7 条环境门控跳过、0 条失败；耗时 709.05 秒 |
+| Windows Release | 2441 条：2434 通过、7 条环境门控跳过、0 条失败；耗时 359.21 秒 |
 
-- `ThemeManagerFixture.StyleSheetsAndPalettesAgreeInBothDirections`：`Dark.qss` 注释中的 `#151515` 不在色板中。
-- `CornerControlsFixture`：一条期望次要文字色 `#53534D` 的像素多于 10 个，实际为 0 个；另一条期望顶边为 `borderStrong #4A4F59`，实际取到 `#494E58`。
-
-另有一条悬停取点用例在全量运行时偶发失败，单跑即通过，属于本机真实鼠标的已知偶发。Release 本轮未运行。
+此前 2026-11-14 记录的 3 条失败（`ThemeManagerFixture.StyleSheetsAndPalettesAgreeInBothDirections`、`CornerControlsFixture` 的两条像素断言）已随主题与控件改造消除；那次另有的悬停取点偶发失败也未再出现。桌面类用例串行运行时需要独占前台与抓屏，同时跑别的 GUI 测试或别的窗口抓屏会互相干扰，出现与代码无关的假红；遇到时应在无其它桌面测试同时运行的情况下串行复跑定性，2026-12-20 两档最终一轮都没有失败。
 
 ### 环境门控与跳过项
 
-2026-11-14 本机 Debug 门禁跳过的四条用例均为环境门控：
+2026-12-20 两档门禁跳过的 7 条用例均为环境门控，与上一版基线的 7 条集合相同：
 
 | 跳过的用例 | 跳过原因 |
 | --- | --- |
 | `FfmpegAudioCaptureEndToEnd.CapturesAReadableWavWithARealFfmpeg` | 取声端到端需要一路真实设备；未提供 `GYANISSCRIBE_AUDIO_DEVICE` 时跳过 |
-| `RecordingServiceFixture.Mp4WithAudioRequestedStillWantsFfmpeg` | 钉住「没有 ffmpeg 时」的出路；工作树中存在 `vendor/Ffmpeg/ffmpeg.exe` 时，跳过的正是这一条 |
 | `StepEventSource.RealHooksInstallAndUninstallOnlyWhenGated` | 需要实际安装 Win32 输入钩子；设置 `GYANISSCRIBE_REAL_INPUT_HOOKS=1` 后才运行 |
 | `RewindCaptureGate.P99Under16Ms` | 回溯抓帧 p99 门禁；设置 `GYANISSCRIBE_REWIND_GATE=1` 后才测量 |
+| `FfmpegAudioDevicesEndToEndFixture.ListsThisMachineDevicesWithTheFfmpegThisBuildFinds` | 设备枚举端到端需要真 ffmpeg；未提供 `GYANISSCRIBE_FFMPEG` 时跳过 |
+| `VideoEncoderEndToEndFixture.SelectedEncoderReallyWritesAnMp4` | 编码端到端需要真 ffmpeg；未提供 `GYANISSCRIBE_FFMPEG` 时跳过 |
+| `VideoEncoderEndToEndFixture.GifTwoPassAcceptsTheRationalFrameRate` | GIF 两遍调色板端到端需要真 ffmpeg；未提供 `GYANISSCRIBE_FFMPEG` 时跳过 |
+| `RecordingServiceFixture.Mp4WithAudioRequestedStillWantsFfmpeg` | 钉住「没有 ffmpeg 时」的出路；工作树中存在 `vendor/Ffmpeg/ffmpeg.exe` 时，跳过的正是这一条 |
 
 其余平台能力门控（窗口枚举、真实鼠标穿透、系统指针形状）在本机具备现场，已照常运行并通过。
 
@@ -107,7 +109,7 @@ GYANISSCRIBE_AUDIO_DEVICE=@device_cm_{...}\wave_{...} # 取声端到端（需使
 
 ### 静态门禁
 
-四条不编译源码的静态门禁作为 ctest 用例注册在 `tests/Style/`：缺 Python（可传 `-DPYTHON3_EXECUTABLE=<路径>`）时配置直接失败，不再只发 WARNING。
+五条不编译源码的静态门禁作为 ctest 用例注册在 `tests/Style/`：缺 Python（可传 `-DPYTHON3_EXECUTABLE=<路径>`）时配置直接失败，不再只发 WARNING。
 
 
 | 用例 | 钉住的内容 |
@@ -116,6 +118,7 @@ GYANISSCRIBE_AUDIO_DEVICE=@device_cm_{...}\wave_{...} # 取声端到端（需使
 | `Style.TranslationCatalog` | 源码中每一条走 `uiText` 的文案都必须在 `.ts` 中有非空译文（`uiText("…")` 字面量、表行标签、按位置对齐的档位标签数组三形均计入），否则英文档下会静默显示中文 |
 | `Style.CopyStyle` | 界面文案体例：正式书面语、术语统一、禁止口语词、感叹号与表情符号 |
 | `Style.SourceConventions` | 五项：路径不得按窄串交给第三方库；按枚举分派的开关须覆盖每个值（MSVC 与 GCC 的默认告警均不报告此类漏项）；声明出的信号须有接收方；`src/` 顶层只允许七个模块目录；仓库根顶层目录一律小写（详见脚本头部的五条判据） |
+| `Style.InstallerManifest` | 安装器清单读取宏必须把文件尾收进显式标志，所有 `ReadManifestLine` 调用点据此退出循环；0.1.4 用 NSIS 错误标志传递，宏内指令会把它清掉，升级与卸载死循环（见 `packaging/ManifestFile.nsh`） |
 
 ### clang-tidy
 
@@ -277,7 +280,7 @@ Windows、2560×1440 单屏、dpr 1.0；门禁参数为 `GYANISSCRIBE_REWIND_GAT
 4. 新增功能必须附带用例，`tests/` 的目录结构逐级镜像 `src/`。每条用例须说明其钉住的行为，并且可失败：将实现改回缺陷行为，确认该用例失败后再提交。
 5. 提交信息使用中文说明「为什么」而非「做了什么」，一次提交只讲一件事，格式为约定式提交 `<类型>[(范围)]: <描述>`（类型取 `feat`、`fix`、`refactor`、`perf`、`test`、`docs`、`build`、`chore`）。
 
-规范要点如下（需求原文已迁至仓外 `GyanisScribe-Reports/`；可运行的判据见 `tests/Style/` 四条门禁）：
+规范要点如下（需求原文已迁至仓外 `GyanisScribe-Reports/`；可运行的判据见 `tests/Style/` 五条门禁）：
 
 - 文件与类名使用 PascalCase，接口加 `I` 前缀，函数使用 camelCase，成员加 `m_` 前缀，常量加 `k` 前缀，标识符不使用缩写。
 - 声明处写中文 Doxygen 注释，重写的方法须独立写全；实现体在分支、状态流转、加锁与魔法数字处写中文 `//` 注释。注释只保留「为什么」，不写实现历史，也不写「旧实现如何、现在如何」。
