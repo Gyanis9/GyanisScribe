@@ -832,6 +832,10 @@
             <translation>Rewind buffer paused: %1</translation>
         </message>
         <message>
+            <source>回溯缓冲运行中</source>
+            <translation>Rewind buffer is running</translation>
+        </message>
+        <message>
             <source>回溯缓冲已开启</source>
             <translation>Rewind buffer is on</translation>
         </message>

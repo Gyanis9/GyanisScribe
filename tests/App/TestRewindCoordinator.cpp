@@ -16,6 +16,7 @@
 #include <QColor>
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QLabel>
 #include <QMetaType>
 #include <QMetaObject>
 #include <QScreen>
@@ -633,30 +634,43 @@ TEST_F(RewindCoordinatorFixture, SettingsDisableStopsAndInvalidReloadDoesNotStar
     EXPECT_EQ(source.calls, callsAfterDisable);
 }
 
-TEST_F(RewindCoordinatorFixture, DisableStopsEvenWhenExclusionListIsInvalid)
+TEST_F(RewindCoordinatorFixture, InvalidExclusionListStopsAndClearsBuffer)
 {
     SettingsStore settings(m_iniFile);
     ASSERT_TRUE(settings.setValue(kRewindEnabled, QVariant(true)).has_value());
 
     FakeSource        source;
     FakePlatform      platform;
+    QStringList       messages;
     RewindCoordinator coordinator({source, platform, settings});
+    QObject::connect(&coordinator, &RewindCoordinator::messageForUser, &coordinator, [&messages](const QString &message, ToastKind) { messages.append(message); });
     coordinator.start();
     coordinator.captureTickForTesting();
     QTRY_VERIFY_WITH_TIMEOUT(coordinator.bufferStatsForTesting().sampleCount > 0, 3000);
 
-    // 名单先坏掉：重载会报错但不该停掉已在跑的缓冲
+    // 名单坏掉：旧的排除配置不能继续沿用——那可能正是用户刚排除的敏感窗口
     ASSERT_TRUE(settings.setValue(kRewindExcludeProcesses, QStringLiteral("C:\\Tools\\keepass.exe")).has_value());
-    EXPECT_EQ(coordinator.statusForTesting(), RewindStatus::Buffering);
-    EXPECT_GT(coordinator.bufferStatsForTesting().sampleCount, 0);
-
-    // 关开关必须压过解析失败：先读原始开关，缓冲清空、定时器停下
-    const int callsBeforeDisable = source.calls;
-    ASSERT_TRUE(settings.setValue(kRewindEnabled, QVariant(false)).has_value());
-    EXPECT_EQ(coordinator.statusForTesting(), RewindStatus::Disabled) << "名单坏掉时关开关没生效：缓冲还在抓";
-    EXPECT_EQ(coordinator.bufferStatsForTesting().sampleCount, 0) << "关掉之后旧画面还留在缓冲里";
+    EXPECT_EQ(coordinator.statusForTesting(), RewindStatus::Disabled);
+    EXPECT_EQ(coordinator.bufferStatsForTesting().sampleCount, 0);
+    ASSERT_FALSE(messages.isEmpty());
+    EXPECT_TRUE(messages.back().contains(QStringLiteral("排除名单")));
+    const int callsAfterInvalid = source.calls;
     coordinator.captureTickForTesting();
-    EXPECT_EQ(source.calls, callsBeforeDisable) << "已关闭却仍抓到新帧";
+    EXPECT_EQ(source.calls, callsAfterInvalid) << "名单非法却仍按旧配置抓帧";
+
+    // 名单改对并重新开开关：恢复抓帧
+    ASSERT_TRUE(settings.setValue(kRewindExcludeProcesses, QString{}).has_value());
+    ASSERT_TRUE(settings.setValue(kRewindEnabled, QVariant(true)).has_value());
+    EXPECT_EQ(coordinator.statusForTesting(), RewindStatus::Buffering);
+    QTRY_VERIFY_WITH_TIMEOUT(source.calls > callsAfterInvalid, 3000);
+
+    // 关开关立即停止、清空缓冲
+    ASSERT_TRUE(settings.setValue(kRewindEnabled, QVariant(false)).has_value());
+    EXPECT_EQ(coordinator.statusForTesting(), RewindStatus::Disabled);
+    EXPECT_EQ(coordinator.bufferStatsForTesting().sampleCount, 0) << "关掉之后旧画面还留在缓冲里";
+    const int callsAfterDisable = source.calls;
+    coordinator.captureTickForTesting();
+    EXPECT_EQ(source.calls, callsAfterDisable) << "已关闭却仍抓到新帧";
 }
 
 TEST_F(RewindCoordinatorFixture, EncodeFailurePausesAndResetsPendingFrame)
@@ -1495,3 +1509,99 @@ TEST_F(RewindCoordinatorFixture, ExportRejectsABufferedFrameThatIsNotPngWithoutC
         EXPECT_EQ(duration, 250) << "片段时长取了墙钟差（第二个样本的墙钟被拨快一小时）而不是单调时钟差";
         std::filesystem::remove_all(root, ignored);
     }
+
+TEST_F(RewindCoordinatorFixture, PickerShowsWhyTheBufferWasPausedBeforeOpening)
+
+{
+    SettingsStore settings(m_iniFile);
+    ASSERT_TRUE(settings.setValue(kRewindEnabled, QVariant(true)).has_value());
+    ASSERT_TRUE(settings.setValue(kRewindExcludeProcesses, QStringLiteral("keepass.exe")).has_value());
+
+    FakeSource   source;
+    FakePlatform platform;
+    platform.windows.push_back(ScreenWindow{1, QStringLiteral("Vault"), QStringLiteral("keepass.exe"), QRect(0, 0, 100, 100), QRect(0, 0, 100, 100)});
+    RewindCoordinator coordinator({source, platform, settings});
+    coordinator.start();
+    coordinator.captureTickForTesting();
+    ASSERT_EQ(coordinator.statusForTesting(), RewindStatus::PausedByExclusion);
+
+    coordinator.showPicker();
+    QTRY_VERIFY_WITH_TIMEOUT(findPickerWindow() != nullptr && findPickerWindow()->isVisible(), 3000);
+    auto *status = findPickerWindow()->findChild<QLabel *>(QStringLiteral("rewindStatus"));
+    ASSERT_NE(status, nullptr);
+    EXPECT_TRUE(status->text().contains(QStringLiteral("已暂停"))) << status->text().toStdString();
+    EXPECT_TRUE(status->text().contains(QStringLiteral("排除的程序在前台"))) << "打开前就暂停了，胶片条却只说已暂停：" << status->text().toStdString();
+
+    // 收起选择器回到同一个暂停态；等排除程序离开、恢复抓帧后再打开，界面应写运行中而不是暂停
+    findPickerWindow()->close();
+    ASSERT_EQ(coordinator.statusForTesting(), RewindStatus::PausedByExclusion);
+    platform.windows.clear();
+    QTRY_VERIFY_WITH_TIMEOUT(coordinator.statusForTesting() == RewindStatus::Buffering, 3000);
+    coordinator.showPicker();
+    QTRY_VERIFY_WITH_TIMEOUT(findPickerWindow() != nullptr && findPickerWindow()->isVisible(), 3000);
+    status = findPickerWindow()->findChild<QLabel *>(QStringLiteral("rewindStatus"));
+    ASSERT_NE(status, nullptr);
+    EXPECT_FALSE(status->text().contains(QStringLiteral("已暂停"))) << status->text().toStdString();
+}
+
+TEST_F(RewindCoordinatorFixture, LateDecodedFrameAfterLockIsDropped)
+
+{
+    SettingsStore settings(m_iniFile);
+    ASSERT_TRUE(settings.setValue(kRewindEnabled, QVariant(true)).has_value());
+
+    FakeSource        source;
+    FakePlatform      platform;
+    RewindCoordinator coordinator({source, platform, settings});
+    coordinator.start();
+    source.frameSize = QSize(1920, 1080);
+    coordinator.captureTickForTesting();
+    QTRY_VERIFY_WITH_TIMEOUT(coordinator.bufferStatsForTesting().sampleCount == 1, 3000);
+    coordinator.showPicker();
+    QTRY_VERIFY_WITH_TIMEOUT(findPickerWindow() != nullptr && findPickerWindow()->isVisible(), 3000);
+
+    QSignalSpy chosen(&coordinator, &RewindCoordinator::frameChosen);
+    QStringList messages;
+    QObject::connect(&coordinator, &RewindCoordinator::messageForUser, &coordinator, [&messages](const QString &message, ToastKind) { messages.append(message); });
+    const auto id = coordinator.firstFrameIdForTesting();
+    ASSERT_TRUE(id.has_value());
+    coordinator.chooseFrameForTesting(*id);
+    EXPECT_TRUE(coordinator.isBusy()) << "解码进行中胶片条是收起的，忙碌读数必须仍为真";
+
+    // 解码还没回来就锁屏：缓冲清空、状态 PausedByLock，迟到的旧帧不能把状态拉回回溯框选
+    emit platform.sessionLocked();
+    EXPECT_EQ(coordinator.statusForTesting(), RewindStatus::PausedByLock);
+    QTRY_VERIFY_WITH_TIMEOUT(!coordinator.isBusy(), 5000);
+    EXPECT_EQ(chosen.count(), 0);
+    EXPECT_EQ(coordinator.statusForTesting(), RewindStatus::PausedByLock);
+    EXPECT_TRUE(messages.isEmpty());
+    EXPECT_FALSE(coordinator.isPickerVisible());
+}
+
+TEST_F(RewindCoordinatorFixture, PickerHiddenWhileDecodingButStillBusy)
+
+{
+    SettingsStore settings(m_iniFile);
+    ASSERT_TRUE(settings.setValue(kRewindEnabled, QVariant(true)).has_value());
+
+    FakeSource        source;
+    FakePlatform      platform;
+    RewindCoordinator coordinator({source, platform, settings});
+    coordinator.start();
+    source.frameSize = QSize(1920, 1080);
+    coordinator.captureTickForTesting();
+    QTRY_VERIFY_WITH_TIMEOUT(coordinator.bufferStatsForTesting().sampleCount == 1, 3000);
+    coordinator.showPicker();
+    QTRY_VERIFY_WITH_TIMEOUT(findPickerWindow() != nullptr && findPickerWindow()->isVisible(), 3000);
+
+    QSignalSpy chosen(&coordinator, &RewindCoordinator::frameChosen);
+    const auto id = coordinator.firstFrameIdForTesting();
+    ASSERT_TRUE(id.has_value());
+    coordinator.chooseFrameForTesting(*id);
+    EXPECT_FALSE(coordinator.isPickerVisible());
+    EXPECT_TRUE(coordinator.isBusy());
+    QTRY_VERIFY_WITH_TIMEOUT(chosen.count() == 1, 3000);
+    EXPECT_TRUE(coordinator.isBusy()) << "进入回溯框选后仍占着桌面";
+    coordinator.handleCaptureFlowFinished();
+    EXPECT_FALSE(coordinator.isBusy());
+}

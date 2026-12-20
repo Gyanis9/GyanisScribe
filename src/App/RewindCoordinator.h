@@ -117,6 +117,14 @@ namespace GyanisScribe::App
          */
         [[nodiscard]] bool isPickerVisible() const noexcept;
 
+        /**
+         * @brief 回溯是否正占着桌面：选择器可见、在解码选中帧、或回溯框选还没收场
+         * @return 任一占用成立为 true
+         * @details 解码期间胶片条先收起，单看可见性会把这几百毫秒判成空闲；
+         *          其它入口要挡回时读这一条，而不只是看窗口在不在。
+         */
+        [[nodiscard]] bool isBusy() const noexcept;
+
         /// 用例直接驱动一次抓帧，不等真实定时器
         void captureTickForTesting();
 

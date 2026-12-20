@@ -218,6 +218,8 @@ namespace GyanisScribe::Gui
 
         m_list = new ListWidget{this};
         m_list->setObjectName(QStringLiteral("rewindFilmstrip"));
+        // 列表获焦后会把 [ ] 当成 keyboardSearch 吃掉：让焦点留在选择器窗口上，键位统一走 keyPressEvent
+        m_list->setFocusPolicy(Qt::NoFocus);
         m_list->setViewMode(QListView::IconMode);
         m_list->setFlow(QListView::LeftToRight);
         m_list->setWrapping(false);
@@ -295,7 +297,7 @@ namespace GyanisScribe::Gui
         }
         m_list->setCurrentRow(current);
         refreshRange();
-        m_status->setText(paused ? GyanisScribe::Base::uiText("回溯缓冲已暂停：%1").arg(pauseReason) : GyanisScribe::Base::uiText("回溯缓冲已暂停"));
+        m_status->setText(paused ? GyanisScribe::Base::uiText("回溯缓冲已暂停：%1").arg(pauseReason) : GyanisScribe::Base::uiText("回溯缓冲运行中"));
         setWindowTitle(GyanisScribe::Base::uiText("回溯截图 · %1").arg(screenName));
 
         // 按 8–12 格定宽：宽屏排 12 格，窄屏让出两侧余量，最少也留一格可操作

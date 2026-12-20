@@ -249,9 +249,11 @@ namespace GyanisScribe::App
         const auto config = Core::readRewindConfig(m_dependencies.settings);
         if (!config)
         {
-            // 名单非法时不能悄悄沿用旧配置重开：先让用户改对，再启动
+            // 名单非法时不能悄悄沿用旧配置继续抓：旧名单不再符合用户的新设置，
+            // 画面可能正是用户刚排除的敏感窗口。先停下来并清空缓冲，让用户改对后再手动重开
             Base::Logger::error(std::format("回溯配置重读失败：{}", config.error().message));
             emit messageForUser(QString::fromStdString(config.error().message), Gui::ToastKind::Danger);
+            stop();
             return;
         }
         if (!config->enabled)
@@ -273,6 +275,12 @@ namespace GyanisScribe::App
     {
         // 选择器在首次打开时才建：没建过与建过但收起来都算没摆出来
         return m_picker != nullptr && m_picker->isVisible();
+    }
+
+    bool RewindCoordinator::isBusy() const noexcept
+    {
+        // 框选/标注/交付进行中、选中的帧还在解码、胶片条摆在屏上：任一条都算占着桌面
+        return m_state == State::CaptureFlow || m_decoderWatcher.isRunning() || m_pendingChosenId.has_value() || isPickerVisible();
     }
 
     void RewindCoordinator::captureTickForTesting()
@@ -822,8 +830,11 @@ namespace GyanisScribe::App
             QObject::connect(m_picker.get(), &Gui::RewindPickerWindow::dismissed, this, &RewindCoordinator::handlePickerDismissed);
             QObject::connect(m_picker.get(), &Gui::RewindPickerWindow::clipRequested, this, &RewindCoordinator::exportClip);
         }
+        // 打开前的暂停原因要带到胶片条上（例如排除程序还在前台）：选择器收起时会回到同一个暂停态，
+        // 界面上却写一句『已暂停』会让人以为打开选择器把缓冲暂停了
+        const bool pausedBefore = m_stateBeforePicker == State::PausedByExclusion || m_stateBeforePicker == State::PausedByError || m_stateBeforePicker == State::PausedByLock;
         // 摆放按可用区（避开任务栏），抓帧与样本上的屏矩形仍是整屏
-        m_picker->showFrames(views, m_screenAvailableRect.isEmpty() ? m_screenRect : m_screenAvailableRect, m_screenName, false, {});
+        m_picker->showFrames(views, m_screenAvailableRect.isEmpty() ? m_screenRect : m_screenAvailableRect, m_screenName, pausedBefore, pausedBefore ? m_reasonBeforePicker : QString{});
     }
 
     void RewindCoordinator::chooseFrame(const quint64 id)
@@ -909,8 +920,10 @@ namespace GyanisScribe::App
     {
         const auto decoded = m_decoderWatcher.result();
         const auto id      = std::exchange(m_pendingChosenId, std::nullopt);
-        if (!id.has_value() || m_state == State::Disabled)
+        if (!id.has_value() || (m_state != State::PickerOpen && m_state != State::Buffering))
         {
+            // 解码这几百毫秒里回溯可能已被关闭、锁屏，或框选流程被别的入口接管：
+            // 迟到的旧帧不能把状态改成回溯框选，也不该再弹一次失败的提示
             return;
         }
 
