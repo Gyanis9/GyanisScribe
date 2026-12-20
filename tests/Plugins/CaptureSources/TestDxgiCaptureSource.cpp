@@ -126,6 +126,50 @@ namespace
     };
 
     /**
+     * @brief 制造一次桌面变化并用 0 超时入口等到一张真正来自 DXGI 新帧的图
+     * @details 桌面静止且桌面重复刚打开时，0 超时入口按契约允许交回「首帧未就绪」并回落 Qt，
+     *          这不是 DXGI 坏掉。先让一块最上层的小窗打开并反复换色，给已经打开的重复接口
+     *          送去真实的新画面，再核对 0 超时入口交回的这张图确实推进了 framesFromDxgi()。
+     * @param source 已确认 isUsable() 的抓帧来源
+     * @param screen 要取帧的屏
+     * @param image 收到新帧时写入这一张图
+     * @return 真的从 DXGI 新帧拿到图返回真；反复换色仍拿不到返回假
+     */
+    bool grabFreshDxgiFrameWithZeroTimeout(const DxgiCaptureSource &source, QScreen *screen, QImage &image)
+    {
+        SolidWindow window{QColor(20, 180, 40)};
+        window.setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+        const QRect area = screen->geometry();
+        window.setGeometry(QRect(area.topLeft(), QSize(qMin(320, area.width()), qMin(240, area.height()))));
+        window.show();
+        window.raise();
+        QApplication::processEvents();
+        QThread::msleep(100);
+        QApplication::processEvents();
+
+        // 第一次取帧让重复接口打开；静态桌面这一刻可能还没有新帧，允许它按契约回落
+        (void)source.tryGrabScreen(screen->name());
+        for (int attempt = 0; attempt < 60; ++attempt)
+        {
+            window.setColor(attempt % 2 == 0 ? QColor(180, 40, 20) : QColor(20, 180, 40));
+            QApplication::processEvents();
+            QThread::msleep(30);
+            const int before = source.framesFromDxgi();
+            const auto frame = source.tryGrabScreen(screen->name());
+            if (frame && source.framesFromDxgi() > before)
+            {
+                image = frame->image;
+                window.hide();
+                QApplication::processEvents();
+                return true;
+            }
+        }
+        window.hide();
+        QApplication::processEvents();
+        return false;
+    }
+
+    /**
      * @brief 钉住帧计数的口径：只有把新画面拷进暂存纹理并映射成图才推进，缓存帧不推进
      * @details grabScreenImpl 每次都把抓到的图 convertToFormat 成一份新 QImage，所以不能靠 constBits 指针
      *          判断缓存命中，这里按像素内容比较。observe() 约定：图像内容与上一张相同——桌面静止、
@@ -166,13 +210,17 @@ namespace
         ASSERT_FALSE(warmup->image.isNull());
         ASSERT_GT(source.framesFromDxgi(), 0) << "预热帧不是从 DXGI 新帧来的，计数测试无从量起";
 
-        // 预热若是全黑帧回落来的 Qt 画面，它和接下来第一张真正的 DXGI 新帧内容相同但还没被计数；
-        // 因此基线必须取一张已经走完新帧记账的实时取景画面，不能拿回落帧当基线
+        // 预热若是全黑帧回落来的 Qt 画面，它会种回缓存；之后第一张真正的 DXGI 新帧像素内容
+        // 与它相同，却会推进计数。因此不能把「非空的第一张实时取景画面」当基线：必须先换掉
+        // 窗口颜色逼出一张内容不同的画面，并等到 framesFromDxgi() 真的推进后再定基线。
+        const int countedAfterWarmup = source.framesFromDxgi();
+        window.setColor(QColor(0, 0, 255));
+        QApplication::processEvents();
         QImage baseline;
-        for (int attempt = 0; attempt < 30 && baseline.isNull(); ++attempt)
+        for (int attempt = 0; attempt < 60 && baseline.isNull(); ++attempt)
         {
             const auto first = source.tryGrabScreenNonBlocking(screen->name());
-            if (first)
+            if (first && source.framesFromDxgi() > countedAfterWarmup)
             {
                 baseline = first->image;
                 break;
@@ -180,18 +228,22 @@ namespace
             QThread::msleep(50);
             QApplication::processEvents();
         }
-        ASSERT_FALSE(baseline.isNull()) << "预热的回落后 30 次实时取景取样都拿不到 DXGI 画面";
+        ASSERT_FALSE(baseline.isNull()) << "换成蓝色后 60 次实时取景取样都没有一张真正来自 DXGI 新帧的画面";
         int expected = source.framesFromDxgi();
-        /// 和上一张比：内容没变不许推进读数；内容变了必须恰好推进一次。返回是否换了一张新画面
+        /// 一次取样最多推进一次计数；计数没动时必须还是上一张内容（缓存路），计数动了才算新帧。
+        /// 反过来不成立：桌面重复可以交回一张像素内容与上一张相同的「新帧」（例如系统只重排了合成层），
+        /// 所以内容相同不能证明走了缓存，只能由「计数没动」证明。判定缓存路径要看读数，不看像素。
+        /// 返回这一次取样是否推进了计数。
         const auto observe = [&source, &baseline, &expected](const QImage &image)
         {
             const int count = source.framesFromDxgi();
-            if (image == baseline)
+            EXPECT_GE(count, expected);
+            EXPECT_LE(count, expected + 1) << "一次取样推进了不止一次计数";
+            if (count == expected)
             {
-                EXPECT_EQ(count, expected) << "缓存帧（或仅指针更新）推进了 framesFromDxgi()";
+                EXPECT_EQ(image, baseline) << "读数没动却换了一张画面：新帧没有记账";
                 return false;
             }
-            EXPECT_EQ(count, expected + 1) << "一次真正的新帧应当恰好推进一次计数";
             baseline = image;
             expected = count;
             return true;
@@ -262,11 +314,12 @@ TEST_F(DxgiCaptureSourceFixture, TryGrabScreenReturnsAFrame)
         GTEST_SKIP() << "本机建不起 DXGI 抓帧来源";
     }
 
-    const auto frame = source.tryGrabScreen(QString{});
-    ASSERT_TRUE(frame.has_value()) << frame.error().message;
-    EXPECT_FALSE(frame->image.isNull());
-    EXPECT_GT(frame->image.width(), 0);
-    EXPECT_GT(frame->image.height(), 0);
+    QImage image;
+    ASSERT_TRUE(grabFreshDxgiFrameWithZeroTimeout(source, QGuiApplication::primaryScreen(), image))
+            << "反复制造桌面变化后，0 超时入口仍没拿到过 DXGI 新帧";
+    EXPECT_FALSE(image.isNull());
+    EXPECT_GT(image.width(), 0);
+    EXPECT_GT(image.height(), 0);
     EXPECT_GT(source.framesFromDxgi(), 0) << "这一帧是从 Qt 回落路径拿到的，DXGI 没有真正取到帧";
 }
 
@@ -288,9 +341,10 @@ TEST_F(DxgiCaptureSourceFixture, TryGrabScreenReadout)
         GTEST_SKIP() << "本机建不起 DXGI 抓帧来源";
     }
 
-    const auto warmup = source.tryGrabScreen(QString{});
-    ASSERT_TRUE(warmup.has_value()) << "预热这一帧就没抓到：" << warmup.error().message;
-    ASSERT_FALSE(warmup->image.isNull());
+    QImage warmup;
+    ASSERT_TRUE(grabFreshDxgiFrameWithZeroTimeout(source, QGuiApplication::primaryScreen(), warmup))
+            << "反复制造桌面变化后，预热帧仍不是从 DXGI 新帧来的";
+    ASSERT_FALSE(warmup.isNull());
     ASSERT_GT(source.framesFromDxgi(), 0) << "预热帧来自 Qt 回落，DXGI 读数无从量起";
 
     std::vector<qint64> elapsedUs;
