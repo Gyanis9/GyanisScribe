@@ -29,9 +29,15 @@ if (PYTHON3_EXECUTABLE)
     add_test(NAME Style.CopyStyle
             COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check-copy-style.py
                     --catalog ${CMAKE_SOURCE_DIR}/src/Gui/translations/GyanisScribe_en.ts)
+
+    # 安装器清单读取门禁：ReadManifestLine 必须把 EOF 收进显式标志，调用方据此退出循环。
+    # 0.1.4 用 NSIS 错误标志传 EOF，宏内的 ${IfNot} ${Errors} 会把它清掉，读到文件尾后死循环。
+    add_test(NAME Style.InstallerManifest
+            COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check-installer-manifest.py
+                    --packaging ${CMAKE_SOURCE_DIR}/packaging)
 else ()
     # 没有 Python 就当场配置失败，不再 WARNING 后放行：以前三条 Python 门禁（文案译文对照、
     # 路径窄串/枚举分派约定、文案体例）全部静默缺席，configure 仍然绿。
     # 显式传 -DPYTHON3_EXECUTABLE=<python 路径> 可以指定解释器。
-    message(FATAL_ERROR "没找到 python3/python：Style.TranslationCatalog、Style.SourceConventions、Style.CopyStyle 这三条 Python 门禁无法注册；请安装 Python 3 并加入 PATH，或传 -DPYTHON3_EXECUTABLE=<python 路径>")
+    message(FATAL_ERROR "没找到 python3/python：Style.TranslationCatalog、Style.SourceConventions、Style.CopyStyle、Style.InstallerManifest 这四条 Python 门禁无法注册；请安装 Python 3 并加入 PATH，或传 -DPYTHON3_EXECUTABLE=<python 路径>")
 endif ()

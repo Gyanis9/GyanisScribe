@@ -263,26 +263,7 @@ Var GyanisUpdateFlag
   ${EndIf}
 !macroend
 
-; ---------------------------------------------------------------------------
-; 共享宏：从句柄参数读一行到 $R9 并去掉行尾 CRLF；读完后 $R9 为空串且 Errors 置位。
-; 破坏 $R2。调用方须保证句柄有效。
-; ---------------------------------------------------------------------------
-!macro ReadManifestLine _H
-  StrCpy $R9 ""
-  ClearErrors
-  FileRead ${_H} $R9
-  ${IfNot} ${Errors}
-    ; 去掉行尾 LF，再去掉可能的 CR
-    StrCpy $R2 $R9 1 -1
-    ${If} $R2 == "$\n"
-      StrCpy $R9 $R9 -1
-    ${EndIf}
-    StrCpy $R2 $R9 1 -1
-    ${If} $R2 == "$\r"
-      StrCpy $R9 $R9 -1
-    ${EndIf}
-  ${EndIf}
-!macroend
+!include ManifestFile.nsh
 
 !define MUI_ABORTWARNING
 
@@ -400,7 +381,7 @@ Section "智录主程序" SecMain
       ${IfNot} ${Errors}
         ${Do}
           !insertmacro ReadManifestLine $R1
-          ${If} ${Errors}
+          ${If} $GyanisManifestEof == 1
             ${Break}
           ${EndIf}
           FileWrite $R6 "$R9$\r$\n"
@@ -429,7 +410,7 @@ Section "智录主程序" SecMain
     ${IfNot} ${Errors}
       ${Do}
         !insertmacro ReadManifestLine $R0
-        ${If} ${Errors}
+        ${If} $GyanisManifestEof == 1
           ${Break}
         ${EndIf}
         ${If} $R9 == ""
@@ -445,7 +426,7 @@ Section "智录主程序" SecMain
             StrCpy $R4 "0"
             ${Do}
               !insertmacro ReadManifestLine $R6
-              ${If} ${Errors}
+              ${If} $GyanisManifestEof == 1
                 ${Break}
               ${EndIf}
               ${If} $R9 S== $R1
@@ -470,7 +451,7 @@ Section "智录主程序" SecMain
     ${IfNot} ${Errors}
       ${Do}
         !insertmacro ReadManifestLine $R0
-        ${If} ${Errors}
+        ${If} $GyanisManifestEof == 1
           ${Break}
         ${EndIf}
         ${If} $R9 == ""
@@ -563,7 +544,7 @@ Section "Uninstall"
   ${IfNot} ${Errors}
     ${Do}
       !insertmacro ReadManifestLine $R0
-      ${If} ${Errors}
+      ${If} $GyanisManifestEof == 1
         ${Break}
       ${EndIf}
       ${If} $R9 == ""
@@ -589,7 +570,7 @@ Section "Uninstall"
   ${IfNot} ${Errors}
     ${Do}
       !insertmacro ReadManifestLine $R0
-      ${If} ${Errors}
+      ${If} $GyanisManifestEof == 1
         ${Break}
       ${EndIf}
       ${If} $R9 == ""
