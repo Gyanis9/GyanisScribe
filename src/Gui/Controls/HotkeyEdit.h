@@ -92,7 +92,8 @@ namespace GyanisScribe::Gui
         /**
          * @brief 校验并写入一个组合
          * @param combination 待写入的组合
-         * @return 成功返回空载荷；不合格时返回原因且不写配置，显示回到绑定值（原因由调用点记日志）
+         * @return 成功返回空载荷；不合格时返回原因且不写配置，显示回到绑定值；
+         *         存储写入失败时同样不动绑定值，并在框里提示「写入失败」（原因由调用点记日志）
          */
         [[nodiscard]] Base::Expected<void> applyCombination(const Core::HotkeyCombination &combination);
 

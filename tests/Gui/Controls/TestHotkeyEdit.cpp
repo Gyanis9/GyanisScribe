@@ -1,5 +1,6 @@
 #include "Gui/Controls/HotkeyEdit.h"
 
+#include "Base/Text.h"
 #include "Core/Settings/SettingsKeys.h"
 #include "Core/Settings/SettingsStore.h"
 #include "Gui/Controls/SurfaceWidget.h"
@@ -15,6 +16,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QScopeGuard>
 #include <QThread>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -521,4 +523,80 @@ TEST_F(HotkeyEditFixture, RebindingStopsFollowingThePreviousKey)
     ASSERT_TRUE(m_store->setValue(secondKey, QStringLiteral("Ctrl+Alt+G")).has_value());
     QCoreApplication::processEvents();
     EXPECT_EQ(display->text(), QStringLiteral("Ctrl+Alt+G")) << "改绑后不再跟随新项的变化";
+}
+
+namespace
+{
+    /// 只拦写入的配置后端：读取仍走真实 INI，用来钉住录制失败时显示提示且旧绑定不被改写
+    class FailingHotkeySettingsStore final : public GyanisScribe::Core::SettingsStore
+    {
+    public:
+        using SettingsStore::SettingsStore;
+
+        [[nodiscard]] GyanisScribe::Base::Expected<void> setValue(const std::string_view key, const QVariant &value) override
+        {
+            if (failWrites)
+            {
+                ++rejected;
+                return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::FileWriteFailed, message.toStdString()});
+            }
+            return SettingsStore::setValue(key, value);
+        }
+
+        bool    failWrites = false;
+        int     rejected   = 0;
+        QString message    = QStringLiteral("配置项写不进去：磁盘只读（测试注入）");
+    };
+} // namespace
+
+/**
+ * @brief 钉住录制提交写入失败时框里给出「写入失败」提示，且配置与录制态都回到旧值
+ * @details 写入失败若只记日志并恢复旧组合，用户会以为这次录制被拒；显示失败提示才看得到原因。
+ */
+TEST_F(HotkeyEditFixture, FailedRecordingWriteShowsPromptAndKeepsOldBinding)
+{
+    const auto iniPath = std::filesystem::temp_directory_path() / "GyanisScribe-HotkeyEdit-record-write-failure.ini";
+    std::error_code ignored;
+    std::filesystem::remove(iniPath, ignored);
+    const auto cleanup = qScopeGuard([&iniPath, &ignored] { std::filesystem::remove(iniPath, ignored); });
+    FailingHotkeySettingsStore store{iniPath};
+    const auto key = GyanisScribe::Core::kHotkeyCapture;
+    ASSERT_TRUE(store.setValue(key, QStringLiteral("Ctrl+Alt+A")).has_value());
+
+    QWidget container;
+    auto *layout = new QVBoxLayout{&container};
+    auto *edit   = new HotkeyEdit{store, &container};
+    layout->addWidget(edit);
+    container.show();
+    ASSERT_TRUE(activateAndWait(container)) << "窗口没能拿到活动状态，焦点判据没有落点";
+    edit->bindTo(key, QStringLiteral("截图"), QStringLiteral("Ctrl+Alt+B"), HotkeyEditScope::Global);
+    auto *display = edit->findChild<QLabel *>(QStringLiteral("hotkeyDisplay"));
+    ASSERT_NE(display, nullptr) << "录制框里没有显示组合的那一格";
+    ASSERT_EQ(display->text(), QStringLiteral("Ctrl+Alt+A"));
+
+    store.failWrites = true;
+    ASSERT_TRUE(focusAndWait(*edit)) << "焦点没落到录制框，按键判据没有落点";
+    QMouseEvent press{QEvent::MouseButtonPress, QPointF{5, 5}, QPointF{5, 5}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QCoreApplication::sendEvent(edit, &press);
+    ASSERT_TRUE(display->property("recording").toBool()) << "点一下没有进入录制态，判据没有落点";
+
+    QKeyEvent record{QEvent::KeyPress, Qt::Key_D, Qt::ControlModifier | Qt::AltModifier};
+    QCoreApplication::sendEvent(edit, &record);
+    QCoreApplication::processEvents();
+
+    EXPECT_EQ(store.rejected, 1) << "录制提交没有尝试写入，判据没有落点";
+    EXPECT_EQ(store.stringValue(key, QStringLiteral("missing")), QStringLiteral("Ctrl+Alt+A")) << "写入失败却改动了旧绑定";
+    EXPECT_FALSE(display->property("recording").toBool()) << "写入失败后仍留在录制态";
+    EXPECT_EQ(display->text(), GyanisScribe::Base::uiText("写入失败")) << "写入失败只恢复旧值，没有告诉用户没写成";
+
+    // 配置现值没变：下一次进入录制前失焦，显示必须回到旧绑定而不是停在失败提示上
+    edit->clearFocus();
+    QCoreApplication::processEvents();
+    EXPECT_EQ(display->text(), GyanisScribe::Base::uiText("写入失败")) << "静息态不应被失焦改掉";
+    QMouseEvent pressAgain{QEvent::MouseButtonPress, QPointF{5, 5}, QPointF{5, 5}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QCoreApplication::sendEvent(edit, &pressAgain);
+    QKeyEvent escape{QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier};
+    QCoreApplication::sendEvent(edit, &escape);
+    QCoreApplication::processEvents();
+    EXPECT_EQ(display->text(), QStringLiteral("Ctrl+Alt+A")) << "取消后没有回到配置里的旧绑定";
 }

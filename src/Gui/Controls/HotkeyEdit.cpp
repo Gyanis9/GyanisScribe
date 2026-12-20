@@ -141,8 +141,9 @@ namespace GyanisScribe::Gui
         const auto text = combination.toText();
         if (auto written = m_settings.setValue(m_key, text); !written)
         {
-            // 写不进去同样回到绑定值：框里留着「写入失败」或那颗新组合，都会让人以为这一项已经改了
+            // 写不进去回到配置现值，并明确告诉用户没写成：只记日志时框里恢复成旧组合，看上去像是这次录制被拒
             cancelRecording();
+            showPrompt(GyanisScribe::Base::uiText("写入失败"));
             return written;
         }
         // setValue 同步发 valueChanged：管理器登记失败会把旧组合写回配置，监听器已经先把显示改成它。
