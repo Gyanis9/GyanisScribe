@@ -227,8 +227,8 @@ namespace GyanisScribe::Main
          */
         void startCommandLineCapture(const GyanisScribe::App::CommandLineRequest &request);
 
-        /// 命令行 `--pick` 的入口：取色这一族在 `PickCoordinator` 里，这里只转发
-        void startColorPick();
+        /// 命令行 `--pick`、热键与托盘共用的入口：失败时返回已写给用户的成品原因，成功表示遮罩已打开
+        [[nodiscard]] GyanisScribe::Base::Expected<void> startColorPick();
 
         /**
          * @brief 从记忆库的导入入口选定目录之后走的同一条路

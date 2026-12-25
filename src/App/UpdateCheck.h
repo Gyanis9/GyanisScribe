@@ -208,10 +208,10 @@ namespace GyanisScribe::App
         /// 收到更多字节：received 为累计已写盘字节数，total 为清单里的大小
         void progress(qint64 received, qint64 total);
 
-        /// 下载、大小与 SHA-256 全部通过并把临时文件改名成最终文件之后发出
+        /// 下载、大小与 SHA-256 全部通过并原子替换最终文件之后发出
         void finished(const QString &installerPath);
 
-        /// 下载或校验失败：正文是中文原因与下一步做法，发出前已清掉 .part
+        /// 下载、校验或替换失败：正文是中文原因与下一步做法；替换失败时保留已验证的 .part
         void failed(const QString &message);
 
         /// 用户取消或析构中止了下载：.part 已清理
@@ -220,10 +220,10 @@ namespace GyanisScribe::App
     private:
         /// 把刚读到的字节写盘并计入哈希，同时发出累计进度；写盘失败时中止并清理
         void appendData(const QByteArray &data);
-        /// 回应结束：读尾、校验、改名或清理失败，再通知界面
+        /// 回应结束：读尾、校验、替换或清理失败，再通知界面
         void finishReply(QNetworkReply *reply);
-        /// 关文件、清哈希、删临时文件并清空在飞的下载状态
-        void discardPartial();
+        /// 关文件、清哈希、清空在飞的下载状态；未保留时删掉临时文件
+        void discardPartial(bool keepVerifiedPart = false);
 
         QNetworkAccessManager        *m_network = nullptr; ///< 网络入口；不拥有
         QPointer<QNetworkReply>       m_reply;            ///< 正在飞的那一条

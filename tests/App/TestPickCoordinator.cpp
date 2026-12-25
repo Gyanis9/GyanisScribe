@@ -54,6 +54,11 @@ namespace
         {
             ++calls;
             lastScreenName = screenName;
+            if (failNext)
+            {
+                failNext = false;
+                return std::unexpected(Error{ErrorCode::ScreenUnavailable, "测试替身：这一屏此刻抓不下来"});
+            }
             CapturedImage captured;
             captured.image = QImage{QSize(64, 48), QImage::Format_ARGB32_Premultiplied};
             captured.image.fill(QColor(12, 200, 34));
@@ -72,6 +77,7 @@ namespace
 
         mutable int     calls = 0;
         mutable QString lastScreenName;
+        mutable bool    failNext = false;
     };
 
     /// 顶层层里数得出来的取色遮罩个数：叠了几层一眼可见
@@ -145,15 +151,15 @@ TEST_F(PickCoordinatorFixture, StartWhileOverlayVisibleDoesNotStackASecondOverla
     FakeCapture capture;
     PickCoordinator coordinator{*m_settings, *m_theme, capture};
 
-    coordinator.start();
+    ASSERT_TRUE(coordinator.start().has_value());
     ASSERT_EQ(pickerCount(), 1) << "第一次 start() 应只摆出一层取色遮罩";
     ASSERT_EQ(capture.calls, 1);
 
-    coordinator.start();
+    EXPECT_TRUE(coordinator.start().has_value());
     EXPECT_EQ(pickerCount(), 1) << "遮罩还在时再 start() 不该再叠一层";
     EXPECT_EQ(capture.calls, 1) << "遮罩还在时不该再抓一帧";
 
-    coordinator.start();
+    EXPECT_TRUE(coordinator.start().has_value());
     EXPECT_EQ(pickerCount(), 1);
     EXPECT_EQ(capture.calls, 1);
 }
@@ -168,7 +174,7 @@ TEST_F(PickCoordinatorFixture, StartAfterCloseRebuildsInsteadOfRaisingAHiddenOve
     FakeCapture capture;
     PickCoordinator coordinator{*m_settings, *m_theme, capture};
 
-    coordinator.start();
+    ASSERT_TRUE(coordinator.start().has_value());
     ASSERT_EQ(pickerCount(), 1);
     ASSERT_EQ(capture.calls, 1);
     ASSERT_TRUE(coordinator.isActive());
@@ -187,7 +193,7 @@ TEST_F(PickCoordinatorFixture, StartAfterCloseRebuildsInsteadOfRaisingAHiddenOve
     EXPECT_FALSE(coordinator.isActive()) << "遮罩已经关掉（只剩 deleteLater 在队列里），isActive() 还报有";
     ASSERT_FALSE(oldOverlay.isNull()) << "前提：close() 只是排了 deleteLater，对象此刻还在";
 
-    coordinator.start();
+    ASSERT_TRUE(coordinator.start().has_value());
     EXPECT_EQ(capture.calls, 2) << "上一张遮罩已关时再取色必须重抓一帧，而不是 raise 一张隐藏窗";
     QPointer<ColorPickerOverlay> fresh;
     for (auto *widget: QApplication::topLevelWidgets())
@@ -207,4 +213,32 @@ TEST_F(PickCoordinatorFixture, StartAfterCloseRebuildsInsteadOfRaisingAHiddenOve
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     EXPECT_TRUE(oldOverlay.isNull());
     EXPECT_EQ(pickerCount(), 1);
+}
+
+/**
+ * @brief 钉住抓屏失败会返回可展示的原因而不是成功：调用方不该在遮罩没开时进入事件循环，
+ *        并保留给热键/托盘用户的气泡文案；之后同一协调器仍可正常开始
+ */
+TEST_F(PickCoordinatorFixture, GrabFailureReportsWhyNoOverlayOpened)
+{
+    FakeCapture capture;
+    PickCoordinator coordinator{*m_settings, *m_theme, capture};
+    QString message;
+    QObject::connect(&coordinator, &PickCoordinator::messageForUser, &coordinator, [&](const QString &text, GyanisScribe::Gui::ToastKind) { message = text; });
+    capture.failNext = true;
+
+    const auto failed = coordinator.start();
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error().code, ErrorCode::ScreenUnavailable);
+    EXPECT_TRUE(message.contains(QString::fromUtf8(failed.error().message.c_str()))) << message.toStdString();
+    EXPECT_NE(failed.error().message.find("测试替身：这一屏此刻抓不下来"), std::string::npos);
+    EXPECT_EQ(pickerCount(), 0);
+    EXPECT_FALSE(coordinator.isActive());
+    EXPECT_EQ(capture.calls, 1);
+
+    const auto started = coordinator.start();
+    EXPECT_TRUE(started.has_value());
+    EXPECT_EQ(pickerCount(), 1);
+    EXPECT_EQ(capture.calls, 2);
+    EXPECT_TRUE(coordinator.isActive());
 }

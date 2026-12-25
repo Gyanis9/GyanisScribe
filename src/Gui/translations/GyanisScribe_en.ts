@@ -496,6 +496,26 @@
             <translation>This screen couldn't be captured: {}. Try again.</translation>
         </message>
         <message>
+            <source>还没有建立步骤临时目录，无法读取截图缩略图。请先开始记录再查看步骤</source>
+            <translation>The temporary step folder has not been created yet, so the screenshot thumbnail cannot be read. Start recording before viewing the steps.</translation>
+        </message>
+        <message>
+            <source>步骤截图读不出来：{}。请保留临时目录并重试，或从审核窗移除这一步。</source>
+            <translation>The step screenshot could not be read: {}. Keep the temporary folder and try again, or remove this step from the review window.</translation>
+        </message>
+        <message>
+            <source>未提供原因</source>
+            <translation>No reason provided.</translation>
+        </message>
+        <message>
+            <source>生成录屏文件时编码意外失败：{}。请重试；若仍失败，请保留日志供排查</source>
+            <translation>Encoding the recording failed unexpectedly: {}. Try again; if it still fails, keep the logs for troubleshooting.</translation>
+        </message>
+        <message>
+            <source>生成录屏文件时编码意外失败。请重试；若仍失败，请保留日志供排查</source>
+            <translation>Encoding the recording failed unexpectedly. Try again; if it still fails, keep the logs for troubleshooting.</translation>
+        </message>
+        <message>
             <source>屏幕取色拿到了空图：本平台可能不允许直接抓取屏幕</source>
             <translation>Screen color picking got an empty image: this platform may not allow direct screen capture</translation>
         </message>
@@ -6374,6 +6394,10 @@
         <message>
             <source>无法保存更新包：{}</source>
             <translation>Cannot save the update package: {}</translation>
+        </message>
+        <message>
+            <source>无法保存更新包（{}）：旧安装包未改动，新包已保留在 {}。请重试，或手动运行保留的安装包</source>
+            <translation>Cannot save the update package ({}): the old installer is unchanged and the new one is kept at {}. Try again or run the kept installer manually.</translation>
         </message>
         <message>
             <source>现在退出以更新？</source>

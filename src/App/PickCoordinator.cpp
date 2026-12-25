@@ -69,14 +69,14 @@ namespace GyanisScribe::App
         emit messageForUser(GyanisScribe::Base::uiText("已复制颜色 ") + text, GyanisScribe::Gui::ToastKind::Success);
     }
 
-    void PickCoordinator::start()
+    GyanisScribe::Base::Expected<void> PickCoordinator::start()
     {
         // 取色遮罩已经开着就只把它抬回前台：再抓一帧会覆盖旧指针，旧窗没有父对象也不会自己销毁
         if (m_picker && m_picker->isVisible())
         {
             m_picker->raise();
             m_picker->activateWindow();
-            return;
+            return {};
         }
 
         auto *screen = QGuiApplication::screenAt(QCursor::pos());
@@ -87,7 +87,8 @@ namespace GyanisScribe::App
         if (screen == nullptr)
         {
             emit messageForUser(GyanisScribe::Base::uiText("这台机器上没有可用的屏幕，取色没法开始"), GyanisScribe::Gui::ToastKind::Danger);
-            return;
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::ScreenUnavailable,
+                                                             GyanisScribe::Base::uiTextUtf8("这台机器上没有可用的屏幕，取色没法开始")});
         }
 
         const auto frame = m_captureSource.grabScreen(screen->name());
@@ -95,7 +96,8 @@ namespace GyanisScribe::App
         {
             emit messageForUser(QString::fromUtf8(GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("这一屏抓不下来：{}。请重试一次"), frame.error().message).c_str()),
                                 GyanisScribe::Gui::ToastKind::Danger);
-            return;
+            return std::unexpected(GyanisScribe::Base::Error{frame.error().code,
+                                                             GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("这一屏抓不下来：{}。请重试一次"), frame.error().message)});
         }
 
         // 写法读坏了不拦取色：按默认写法继续，并把这一条告诉用户，免得他复制到的格式莫名其妙变了
@@ -129,6 +131,7 @@ namespace GyanisScribe::App
         m_picker->showFullScreen();
         m_picker->raise();
         m_picker->activateWindow();
+        return {};
     }
 
     bool PickCoordinator::isActive() const

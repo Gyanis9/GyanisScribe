@@ -394,6 +394,12 @@ namespace GyanisScribe
                 return std::unexpected(Base::Error{Base::ErrorCode::PlatformUnsupported, "替身不演开机启动这一项"});
             }
 
+            [[nodiscard]] Base::Expected<void> excludeWindowFromCapture(const quintptr windowHandle) const override
+            {
+                static_cast<void>(windowHandle);
+                return {};
+            }
+
             [[nodiscard]] Base::Expected<std::vector<Platform::ScreenWindow>> screenWindows() const override
             {
                 return std::unexpected(Base::Error{Base::ErrorCode::PlatformUnsupported, "替身不演窗口清单这一项"});
@@ -3014,7 +3020,7 @@ namespace GyanisScribe
         m_frameScreenName = m_realScreenName;
         ASSERT_EQ(countTopLevelWindows<GyanisScribe::Gui::ColorPickerOverlay>(), 0) << "开局就不该有取色遮罩";
 
-        m_controller->startColorPick();
+        EXPECT_TRUE(m_controller->startColorPick().has_value());
         EXPECT_EQ(countTopLevelWindows<GyanisScribe::Gui::ColorPickerOverlay>(), 1) << "取色入口没铺出遮罩：协调器那条线断了";
         // 收场：同一进程里后面的用例还要从「没有遮罩」起算
         for (auto *widget: QApplication::topLevelWidgets())
@@ -4896,18 +4902,18 @@ TEST_F(AppControllerFixture, ColorPickOverlayBlocksOtherCaptureEntriesAndRepeate
     makeController();
     auto &recording = m_controller->recordingCoordinatorForTesting();
     recording.recordingStatusChanged(5, false);
-    m_controller->startColorPick();
+    EXPECT_FALSE(m_controller->startColorPick().has_value());
     EXPECT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 0) << "录屏在跑时命令行入口仍铺出了取色遮罩";
     EXPECT_TRUE(waitUntil([] { return visibleToastText().contains(QStringLiteral("先结束当前截图/录屏/回溯")); }));
     recording.recordingStatusChanged(-1, false);
 
-    m_controller->startColorPick();
+    ASSERT_TRUE(m_controller->startColorPick().has_value());
     ASSERT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 1) << "取色遮罩没铺出来";
     const int grabs = m_source->screenCalls;
     EXPECT_GT(grabs, 0);
 
     m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Pick);
-    m_controller->startColorPick();
+    EXPECT_TRUE(m_controller->startColorPick().has_value());
     m_controller->trayControllerForTesting().actionRequested(App::TrayAction::PickColor);
     EXPECT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 1) << "遮罩开着时重复取色又叠了一扇";
     EXPECT_EQ(m_source->screenCalls, grabs) << "重复取色又抓了一次屏";
@@ -4953,7 +4959,7 @@ TEST_F(AppControllerFixture, RecordingEntryRespectsDesktopBusyButStopStillWorks)
     ASSERT_NE(region, nullptr);
 
     // 取色遮罩占着桌面：Hotkey 与托盘都不能起录
-    m_controller->startColorPick();
+    ASSERT_TRUE(m_controller->startColorPick().has_value());
     ASSERT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 1);
     m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Record);
     EXPECT_FALSE(recording.isRecording()) << "取色遮罩开着时录屏热键仍起了录";
@@ -5038,7 +5044,7 @@ TEST_F(AppControllerFixture, EncodingRecordingAndUnflaggedOverlaysBlockCapture)
     ASSERT_TRUE(m_controller->updateReadinessReasonForTesting().isEmpty());
 
     // 取色遮罩开着：就绪检查点名它
-    m_controller->startColorPick();
+    ASSERT_TRUE(m_controller->startColorPick().has_value());
     ASSERT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 1);
     EXPECT_EQ(m_controller->updateReadinessReasonForTesting(), wrap(QStringLiteral("取色遮罩还开着")));
     for (auto *widget: QApplication::topLevelWidgets())
@@ -5064,14 +5070,14 @@ TEST_F(AppControllerFixture, EncodingRecordingAndUnflaggedOverlaysBlockCapture)
     ASSERT_FALSE(recording.isRecording());
     ASSERT_FALSE(recording.isIdle()) << "停止后编码没在跑，这一格的前提不成立";
     const int grabsBefore = m_source->screenCalls;
-    m_controller->startColorPick();
+    EXPECT_FALSE(m_controller->startColorPick().has_value());
     EXPECT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 0) << "编码期间仍铺出了取色遮罩";
     EXPECT_TRUE(waitUntil([] { return visibleToastText().contains(QStringLiteral("先结束当前截图/录屏/回溯")); }));
     m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Capture);
     EXPECT_EQ(visibleCaptureOverlay(), nullptr) << "编码期间仍铺出了截图遮罩";
     EXPECT_EQ(m_source->screenCalls, grabsBefore) << "被挡下的取色不该去抓屏";
     EXPECT_TRUE(waitUntil([&recording] { return recording.isIdle(); }, 15000)) << "这一轮编码没在预算内收尾";
-    m_controller->startColorPick();
+    ASSERT_TRUE(m_controller->startColorPick().has_value());
     EXPECT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 1) << "编码收场后取色仍被挡：门禁没复位";
     closeVisibleColorPickers();
 }
@@ -5099,7 +5105,7 @@ TEST_F(AppControllerFixture, PinInlineModeBlocksGlobalColorPickUntilExited)
     ASSERT_TRUE(pinWindow->isColorPickMode());
 
     const int grabsBefore = m_source->screenCalls;
-    m_controller->startColorPick();
+    EXPECT_FALSE(m_controller->startColorPick().has_value());
     EXPECT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 0) << "贴图正在取色时又铺了一层全屏取色遮罩";
     EXPECT_TRUE(waitUntil([] { return visibleToastText().contains(QStringLiteral("先结束当前截图/录屏/回溯")); }));
     m_controller->handleHotkeyActionForTesting(Core::HotkeyAction::Capture);
@@ -5108,7 +5114,7 @@ TEST_F(AppControllerFixture, PinInlineModeBlocksGlobalColorPickUntilExited)
     EXPECT_TRUE(pinWindow->isColorPickMode()) << "被挡下时把贴图的取色模式也改了";
 
     pinWindow->setColorPickMode(false);
-    m_controller->startColorPick();
+    ASSERT_TRUE(m_controller->startColorPick().has_value());
     EXPECT_EQ(countTopLevelWindows<Gui::ColorPickerOverlay>(), 1) << "贴图退出取色后全屏取色仍被挡：门禁没复位";
     closeVisibleColorPickers();
 }

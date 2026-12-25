@@ -17,6 +17,7 @@
 #include <QObject>
 #include <QPointer>
 
+#include <expected>
 #include <vector>
 
 namespace GyanisScribe::Core
@@ -60,7 +61,7 @@ namespace GyanisScribe::App
          *          实时抓屏会让鼠标一停画面就变，颜色也就抄不准。
          *          遮罩已经在时只把它抬回前台，不再抓第二帧，也不覆盖已有指针。
          */
-        void start();
+        [[nodiscard]] GyanisScribe::Base::Expected<void> start();
 
         /**
          * @brief 取色遮罩是否正在屏幕上

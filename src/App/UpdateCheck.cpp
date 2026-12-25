@@ -4,6 +4,16 @@
 #include "Base/Paths.h"
 #include "Base/Text.h"
 
+#if defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include <QCryptographicHash>
 #include <QFile>
 #include <QJsonArray>
@@ -29,6 +39,22 @@ namespace GyanisScribe::App
 {
     namespace
     {
+        /// 用同目录的一次替换保存安装包：失败时旧包原样保留，新包也还在临时路径
+        [[nodiscard]] std::error_code replaceInstaller(const std::filesystem::path &source, const std::filesystem::path &target)
+        {
+#if defined(Q_OS_WIN)
+            if (::MoveFileExW(source.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE)
+            {
+                return {};
+            }
+            return std::error_code{static_cast<int>(::GetLastError()), std::system_category()};
+#else
+            std::error_code error;
+            std::filesystem::rename(source, target, error);
+            return error;
+#endif
+        }
+
         /// 把网络错误枚举换成可读名：文案里塞一个数字用户没法照做
         [[nodiscard]] QString errorStringOf(const QNetworkReply::NetworkError error)
         {
@@ -532,16 +558,15 @@ namespace GyanisScribe::App
         }
 
         const auto finalPath = m_finalPath;
-        std::error_code ignored;
-        std::filesystem::remove(finalPath, ignored);
-        std::error_code renameError;
-        std::filesystem::rename(m_partPath, finalPath, renameError);
-        if (renameError)
+        const auto partPath  = m_partPath;
+        const auto replaceError = replaceInstaller(partPath, finalPath);
+        if (replaceError)
         {
             m_reply = nullptr;
-            discardPartial();
+            // 旧包可能正被占用或没有替换权限：保留新包给用户手动安装，不把两边一起清掉
+            discardPartial(true);
             reply->deleteLater();
-            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("无法保存更新包：{}"), renameError.message()).c_str()));
+            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("无法保存更新包（{}）：旧安装包未改动，新包已保留在 {}。请重试，或手动运行保留的安装包"), replaceError.message(), Base::Paths::toDisplayText(partPath).toStdString()).c_str()));
             return;
         }
         // 先清在飞标记与临时态再发信号：槽里 isRunning() 为假，也可以立刻重试或再次 start()
@@ -566,7 +591,7 @@ namespace GyanisScribe::App
         emit cancelled();
     }
 
-    void UpdateDownloader::discardPartial()
+    void UpdateDownloader::discardPartial(const bool keepVerifiedPart)
     {
         if (m_file != nullptr)
         {
@@ -577,12 +602,12 @@ namespace GyanisScribe::App
             m_file.reset();
         }
         m_hash.reset();
-        if (!m_partPath.empty())
+        if (!keepVerifiedPart && !m_partPath.empty())
         {
             std::error_code ignored;
             std::filesystem::remove(m_partPath, ignored);
-            m_partPath.clear();
         }
+        m_partPath.clear();
         m_finalPath.clear();
         m_asset.reset();
         m_received = 0;

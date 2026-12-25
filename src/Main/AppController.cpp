@@ -663,7 +663,7 @@ namespace GyanisScribe::Main
                 m_capture->startLong();
                 return;
             case GyanisScribe::Core::HotkeyAction::Pick:
-                startColorPick();
+                (void) startColorPick();
                 return;
             case GyanisScribe::Core::HotkeyAction::Ocr:
                 // 识别热键：截完直接进结果窗口，中间不弹标注窗
@@ -778,20 +778,20 @@ namespace GyanisScribe::Main
         m_mainWindow->open(page);
     }
 
-    void AppController::startColorPick()
+    GyanisScribe::Base::Expected<void> AppController::startColorPick()
     {
         // 遮罩已在时只抬回前台：重复按取色热键不该被「桌面被占着」挡回去
         if (m_picker->isActive())
         {
-            m_picker->start();
-            return;
+            return m_picker->start();
         }
         // 命令行 --pick、热键与托盘共用这一道门禁：截图/录屏/回溯/取色正占着桌面时不再叠一层
         if (rejectCaptureEntryWhileDesktopBusy())
         {
-            return;
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::Busy, desktopBusyMessage().toStdString()});
         }
-        m_picker->start();
+        // 取色协调器自己把致命原因发给热键/托盘；返回值供命令行判成败，不重复弹一次
+        return m_picker->start();
     }
 
     void AppController::importMemoryFolder(const std::filesystem::path &directory)
@@ -928,7 +928,7 @@ namespace GyanisScribe::Main
                 m_ocr->pickImageFileAndRecognize();
                 return;
             case GyanisScribe::App::TrayAction::PickColor:
-                startColorPick();
+                (void) startColorPick();
                 return;
             case GyanisScribe::App::TrayAction::ClearPinsThrough:
                 m_pinCoordinator->restoreMouseThrough();

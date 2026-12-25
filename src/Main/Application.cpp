@@ -318,7 +318,11 @@ int Application::executeCommandLine(const GyanisScribe::App::CommandLineRequest 
                 std::fprintf(stderr, "命令行动作没能开始：控制器没建起来（多半是日志目录不可用）\n");
                 return 1;
             }
-            m_controller->startColorPick();
+            if (const auto started = m_controller->startColorPick(); !started)
+            {
+                std::fprintf(stderr, "%s\n", started.error().message.c_str());
+                return 1;
+            }
             return QApplication::exec();
         case GyanisScribe::App::CommandLineAction::QuitForUpdate:
             // 没有正在运行的实例时没人可退：安装包据此知道不必等，按「没传到」给 1

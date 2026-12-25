@@ -17,6 +17,16 @@
 #include <QTemporaryDir>
 #include <QUrl>
 
+#if defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <cstdint>
 #include <deque>
@@ -719,6 +729,75 @@ TEST_F(UpdateCheckerFixture, DownloaderWritesVerifiedInstallerAndReportsProgress
 
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     EXPECT_EQ(network.aliveReplies(), 0) << "成功收场后回应要 deleteLater 掉";
+}
+
+/**
+ * @brief 钉住替换被占用/拒绝时旧安装包与已校验的新包都还在，释放占用后同一实例能重试成功
+ * @details 旧实现先删最终文件再改名，随后又清掉 .part，rename 失败会让两份都消失。
+ */
+TEST_F(UpdateCheckerFixture, DownloaderKeepsOldInstallerAndVerifiedPartWhenReplaceFails)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::filesystem::path target    = pathOf(directory);
+    const std::filesystem::path finalPath = target / L"GyanisScribe-0.0.2-win64.exe";
+    const std::filesystem::path partPath  = partPathOf(finalPath);
+    {
+        QFile stale{displayPath(finalPath)};
+        ASSERT_TRUE(stale.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(stale.write("old installer"), 13);
+    }
+
+    const QByteArray payload{"MZ verified replacement payload"};
+    const UpdateAsset asset = downloadAsset(payload);
+    FakeNetwork      network;
+    UpdateDownloader downloader{&network, target};
+    QString failedMessage;
+    QString finishedPath;
+    QObject::connect(&downloader, &UpdateDownloader::failed, &downloader, [&](const QString &message) { failedMessage = message; });
+    QObject::connect(&downloader, &UpdateDownloader::finished, &downloader, [&](const QString &path) { finishedPath = path; });
+
+#if defined(Q_OS_WIN)
+    // 另一个程序只读打开旧包且不允许删除/写入：系统拒绝替换，而不是下载器自己先删掉旧包
+    HANDLE occupant = ::CreateFileW(finalPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    ASSERT_NE(occupant, INVALID_HANDLE_VALUE);
+#endif
+    network.queueReply(payload);
+    downloader.start(asset);
+    network.replies().front()->finish();
+#if defined(Q_OS_WIN)
+    ::CloseHandle(occupant);
+#endif
+
+    EXPECT_FALSE(downloader.isRunning());
+    EXPECT_FALSE(failedMessage.isEmpty());
+    EXPECT_TRUE(finishedPath.isEmpty());
+    EXPECT_EQ(failedMessage.contains(QStringLiteral("旧安装包未改动")), true) << failedMessage.toStdString();
+    {
+        QFile old{displayPath(finalPath)};
+        ASSERT_TRUE(old.open(QIODevice::ReadOnly));
+        EXPECT_EQ(old.readAll(), QByteArray("old installer"));
+    }
+    ASSERT_TRUE(std::filesystem::exists(partPath)) << "置换失败不应清掉已校验的新包";
+    {
+        QFile kept{displayPath(partPath)};
+        ASSERT_TRUE(kept.open(QIODevice::ReadOnly));
+        EXPECT_EQ(kept.readAll(), payload);
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    // 占用消失后同一下载器可以重试：新包替换旧包，成功后临时文件才消失
+    failedMessage.clear();
+    network.queueReply(payload);
+    downloader.start(asset);
+    network.replies().back()->finish();
+    EXPECT_TRUE(failedMessage.isEmpty()) << failedMessage.toStdString();
+    EXPECT_EQ(finishedPath, displayPath(finalPath));
+    EXPECT_FALSE(std::filesystem::exists(partPath));
+    QFile replaced{displayPath(finalPath)};
+    ASSERT_TRUE(replaced.open(QIODevice::ReadOnly));
+    EXPECT_EQ(replaced.readAll(), payload);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
 /**
