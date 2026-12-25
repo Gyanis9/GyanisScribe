@@ -421,3 +421,35 @@ TEST(StepSession, RemovingStepWithMissingImageStillSucceeds)
     EXPECT_TRUE(session.remove(0)) << "整图已不在只算正常情况，步骤照常移除";
     EXPECT_EQ(session.count(), 0);
 }
+
+/// refreshThumbnail 按盘上当前图像重建缩略图，失败时保留旧缩略图、路径与抓屏状态
+TEST(StepSession, RefreshingThumbnailFollowsTheImageOnDisk)
+{
+    QTemporaryDir dir;
+    StepSession   session;
+    EXPECT_FALSE(session.refreshThumbnail(0).has_value()) << "还没 begin 就没有可读的图";
+
+    ASSERT_TRUE(session.begin(toPath(dir.path())).has_value());
+    ASSERT_TRUE(session.append(clickStep(QPoint(1, 1))).has_value());
+    EXPECT_FALSE(session.refreshThumbnail(0).has_value()) << "没有整图的步骤不能刷新";
+    EXPECT_FALSE(session.refreshThumbnail(1).has_value()) << "越界下标不能刷新";
+    ASSERT_TRUE(session.attachImage(0, solidImage(400, 200)).has_value());
+    const QString          pathBefore  = session.steps().front().imagePath;
+    const QString          errorBefore = session.steps().front().captureError;
+
+    QImage blue{400, 200, QImage::Format_ARGB32_Premultiplied};
+    blue.fill(Qt::blue);
+    ASSERT_TRUE(blue.save(pathBefore, "PNG"));
+    ASSERT_TRUE(session.refreshThumbnail(0).has_value());
+    const RecordedStep &refreshed = session.steps().front();
+    EXPECT_EQ(refreshed.thumbnail.width(), kStepThumbnailWidth);
+    EXPECT_EQ(refreshed.thumbnail.pixelColor(0, 0), QColor(Qt::blue));
+    EXPECT_EQ(refreshed.imagePath, pathBefore);
+    EXPECT_EQ(refreshed.captureError, errorBefore);
+
+    ASSERT_TRUE(std::filesystem::remove(toPath(pathBefore)));
+    EXPECT_FALSE(session.refreshThumbnail(0).has_value()) << "整图不在时刷新不能成功";
+    EXPECT_EQ(session.steps().front().thumbnail.pixelColor(0, 0), QColor(Qt::blue)) << "刷新失败不该抹掉旧缩略图";
+    EXPECT_EQ(session.steps().front().imagePath, pathBefore);
+    EXPECT_EQ(session.steps().front().captureError, errorBefore);
+}

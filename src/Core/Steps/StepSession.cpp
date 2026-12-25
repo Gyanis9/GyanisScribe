@@ -100,6 +100,11 @@ namespace GyanisScribe::Core
         {
             return Base::Error{Base::ErrorCode::InvalidArgument, Base::uiFormat(Base::uiTextUtf8("步骤序号 {} 越界，当前只有 {} 步"), index + 1, count)};
         }
+
+        QImage thumbnailFor(const QImage &image)
+        {
+            return image.scaledToWidth(std::min(kStepThumbnailWidth, image.width()), Qt::SmoothTransformation);
+        }
     } // namespace
 
     Base::Expected<void> StepSession::begin(const std::filesystem::path &tempDirectory)
@@ -181,12 +186,33 @@ namespace GyanisScribe::Core
 
         const QString previousImage = m_steps[index].imagePath;
         m_steps[index].imagePath    = targetText;
-        m_steps[index].thumbnail    = image.scaledToWidth(std::min(kStepThumbnailWidth, image.width()), Qt::SmoothTransformation);
+        m_steps[index].thumbnail    = thumbnailFor(image);
         m_steps[index].captureError.clear();
         if (!previousImage.isEmpty() && previousImage != targetText)
         {
             removeImageFile(previousImage);
         }
+        return {};
+    }
+
+    Base::Expected<void> StepSession::refreshThumbnail(const std::size_t index)
+    {
+        if (index >= m_steps.size())
+        {
+            return std::unexpected(outOfRangeError(index, m_steps.size()));
+        }
+        if (m_tempDirectory.empty())
+        {
+            return std::unexpected(Base::Error{Base::ErrorCode::InvalidArgument, Base::uiTextUtf8("还没有建立步骤临时目录，无法读取截图缩略图。请先开始记录再查看步骤")});
+        }
+        const QString &imagePath = m_steps[index].imagePath;
+        const QImage   image     = imagePath.isEmpty() ? QImage{} : QImage{imagePath};
+        if (image.isNull())
+        {
+            return std::unexpected(Base::Error{Base::ErrorCode::Unknown,
+                                               Base::uiFormat(Base::uiTextUtf8("步骤截图读不出来：{}。请保留临时目录并重试，或从审核窗移除这一步。"), imagePath.toStdString())});
+        }
+        m_steps[index].thumbnail = thumbnailFor(image);
         return {};
     }
 

@@ -63,6 +63,14 @@ namespace GyanisScribe::Core
         [[nodiscard]] Base::Expected<void> attachImage(std::size_t index, const QImage &image);
 
         /**
+         * @brief 按磁盘上的当前图像重建一步的内存缩略图
+         * @param index 步骤数组下标，从 0 开始
+         * @return 成功返回空载荷；下标越界、尚未 begin、无图或读盘失败时返回中文 Error
+         * @details 只更新缩略图，不写盘，也不改整图路径与抓屏状态。读不出来时保留旧缩略图。
+         */
+        [[nodiscard]] Base::Expected<void> refreshThumbnail(std::size_t index);
+
+        /**
          * @brief 删除一步并删掉它的整图文件
          * @param index 步骤数组下标，从 0 开始
          * @return 下标越界返回 false，否则 true

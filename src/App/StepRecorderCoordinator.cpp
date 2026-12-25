@@ -294,6 +294,21 @@ namespace GyanisScribe::App
                                 {
                                     return;
                                 }
+                                // 自动脱敏会原位覆写整图，内存缩略图必须跟上；审核窗在扫完开窗前才建，只重读这一遍。
+                                if (redacted > 0)
+                                {
+                                    for (std::size_t index = 0; index < m_session.count(); ++index)
+                                    {
+                                        if (m_session.steps()[index].imagePath.isEmpty())
+                                        {
+                                            continue;
+                                        }
+                                        if (const auto refreshed = m_session.refreshThumbnail(index); !refreshed)
+                                        {
+                                            Base::Logger::warning(std::format("步骤审核缩略图未能更新：{}", refreshed.error().message));
+                                        }
+                                    }
+                                }
                                 if (failed > 0)
                                 {
                                     emit messageForUser(Base::uiText("有 %1 张步骤截图没能检查，请在审核窗里自行处理").arg(failed), Gui::ToastKind::Danger);

@@ -1102,6 +1102,7 @@ namespace GyanisScribe::Gui
     {
         const auto groups  = groupsInUse();
         auto       changed = 0;
+        bool       selectionCleared = false;
         for (const auto &pin: m_pins)
         {
             if (pin == nullptr)
@@ -1119,7 +1120,17 @@ namespace GyanisScribe::Gui
             {
                 pin->setConcealed(concealed);
                 ++changed;
+                if (concealed && pin->isSelected())
+                {
+                    pin->setSelected(false);
+                    selectionCleared = true;
+                }
             }
+        }
+        if (selectionCleared)
+        {
+            // 切组、移组或合并分组都可能把已选中的图收起来：隐藏即退选，后续整组动作才不会误伤不可见图。
+            publishSelection();
         }
         return changed;
     }

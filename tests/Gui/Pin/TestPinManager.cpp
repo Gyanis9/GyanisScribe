@@ -978,6 +978,35 @@ namespace GyanisScribe
         EXPECT_EQ(pins.selectedPinCount(), 0) << "整桌收起之后选中集还留着";
     }
 
+    TEST_F(PinManagerFixture, MovingSelectedPinAwayClearsItsSelectionBeforeBatchClose)
+    {
+        auto &pins = makeManager();
+        pins.addPin(makeImage(), QPoint(10, 10));
+        pins.addPin(makeImage(), QPoint(80, 80));
+        auto *kept = static_cast<Gui::PinWindow *>(pins.pinAt(0));
+        auto *moved = static_cast<Gui::PinWindow *>(pins.pinAt(1));
+        ASSERT_NE(kept, nullptr);
+        ASSERT_NE(moved, nullptr);
+        pins.togglePinSelection(*kept);
+        pins.togglePinSelection(*moved);
+        ASSERT_EQ(pins.selectedPinCount(), 2);
+
+        ASSERT_TRUE(pins.movePinToGroup(1, 2).has_value());
+        EXPECT_TRUE(moved->isConcealed());
+        EXPECT_FALSE(kept->isConcealed());
+        EXPECT_FALSE(moved->isSelected()) << "移走的贴图不该还在选中集里";
+        EXPECT_TRUE(kept->isSelected());
+        EXPECT_EQ(kept->selectionCount(), 1);
+        EXPECT_EQ(pins.selectedPinCount(), 1);
+
+        auto *menu = kept->buildContextMenu();
+        auto *closeItem = findAction(*menu, QString::fromUtf8("关闭"));
+        ASSERT_NE(closeItem, nullptr);
+        closeItem->trigger();
+        EXPECT_EQ(pins.count(), 1) << "只该关闭仍在屏上的这张，隐藏组里那张要留住";
+        EXPECT_EQ(pins.pinAt(0), moved) << "不该把隐藏组里的贴图一并关掉";
+    }
+
     /**
      * @brief 钉住 Solo 的本义：开着时只有主角在屏上，关掉其余几张原样回来
      */

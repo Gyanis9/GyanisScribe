@@ -7,6 +7,7 @@
 #include "Base/Logger.h"
 #include "Core/Capture/IScreenCaptureSource.h"
 #include "Core/Ocr/IOcrEngine.h"
+#include "Core/Ocr/OcrTypes.h"
 #include "Core/Settings/SettingsKeys.h"
 #include "Core/Settings/SettingsStore.h"
 #include "Core/Steps/StepSession.h"
@@ -30,8 +31,10 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QIcon>
 #include <QLabel>
 #include <QListWidget>
+#include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
 #include <QRandomGenerator>
@@ -67,7 +70,9 @@ using GyanisScribe::Core::IScreenCaptureSource;
 using GyanisScribe::Core::IOcrEngine;
 using GyanisScribe::Core::kMaximumSteps;
 using GyanisScribe::Core::kStepsConsentAccepted;
+using GyanisScribe::Core::OcrLine;
 using GyanisScribe::Core::OcrResult;
+using GyanisScribe::Core::OcrWord;
 using GyanisScribe::Core::SettingsStore;
 using GyanisScribe::Gui::StepRecorderHud;
 using GyanisScribe::Gui::StepReviewWindow;
@@ -195,6 +200,47 @@ namespace
 
     private:
         std::shared_ptr<BlockingOcrState> m_state;
+    };
+
+    /// 返回固定手机号词框，足以让步骤自动脱敏命中这处文字
+    class PhoneOcrEngine final : public IOcrEngine
+    {
+    public:
+        [[nodiscard]] QString name() const override
+        {
+            return QStringLiteral("手机号替身");
+        }
+
+        [[nodiscard]] bool isAvailable() const override
+        {
+            return true;
+        }
+
+        [[nodiscard]] QString unavailableReason() const override
+        {
+            return {};
+        }
+
+        [[nodiscard]] QStringList supportedLanguages() const override
+        {
+            return {QStringLiteral("zh-Hans")};
+        }
+
+        [[nodiscard]] Expected<OcrResult> recognize(const QImage &image, const QString &) override
+        {
+            if (image.isNull())
+            {
+                return std::unexpected(Error{ErrorCode::InvalidArgument, "测试替身：空图"});
+            }
+            const QRect hit{10, 10, 120, 20};
+            OcrLine line;
+            line.words = {OcrWord{QStringLiteral("13800138000"), hit}};
+            line.boundingBox = hit;
+            OcrResult result;
+            result.language = QStringLiteral("zh-Hans");
+            result.lines = {line};
+            return result;
+        }
     };
 
     class FakeStepEventSource final : public IStepEventSource
@@ -359,7 +405,21 @@ namespace
 
             CapturedImage captured;
             captured.image = QImage{QSize(400, 300), QImage::Format_ARGB32_Premultiplied};
-            captured.image.fill(backgroundColor);
+            if (gradient)
+            {
+                for (int y = 0; y < captured.image.height(); ++y)
+                {
+                    for (int x = 0; x < captured.image.width(); ++x)
+                    {
+                        captured.image.setPixelColor(x, y, QColor{(x * 255) / captured.image.width(),
+                                                                 (y * 255) / captured.image.height(), 128});
+                    }
+                }
+            }
+            else
+            {
+                captured.image.fill(backgroundColor);
+            }
             captured.logicalSize      = QSize(400, 300);
             captured.devicePixelRatio = 1.0;
             captured.screenName       = QStringLiteral("Fake");
@@ -374,6 +434,7 @@ namespace
         }
 
         QColor          backgroundColor{12, 200, 34};
+        bool            gradient = false;
         mutable int     calls = 0;
         mutable QString lastScreenName;
         mutable bool    failNext   = false;
@@ -1271,4 +1332,57 @@ TEST_F(StepRecorderCoordinatorFixture, StartIsRejectedWhileAutoRedactionRuns)
     state->condition.notify_all();
     ASSERT_TRUE(waitUntil([&] { return coordinator->reviewWindowForTesting() != nullptr; })) << "扫完没有打开审核窗";
     EXPECT_TRUE(coordinator->isReviewOpen());
+}
+
+/// 自动脱敏覆写盘上的整图后，审核窗与缩略图都要拿到新图，不能还用识别前的旧像素
+TEST_F(StepRecorderCoordinatorFixture, RedactedImageRefreshesSessionAndReviewThumbnails)
+{
+    static_cast<void>(m_settings->setValue(GyanisScribe::Core::kStepsAutoRedact, true));
+    m_capture->gradient = true;
+    auto dependencies = this->dependencies();
+    dependencies.autoRedactorFactory = [this]
+    {
+        return std::make_unique<StepsAutoRedactor>(*m_settings, std::make_unique<PhoneOcrEngine>());
+    };
+    auto coordinator = std::make_unique<StepRecorderCoordinator>(std::move(dependencies));
+    coordinator->toggleRecording();
+    ASSERT_TRUE(coordinator->isRecording());
+    m_source->emitClick(kClickPoint);
+    coordinator->flushPendingForTesting();
+    ASSERT_EQ(coordinator->stepCount(), 1);
+    const auto before = coordinator->sessionForTesting()->steps().front();
+    ASSERT_FALSE(before.imagePath.isEmpty());
+    ASSERT_FALSE(before.thumbnail.isNull());
+    const QImage original{before.imagePath};
+    ASSERT_FALSE(original.isNull());
+    const QImage oldThumbnail = before.thumbnail.copy();
+    const QPoint originalPoint{70, 25};
+    const QPoint thumbnailPoint{56, 20};
+    EXPECT_EQ(oldThumbnail.pixelColor(thumbnailPoint), original.scaledToWidth(oldThumbnail.width(), Qt::SmoothTransformation).pixelColor(thumbnailPoint));
+
+    coordinator->toggleRecording();
+    ASSERT_FALSE(coordinator->isRecording());
+    ASSERT_TRUE(waitUntil([&] { return coordinator->reviewWindowForTesting() != nullptr; })) << "打码完成没有打开审核窗";
+    const auto after = coordinator->sessionForTesting()->steps().front();
+    const QImage redacted{after.imagePath};
+    ASSERT_FALSE(redacted.isNull());
+    EXPECT_NE(redacted.pixelColor(originalPoint), original.pixelColor(originalPoint)) << "盘上的命中文字没有被马赛克改动";
+    const QImage expectedThumbnail = redacted.scaledToWidth(after.thumbnail.width(), Qt::SmoothTransformation);
+    EXPECT_NE(after.thumbnail.pixelColor(thumbnailPoint), oldThumbnail.pixelColor(thumbnailPoint));
+    EXPECT_EQ(after.thumbnail.pixelColor(thumbnailPoint), expectedThumbnail.pixelColor(thumbnailPoint));
+    EXPECT_EQ(after.imagePath, before.imagePath);
+
+    auto *review = coordinator->reviewWindowForTesting();
+    EXPECT_EQ(review->iconCacheSizeForTesting(), 1);
+    EXPECT_EQ(review->iconBuildCountForTesting(), 1);
+    auto *list = review->findChild<QListWidget *>(QStringLiteral("stepList"));
+    ASSERT_NE(list, nullptr);
+    ASSERT_EQ(list->count(), 1);
+    QListWidgetItem *item = list->item(0);
+    ASSERT_FALSE(item->icon().isNull());
+    const QImage iconImage = item->icon().pixmap(expectedThumbnail.size()).toImage();
+    ASSERT_FALSE(iconImage.isNull());
+    EXPECT_EQ(iconImage.pixelColor(thumbnailPoint), expectedThumbnail.pixelColor(thumbnailPoint)) << "审核窗仍显示打码前的缩略图";
+    review->discardWithoutConfirmationForTesting();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
