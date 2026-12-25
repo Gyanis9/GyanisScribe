@@ -41,6 +41,7 @@
 #include <future>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <sstream>
@@ -63,6 +64,64 @@ namespace
         window->setAttribute(Qt::WA_DontShowOnScreen);
         window->show();
     }
+
+    /// 可控后台导出栅栏：worker 到达后等放行；断言失败展开时也幂等放行，避免窗口析构死等。
+    class ExportTestGate
+    {
+    public:
+        ExportTestGate() = default;
+        // 只有测试栈上的所有者负责在失败展开时放行；按值捕进钩子的副本析构不能提前把栅栏打开
+        ExportTestGate(const ExportTestGate &other) : m_state(other.m_state), m_releasesOnDestruction(false)
+        {
+        }
+
+        ExportTestGate &operator=(const ExportTestGate &) = delete;
+
+        void enter() const
+        {
+            m_state->enteredPromise.set_value();
+            m_state->released.wait();
+        }
+
+        [[nodiscard]] std::shared_future<void> entered() const
+        {
+            return m_state->entered;
+        }
+
+        void release() const
+        {
+            std::call_once(m_state->releaseOnce, [this] { m_state->releasePromise.set_value(); });
+        }
+
+        ~ExportTestGate()
+        {
+            if (!m_releasesOnDestruction)
+            {
+                return;
+            }
+            try
+            {
+                release();
+            } catch (...)
+            {
+            }
+        }
+
+    private:
+        // worker 可能晚于 GUI 栈上的守卫才调度。把网关按值捕获进钩子，共享状态由钩子持有的一份和
+        // 守卫共同持有；查看 entered() 的线程只拿到 future。这样守卫提前放行并析构后，迟到的 worker 也不会悬空。
+        struct State
+        {
+            std::promise<void> enteredPromise;
+            std::shared_future<void> entered = enteredPromise.get_future().share();
+            std::promise<void> releasePromise;
+            std::shared_future<void> released = releasePromise.get_future().share();
+            std::once_flag releaseOnce;
+        };
+
+        std::shared_ptr<State> m_state = std::make_shared<State>();
+        bool                   m_releasesOnDestruction = true;
+    };
 
     class StepReviewWindow : public ::testing::Test
     {
@@ -580,16 +639,11 @@ TEST_F(StepReviewWindow, ExportsOnWorkerThreadAndRejectsConcurrentExport)
 {
     appendStep(QStringLiteral("第一步"));
     auto window = makeWindow();
-
-    std::promise<void>    startedPromise;
-    auto                  started = startedPromise.get_future();
-    std::promise<void>    gatePromise;
-    std::shared_future<void> gate = gatePromise.get_future().share();
+    ExportTestGate gate;
     QThread *workerThread = nullptr;
-    window->setExportWorkerHookForTesting([&]() {
+    window->setExportWorkerHookForTesting([&, gate]() {
         workerThread = QThread::currentThread();
-        startedPromise.set_value();
-        gate.wait();
+        gate.enter();
     });
 
     auto *exportHtmlButton = window->findChild<QPushButton *>(QStringLiteral("stepExportHtml"));
@@ -603,7 +657,7 @@ TEST_F(StepReviewWindow, ExportsOnWorkerThreadAndRejectsConcurrentExport)
     ASSERT_TRUE(window->isExportingForTesting());
     EXPECT_FALSE(exportHtmlButton->isEnabled());
     EXPECT_FALSE(exportPdfButton->isEnabled());
-    EXPECT_EQ(started.wait_for(std::chrono::seconds(5)), std::future_status::ready) << "后台导出没有启动";
+    EXPECT_EQ(gate.entered().wait_for(std::chrono::seconds(5)), std::future_status::ready) << "后台导出没有启动";
     EXPECT_NE(workerThread, QThread::currentThread()) << "导出不应在 GUI 线程执行";
     EXPECT_NE(workerThread, nullptr);
     EXPECT_FALSE(window->statusText().contains(QStringLiteral("已导出"))) << "导出尚未放行，状态行不该已写成功";
@@ -614,7 +668,7 @@ TEST_F(StepReviewWindow, ExportsOnWorkerThreadAndRejectsConcurrentExport)
     EXPECT_TRUE(window->isExportingForTesting());
     EXPECT_EQ(window->statusText(), statusBefore);
 
-    gatePromise.set_value();
+    gate.release();
     window->waitForExportForTesting();
     EXPECT_FALSE(window->isExportingForTesting());
     EXPECT_TRUE(exportHtmlButton->isEnabled());
@@ -665,6 +719,121 @@ TEST_F(StepReviewWindow, WorkerExceptionIsReportedAndKeepsExistingFile)
     ASSERT_TRUE(std::filesystem::file_size(htmlPath) > 23u);
 }
 
+/// 入队前异常必须完整回滚：不残留导出中状态，记录本次错误，按钮可用，随后原路径可正常导出
+TEST_F(StepReviewWindow, ExportLaunchExceptionRollsBackAndCanRetry)
+{
+    appendStep(QStringLiteral("提交失败前就存在的步骤"));
+    auto window = makeWindow();
+    auto *htmlButton = window->findChild<QPushButton *>(QStringLiteral("stepExportHtml"));
+    auto *pdfButton = window->findChild<QPushButton *>(QStringLiteral("stepExportPdf"));
+    auto *description = window->findChild<QLineEdit *>(QStringLiteral("stepDescription"));
+    ASSERT_NE(htmlButton, nullptr);
+    ASSERT_NE(pdfButton, nullptr);
+    ASSERT_NE(description, nullptr);
+    const auto htmlPath = std::filesystem::path{m_root->path().toStdWString()} / L"launch-retry.html";
+    const auto pdfPath = std::filesystem::path{m_root->path().toStdWString()} / L"launch-retry.pdf";
+    {
+        std::ofstream oldFile{htmlPath, std::ios::binary};
+        oldFile << "OLD-HTML-BEFORE-LAUNCH-FAILURE";
+    }
+    window->setExportLaunchHookForTesting([] { throw std::runtime_error("launch allocation failed"); });
+    window->exportHtml(htmlPath);
+
+    EXPECT_FALSE(window->isExportingForTesting());
+    EXPECT_TRUE(htmlButton->isEnabled());
+    EXPECT_TRUE(pdfButton->isEnabled());
+    EXPECT_TRUE(description->isEnabled());
+    EXPECT_TRUE(window->statusText().contains(QStringLiteral("launch allocation failed"))) << window->statusText().toStdString();
+    const auto failed = window->lastExportResultForTesting();
+    ASSERT_TRUE(failed.has_value());
+    ASSERT_FALSE(failed->has_value());
+    EXPECT_EQ(failed->error().code, ErrorCode::InternalError);
+    {
+        std::ifstream oldFile{htmlPath, std::ios::binary};
+        const std::string oldBytes{std::istreambuf_iterator<char>{oldFile}, std::istreambuf_iterator<char>{}};
+        EXPECT_EQ(oldBytes, std::string{"OLD-HTML-BEFORE-LAUNCH-FAILURE"});
+    }
+
+    window->setExportLaunchHookForTesting({});
+    window->exportPdf(pdfPath);
+    ASSERT_TRUE(window->isExportingForTesting());
+    window->waitForExportForTesting();
+    ASSERT_TRUE(window->lastExportResultForTesting().has_value());
+    ASSERT_TRUE(window->lastExportResultForTesting()->has_value()) << window->lastExportResultForTesting()->error().message;
+    EXPECT_GT(std::filesystem::file_size(pdfPath), 2048u);
+    EXPECT_TRUE(pdfButton->isEnabled());
+    EXPECT_TRUE(window->statusText().contains(QStringLiteral("PDF")));
+}
+
+/// 启动前异常也可直接析构：没有遗留活动标记或虚假的等待对象，不挂死
+TEST_F(StepReviewWindow, LaunchExceptionLeavesNothingToWaitForOnDestruction)
+{
+    appendStep(QStringLiteral("析构前回滚"));
+    auto window = makeWindow();
+    window->setExportLaunchHookForTesting([] { throw std::runtime_error("cannot enqueue export"); });
+    const auto path = std::filesystem::path{m_root->path().toStdWString()} / L"never-started.pdf";
+    window->exportPdf(path);
+    EXPECT_FALSE(window->isExportingForTesting());
+    EXPECT_FALSE(std::filesystem::exists(path));
+    window.reset();
+    EXPECT_FALSE(std::filesystem::exists(path));
+}
+
+/// 已入队但通知回接失败：保留原 worker 等待并结算真实产物，不误报失败；随后仍可导出，且不挂死
+TEST_F(StepReviewWindow, ExportAttachExceptionSettlesOriginalWorkerAndCanRetry)
+{
+    appendStep(QStringLiteral("回接失败也必须写出的步骤"));
+    auto window = makeWindow();
+    auto *htmlButton = window->findChild<QPushButton *>(QStringLiteral("stepExportHtml"));
+    auto *pdfButton = window->findChild<QPushButton *>(QStringLiteral("stepExportPdf"));
+    ASSERT_NE(htmlButton, nullptr);
+    ASSERT_NE(pdfButton, nullptr);
+
+    ExportTestGate gate;
+    std::atomic<bool> attachCalled{false};
+    window->setExportWorkerHookForTesting([gate] { gate.enter(); });
+    window->setExportAttachHookForTesting([&] {
+        // 任务已入队但 worker 仍被栅栏挡住，窗口此刻必须已经持有它，且不能放行第二个导出。
+        EXPECT_TRUE(window->isExportingForTesting());
+        EXPECT_FALSE(htmlButton->isEnabled());
+        EXPECT_FALSE(pdfButton->isEnabled());
+        attachCalled = true;
+        throw std::runtime_error("完成通知回接失败");
+    });
+    std::thread releaser{[gate] {
+        if (gate.entered().wait_for(std::chrono::seconds(5)) == std::future_status::ready)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        gate.release();
+    }};
+
+    const auto htmlPath = std::filesystem::path{m_root->path().toStdWString()} / L"attach-failed.html";
+    const auto pdfPath = std::filesystem::path{m_root->path().toStdWString()} / L"attach-retry.pdf";
+    window->exportHtml(htmlPath);
+    releaser.join();
+
+    EXPECT_TRUE(attachCalled.load());
+    EXPECT_FALSE(window->isExportingForTesting());
+    EXPECT_TRUE(htmlButton->isEnabled());
+    EXPECT_TRUE(pdfButton->isEnabled());
+    ASSERT_TRUE(window->lastExportResultForTesting().has_value());
+    ASSERT_TRUE(window->lastExportResultForTesting()->has_value()) << window->lastExportResultForTesting()->error().message;
+    EXPECT_FALSE(window->statusText().contains(QStringLiteral("完成通知回接失败")));
+    EXPECT_TRUE(window->statusText().contains(QStringLiteral("HTML"))) << window->statusText().toStdString();
+    ASSERT_TRUE(std::filesystem::exists(htmlPath));
+    EXPECT_GT(std::filesystem::file_size(htmlPath), 512u);
+
+    window->setExportAttachHookForTesting({});
+    window->setExportWorkerHookForTesting({});
+    window->exportPdf(pdfPath);
+    window->waitForExportForTesting();
+    ASSERT_TRUE(window->lastExportResultForTesting().has_value());
+    ASSERT_TRUE(window->lastExportResultForTesting()->has_value()) << window->lastExportResultForTesting()->error().message;
+    EXPECT_GT(std::filesystem::file_size(pdfPath), 2048u);
+    EXPECT_TRUE(pdfButton->isEnabled());
+}
+
 
 /// 后台导出挂起时所有改步骤的入口都被挡住：步骤表与界面不变，成功提示只对应提交时的快照
 TEST_F(StepReviewWindow, ExportLocksEditsAndSuccessMatchesSubmittedSnapshot)
@@ -672,19 +841,14 @@ TEST_F(StepReviewWindow, ExportLocksEditsAndSuccessMatchesSubmittedSnapshot)
     appendStep(QStringLiteral("导出的第一步"));
     appendStep(QStringLiteral("导出的第二步"));
     auto window = makeWindow();
-
-    std::promise<void>       prepareEntered;
-    auto                     prepared = prepareEntered.get_future();
-    std::promise<void>       gatePromise;
-    std::shared_future<void> gate = gatePromise.get_future().share();
+    ExportTestGate gate;
     QThread *prepareThread = nullptr;
     QThread *guiThread     = QThread::currentThread();
-    window->setExportPrepareHookForTesting([&](std::size_t position) {
+    window->setExportPrepareHookForTesting([&, gate](std::size_t position) {
         if (position == 0)
         {
             prepareThread = QThread::currentThread();
-            prepareEntered.set_value();
-            gate.wait();
+            gate.enter();
         }
     });
 
@@ -711,10 +875,10 @@ TEST_F(StepReviewWindow, ExportLocksEditsAndSuccessMatchesSubmittedSnapshot)
     ASSERT_EQ(description->text(), QStringLiteral("最后一次提交X")) << "前提没造出来：键入没有进编辑框";
     const auto htmlPath = std::filesystem::path{m_root->path().toStdWString()} / L"snapshot.html";
     window->exportHtml(htmlPath);
-    const bool enteredPrepare = prepared.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    const bool enteredPrepare = gate.entered().wait_for(std::chrono::seconds(5)) == std::future_status::ready;
     if (!enteredPrepare)
     {
-        gatePromise.set_value();
+        gate.release();
     }
     ASSERT_TRUE(enteredPrepare) << "worker 没有进入读图准备";
     ASSERT_NE(prepareThread, nullptr);
@@ -739,7 +903,7 @@ TEST_F(StepReviewWindow, ExportLocksEditsAndSuccessMatchesSubmittedSnapshot)
     EXPECT_EQ(list->count(), 2);
     EXPECT_TRUE(window->isExportingForTesting());
 
-    gatePromise.set_value();
+    gate.release();
     window->waitForExportForTesting();
     EXPECT_FALSE(window->isExportingForTesting());
     ASSERT_TRUE(window->lastExportResultForTesting().has_value());
@@ -785,16 +949,12 @@ TEST_F(StepReviewWindow, PrepareKeepsGuiEventLoopResponsive)
 {
     appendStep(QStringLiteral("第一步"));
     auto window = makeWindow();
-    std::promise<void>       prepareEntered;
-    auto                     prepared = prepareEntered.get_future();
-    std::promise<void>       gatePromise;
-    std::shared_future<void> gate = gatePromise.get_future().share();
+    ExportTestGate gate;
     QThread *prepareThread = nullptr;
     QThread *guiThread     = QThread::currentThread();
-    window->setExportPrepareHookForTesting([&](std::size_t) {
+    window->setExportPrepareHookForTesting([&, gate](std::size_t) {
         prepareThread = QThread::currentThread();
-        prepareEntered.set_value();
-        gate.wait();
+        gate.enter();
     });
 
     const auto htmlPath = std::filesystem::path{m_root->path().toStdWString()} / L"responsive.html";
@@ -808,10 +968,10 @@ TEST_F(StepReviewWindow, PrepareKeepsGuiEventLoopResponsive)
         loop.quit();
     });
     window->exportHtml(htmlPath);
-    const bool enteredPrepare = prepared.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    const bool enteredPrepare = gate.entered().wait_for(std::chrono::seconds(5)) == std::future_status::ready;
     if (!enteredPrepare)
     {
-        gatePromise.set_value();
+        gate.release();
     }
     ASSERT_TRUE(enteredPrepare) << "worker 没有进入读图准备";
     EXPECT_NE(prepareThread, guiThread) << "读图准备钩子或标注不应在 GUI 线程";
@@ -821,7 +981,7 @@ TEST_F(StepReviewWindow, PrepareKeepsGuiEventLoopResponsive)
     EXPECT_TRUE(window->isExportingForTesting());
     EXPECT_TRUE(window->statusText().contains(QStringLiteral("正在导出")));
 
-    gatePromise.set_value();
+    gate.release();
     window->waitForExportForTesting();
     ASSERT_TRUE(window->lastExportResultForTesting().has_value());
     ASSERT_TRUE(window->lastExportResultForTesting()->has_value()) << window->lastExportResultForTesting()->error().message;

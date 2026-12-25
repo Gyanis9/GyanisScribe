@@ -681,13 +681,27 @@ TEST_F(BugReportCoordinatorFixture, BarcodeFailureStillMasksTextPii)
 {
     auto                 engine = std::make_unique<FakeOcrEngine>(Expected<OcrResult>{makePhoneResult()});
     BugReportCoordinator coordinator{*m_settings, std::move(engine),
-                                     [](const QImage &) { return Expected<std::vector<BarcodeReading>>{std::unexpected(Error{ErrorCode::PlatformUnsupported, "没有码后端"})}; }};
+                                     [](const QImage &) { return Expected<std::vector<BarcodeReading>>{std::unexpected(Error{ErrorCode::DependencyMissing, "没有码后端"})}; }};
     QWidget              parent;
     coordinator.openReport(makeImage(QSize{200, 100}, QColor{10, 20, 30}), makeImage(QSize{200, 100}, QColor{10, 20, 30}), makeContext(), &parent);
     auto *dialog = coordinator.dialogForTesting();
     ASSERT_NE(dialog, nullptr);
-    ASSERT_TRUE(waitUntil([dialog] { return dialog->redactionForTesting().state == RedactionState::Masked; })) << "码识别失败拖住了文字打码";
+    ASSERT_TRUE(waitUntil([dialog] { return dialog->redactionForTesting().state == RedactionState::Masked; })) << "缺可选码后端拖住了文字打码";
     EXPECT_EQ(dialog->redactionForTesting().maskedCount, 1);
+}
+
+TEST_F(BugReportCoordinatorFixture, PlatformUnsupportedBarcodeMakesReportUnavailable)
+{
+    auto                 engine = std::make_unique<FakeOcrEngine>(Expected<OcrResult>{makePhoneResult()});
+    BugReportCoordinator coordinator{*m_settings, std::move(engine),
+                                     [](const QImage &) { return Expected<std::vector<BarcodeReading>>{std::unexpected(Error{ErrorCode::PlatformUnsupported, "平台拒绝读码"})}; }};
+    QWidget              parent;
+    coordinator.openReport(makeImage(QSize{200, 100}, QColor{10, 20, 30}), makeImage(QSize{200, 100}, QColor{10, 20, 30}), makeContext(), &parent);
+    auto *dialog = coordinator.dialogForTesting();
+    ASSERT_NE(dialog, nullptr);
+    ASSERT_TRUE(waitUntil([dialog] { return dialog->redactionForTesting().state == RedactionState::Unavailable; })) << "真实读码失败被当成没有码放行";
+    EXPECT_TRUE(dialog->redactionForTesting().unavailableReason.contains(QStringLiteral("平台拒绝读码"))) << dialog->redactionForTesting().unavailableReason.toStdString();
+    EXPECT_TRUE(dialog->reportText().contains(GyanisScribe::Base::uiText("本次不保存截图"))) << "读码失败后仍允许保存未检查的截图";
 }
 
 TEST_F(BugReportCoordinatorFixture, ThrowingBarcodeReaderLeavesTheDialogUnavailableWithReason)

@@ -847,3 +847,50 @@ TEST_F(StepsAutoRedactorFixture, HighDpiBarcodeScanlineUsesLogicalSize)
     EXPECT_LT(unscaled.height(), 64) << "用例没区分出旧实现的物理高度折算";
 }
 #endif
+
+/// 非「缺可选后端」的码识别错误必须让整张记失败并保留原图，不能静默当没有敏感信息
+TEST_F(StepsAutoRedactorFixture, BarcodeFailureMarksImageFailedUnlessBackendIsMissing)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const auto root = std::filesystem::path{directory.path().toStdWString()};
+    const auto shot = root / "step-barcode-failure.png";
+    ASSERT_TRUE(writeGradientPng(shot, QSize{240, 160}));
+    const std::vector<char> original = readBytes(shot);
+
+    for (const auto code: {ErrorCode::InternalError, ErrorCode::PlatformUnsupported})
+    {
+        auto engine = std::make_unique<PhoneEngine>();
+        StepsAutoRedactor redactor{*m_settings, std::move(engine), nullptr,
+                                   [code](const QImage &) -> Expected<std::vector<GyanisScribe::Plugins::BarcodeReading>>
+                                   { return std::unexpected(Error{code, "识别后端失败"}); }};
+        int  scanned = -1, redacted = -1, failed = -1;
+        bool finished = false;
+        redactor.run({StepsAutoRedactor::StepImage{shot, 1.0}}, [&](const int s, const int r, const int f, const std::vector<std::size_t> &)
+        {
+            scanned = s; redacted = r; failed = f; finished = true;
+        });
+        ASSERT_TRUE(waitUntil([&] { return finished; }));
+        EXPECT_EQ(scanned, 1);
+        EXPECT_EQ(redacted, 0);
+        EXPECT_EQ(failed, 1);
+        EXPECT_EQ(readBytes(shot), original) << "失败的图片不应被覆写";
+    }
+
+    {
+        auto engine = std::make_unique<PhoneEngine>();
+        StepsAutoRedactor redactor{*m_settings, std::move(engine), nullptr,
+                                   [](const QImage &) -> Expected<std::vector<GyanisScribe::Plugins::BarcodeReading>>
+                                   { return std::unexpected(Error{ErrorCode::DependencyMissing, "没带可选码识别后端"}); }};
+        int  redacted = -1, failed = -1;
+        bool finished = false;
+        redactor.run({StepsAutoRedactor::StepImage{shot, 1.0}}, [&](const int, const int r, const int f, const std::vector<std::size_t> &)
+        {
+            redacted = r; failed = f; finished = true;
+        });
+        ASSERT_TRUE(waitUntil([&] { return finished; }));
+        EXPECT_EQ(redacted, 1) << "缺可选码识别后端时仍应完成文本打码";
+        EXPECT_EQ(failed, 0);
+        EXPECT_TRUE(readBytes(shot) != original);
+    }
+}

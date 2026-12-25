@@ -50,7 +50,8 @@ namespace GyanisScribe::App
         };
 
         /// 后台线程里处理一张：识别、检测、打码与落盘都在这里，只读自己的引擎
-        [[nodiscard]] StepRedaction redactStep(Core::IOcrEngine &engine, const std::filesystem::path &path, const qreal devicePixelRatio, const QString &language)
+        [[nodiscard]] StepRedaction redactStep(Core::IOcrEngine &engine, const StepsAutoRedactor::BarcodeReader &barcodeReader, const std::filesystem::path &path,
+                                                 const qreal devicePixelRatio, const QString &language)
         {
             const QImage image{QString::fromStdWString(path.wstring())};
             if (image.isNull())
@@ -70,7 +71,8 @@ namespace GyanisScribe::App
             // 图像本身是物理像素；码框扩边与马赛克块都按逻辑像素算，所以要用截图所在屏的缩放因子折出逻辑尺寸。
             const QSize           logicalSize = logicalSizeFor(image.size(), devicePixelRatio);
             std::vector<QRect>    boxes;
-            if (const auto readings = Plugins::readBarcodes(image); readings)
+            const auto readings = barcodeReader ? barcodeReader(image) : Plugins::readBarcodes(image);
+            if (readings)
             {
                 boxes.reserve(readings->size());
                 for (const auto &reading: *readings)
@@ -82,10 +84,14 @@ namespace GyanisScribe::App
                         boxes.push_back(box);
                     }
                 }
+            } else if (readings.error().code == Base::ErrorCode::DependencyMissing)
+            {
+                // 仅缺少可选的码识别后端时继续文本检测；其余失败不能当成「没有敏感信息」而放行整张图
+                Base::Logger::warning(std::format("步骤截图里的二维码识别已跳过：{}", readings.error().message));
             } else
             {
-                // 码识别后端不在场不该拖住文本检测：记下原因，命中清单里只是少掉二维码那一路
-                Base::Logger::warning(std::format("步骤截图里的二维码识别已跳过：{}", readings.error().message));
+                Base::Logger::warning(std::format("步骤截图里的二维码识别失败：{}", readings.error().message));
+                return StepRedaction::Failed;
             }
 
             const auto items = Core::Privacy::detectPii(*result, boxes, image.size());
@@ -131,8 +137,8 @@ namespace GyanisScribe::App
         QObject::connect(&m_watcher, &QFutureWatcher<BatchOutcome>::finished, this, &StepsAutoRedactor::finishBatch);
     }
 
-    StepsAutoRedactor::StepsAutoRedactor(Core::ISettingsStore &settings, std::unique_ptr<Core::IOcrEngine> engine, QObject *parent) :
-        QObject(parent), m_settings(settings), m_engine(std::move(engine))
+    StepsAutoRedactor::StepsAutoRedactor(Core::ISettingsStore &settings, std::unique_ptr<Core::IOcrEngine> engine, QObject *parent, BarcodeReader barcodeReader) :
+        QObject(parent), m_settings(settings), m_engine(std::move(engine)), m_barcodeReader(std::move(barcodeReader))
     {
         QObject::connect(&m_watcher, &QFutureWatcher<BatchOutcome>::finished, this, &StepsAutoRedactor::finishBatch);
     }
@@ -209,7 +215,7 @@ namespace GyanisScribe::App
         m_running = true;
         // 引擎与图片的所有权归本对象，析构会等完这一批再回收；工作线程不碰 this。
         // ponytail: 单飞整批；一批最多两百张小图，不拆并发、不排队
-        m_watcher.setFuture(QtConcurrent::run([engine = m_engine.get(), available, unavailable, images = std::move(images), language]() -> BatchOutcome
+        m_watcher.setFuture(QtConcurrent::run([engine = m_engine.get(), barcodeReader = m_barcodeReader, available, unavailable, images = std::move(images), language]() -> BatchOutcome
         {
             BatchOutcome outcome;
             outcome.scanned = static_cast<int>(images.size());
@@ -224,7 +230,7 @@ namespace GyanisScribe::App
                         ++outcome.failed;
                         continue;
                     }
-                    const auto redaction = redactStep(*engine, entry.path, entry.devicePixelRatio, language);
+                    const auto redaction = redactStep(*engine, barcodeReader, entry.path, entry.devicePixelRatio, language);
                     if (redaction == StepRedaction::Redacted)
                     {
                         ++outcome.redacted;

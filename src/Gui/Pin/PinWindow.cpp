@@ -543,6 +543,8 @@ namespace GyanisScribe::Gui
 
     void PinWindow::restoreDockState(const Core::ScreenEdge edge, const bool collapsed)
     {
+        // 恢复出来的贴图不欠上一次指针离开时的收起
+        m_dockCollapseDeferred = false;
         if (edge == Core::ScreenEdge::None)
         {
             // 不贴边就是没有贴边档：三个字段一起清干净，别留下一块旧屏的可用区
@@ -629,7 +631,8 @@ namespace GyanisScribe::Gui
                 m_dockCollapsed = false;
                 applyDockGeometry();
             }
-            m_edgeDock = Core::ScreenEdge::None;
+            m_edgeDock              = Core::ScreenEdge::None;
+            m_dockCollapseDeferred  = false;
             update();
             return;
         }
@@ -666,7 +669,8 @@ namespace GyanisScribe::Gui
 
         m_edgeDock = nearest;
         // 菜单点「贴边隐藏」就当场收成一条：与拖着放上去的那一路不同——那一路松手时指针还在图上，先露着
-        m_dockCollapsed = true;
+        m_dockCollapsed        = true;
+        m_dockCollapseDeferred = false;
         applyDockGeometry();
         update();
     }
@@ -1080,6 +1084,7 @@ namespace GyanisScribe::Gui
         m_mirrorVerticallyBeforeAnnotate   = m_mirroredVertically;
         m_dockCollapsedBeforeAnnotate      = m_dockCollapsed;
         m_dockCollapsed                    = false;
+        m_dockCollapseDeferred             = false;
         setRotationDegrees(0.0);
         setMirroredHorizontally(false);
         setMirroredVertically(false);
@@ -1285,6 +1290,9 @@ namespace GyanisScribe::Gui
         if (m_annotateView != nullptr)
         {
             m_annotateView->setSpacePanActive(false);
+            // 标注视图里的平移、挪窗、裁剪/选择拖拽与在途笔迹同样要收口，否则失活后指针一动会接着拖
+            m_annotateView->cancelWindowMove();
+            m_annotateView->cancelInterruptedDrags();
         }
         m_draggedHandle.reset();
         m_dragMoved = false;
@@ -1297,6 +1305,26 @@ namespace GyanisScribe::Gui
             setCursor(Qt::CrossCursor);
         }
         update();
+        settleDeferredDockCollapse();
+    }
+
+    void PinWindow::settleDeferredDockCollapse()
+    {
+        // 手势没结束时收起会让窗口滑走，打断正在做的裁剪/缩放/整窗拖动；
+        // 手势在窗外结束后才补上那次收起。
+        const bool busy = m_cropping || m_draggedHandle.has_value() || m_dragMoved;
+        if (!m_dockCollapseDeferred || busy)
+        {
+            return;
+        }
+        m_dockCollapseDeferred = false;
+        if (m_edgeDock != Core::ScreenEdge::None && !m_dockCollapsed && !m_annotating)
+        {
+            m_dockCollapsed = true;
+            // 藏起来时不要另起一段弹簧：隐藏中没人推进它
+            applyDockGeometry(isVisible());
+            update();
+        }
     }
 
     void PinWindow::changeEvent(QEvent *event)
@@ -1384,6 +1412,7 @@ namespace GyanisScribe::Gui
         setMirroredVertically(m_mirrorVerticallyBeforeCrop);
         applyGeometry();
         update();
+        settleDeferredDockCollapse();
     }
 
     void PinWindow::replaceContent(const QImage &image)
@@ -2134,6 +2163,7 @@ namespace GyanisScribe::Gui
         {
             m_draggedHandle.reset();
             update();
+            settleDeferredDockCollapse();
             return;
         }
 
@@ -2147,6 +2177,7 @@ namespace GyanisScribe::Gui
                 applyDockGeometry(false);
             }
             update();
+            settleDeferredDockCollapse();
             return;
         }
 
@@ -2161,15 +2192,20 @@ namespace GyanisScribe::Gui
                 m_dockArea = screen->availableGeometry();
                 m_edgeDock = snapped.edge;
                 // 松手那一刻指针还在这张图上：先露着，等指针离开再收回去（见 leaveEvent）
-                m_dockCollapsed = false;
+                m_dockCollapsed          = false;
+                m_dockCollapseDeferred   = false;
                 animateGeometryTo(Core::dockedRect(snapped.rect, m_dockArea, m_edgeDock, false));
+                m_dragMoved = false;
                 update();
                 return;
             }
-            m_edgeDock      = Core::ScreenEdge::None;
-            m_dockCollapsed = false;
+            m_edgeDock              = Core::ScreenEdge::None;
+            m_dockCollapsed         = false;
+            m_dockCollapseDeferred  = false;
         }
 
+        // 这一趟拖动到此结束：指针之后离开窗口时不能因为残留的「拖过」而把收起一直欠着
+        m_dragMoved = false;
         update();
     }
 
@@ -2179,6 +2215,11 @@ namespace GyanisScribe::Gui
         // 悬停边框在 paint 里按 underMouse() 现算：这里不请求重绘，屏上要等下一次别的重绘才亮
         // （实机真鼠标进出八秒边框一次没出现的根因；grab() 会强制重绘，把这一处盖住了）
         update();
+        if (m_edgeDock != Core::ScreenEdge::None)
+        {
+            // 指针回来就不欠那次收起了：等它下次离开再按当下手势判断
+            m_dockCollapseDeferred = false;
+        }
         // 贴边收着的时候悬停要露出来：收成一条之后能接到的交互只有那条边
         if (m_edgeDock != Core::ScreenEdge::None && m_dockCollapsed)
         {
@@ -2201,8 +2242,15 @@ namespace GyanisScribe::Gui
         // 光标去点工具栏就是一次离开窗口，把贴图收走等于把正在画的这张纸抽掉
         if (m_edgeDock != Core::ScreenEdge::None && !m_dockCollapsed && !m_annotating)
         {
-            m_dockCollapsed = true;
-            applyDockGeometry(true);
+            // 裁剪、拖缩放手柄、整窗拖动还没松手：此刻收起会把窗口从指针底下挪走。先记下，手势结束再收
+            if (m_cropping || m_draggedHandle.has_value() || m_dragMoved)
+            {
+                m_dockCollapseDeferred = true;
+            } else
+            {
+                m_dockCollapsed = true;
+                applyDockGeometry(true);
+            }
         }
     }
 

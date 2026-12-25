@@ -358,3 +358,39 @@ TEST(StepHtmlBuilder, PreparedImagesBuildOnWorkerThreadWithoutReadingDisk)
     const auto missing = writeStepHtml(path, steps, generatedAt, std::vector<QImage>{});
     ASSERT_TRUE(missing.has_value()) << missing.error().message;
 }
+
+/// 预准备重载缺项一律按无图：源截图仍在盘上也不能回退读盘或重新标注
+TEST(StepHtmlBuilder, PreparedMissingImagesUsePlaceholderEvenWhenSourceIsReadable)
+{
+    QTemporaryDir dir;
+    QImage image{40, 20, QImage::Format_ARGB32_Premultiplied};
+    image.fill(Qt::blue);
+    const auto imagePath = QDir{dir.path()}.filePath(QStringLiteral("still-readable.png"));
+    ASSERT_TRUE(image.save(imagePath, "PNG"));
+    auto step = textStep(QStringLiteral("不能回退读图"), imagePath);
+    step.clickPointInImage = QPoint{10, 10};
+    step.captureError = QStringLiteral("这张截图需要重新确认");
+    const std::vector<RecordedStep> steps{step};
+    const auto generatedAt = QDateTime::currentDateTime();
+    const auto sourcePath = std::filesystem::path{imagePath.toStdWString()};
+
+    // 对照证明源图本身可读且会被旧同步入口内嵌；预准备模式即使还没删源图也只能占位。
+    ASSERT_TRUE(buildStepHtml(steps, generatedAt).contains(QStringLiteral("data:image/jpeg;base64,")));
+    for (const auto &missing : std::vector<std::vector<QImage>>{std::vector<QImage>{}, std::vector<QImage>{QImage{}}})
+    {
+        ASSERT_TRUE(std::filesystem::exists(sourcePath));
+        const QString html = buildStepHtml(steps, generatedAt, missing);
+        EXPECT_TRUE(html.contains(QStringLiteral("class=\"placeholder\"")));
+        EXPECT_TRUE(html.contains(QStringLiteral("这张截图需要重新确认")));
+        EXPECT_TRUE(dataUriPayloads(html).empty()) << "预准备缺项回退读了源截图";
+
+        const auto target = std::filesystem::path{dir.path().toStdWString()} / (missing.empty() ? L"empty-prepared.html" : L"null-prepared.html");
+        const auto result = writeStepHtml(target, steps, generatedAt, missing);
+        ASSERT_TRUE(result.has_value()) << result.error().message;
+        QFile file{QString::fromStdWString(target.wstring())};
+        ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+        const QString written = QString::fromUtf8(file.readAll());
+        EXPECT_TRUE(written.contains(QStringLiteral("class=\"placeholder\"")));
+        EXPECT_FALSE(written.contains(QStringLiteral("data:image/jpeg;base64,"))) << "写盘重载回退内嵌了原截图";
+    }
+}

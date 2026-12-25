@@ -234,7 +234,8 @@ namespace GyanisScribe::Gui
         QObject::connect(m_toolbarBridge.get(), &AnnotationToolbarBridge::scanRequested, this, [this] { emit scanRequested(m_engine.exportImage()); });
         // 隐私打码也不关窗：检查要等识别回来，结果由宿主审核后才落到画布上。
         // 交出去的是画布原图：检测框与它同坐标系，烘上图形的成品会让文字与框对不上
-        QObject::connect(m_toolbarBridge.get(), &AnnotationToolbarBridge::privacyRequested, this, [this] { emit privacyRequested(m_engine.canvas().image); });
+        QObject::connect(m_toolbarBridge.get(), &AnnotationToolbarBridge::privacyRequested, this,
+                         [this] { emit privacyRequested(m_engine.canvas().image, contentRevision()); });
     }
 
     AnnotationWindow::~AnnotationWindow() = default;
@@ -345,7 +346,7 @@ namespace GyanisScribe::Gui
         // 标记是一次性的：这一轮发完就清，下一张普通截图不会被顺带扫
         if (std::exchange(m_autoPrivacyOnLoad, false))
         {
-            QMetaObject::invokeMethod(this, [this] { emit privacyRequested(m_engine.canvas().image); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(this, [this] { emit privacyRequested(m_engine.canvas().image, contentRevision()); }, Qt::QueuedConnection);
         }
     }
 
@@ -699,6 +700,13 @@ namespace GyanisScribe::Gui
     const Base::CapturedImage &AnnotationWindow::canvas() const noexcept
     {
         return m_engine.canvas();
+    }
+
+    quint64 AnnotationWindow::contentRevision() const noexcept
+    {
+        // 接口只暴露画布，修订号是具体引擎多出来的读数：不是那种引擎就给 0（发起 0、完成也对 0，不会误判过期）
+        const auto *engine = qobject_cast<const Core::AnnotationEngine *>(&m_engine);
+        return engine != nullptr ? engine->contentRevision() : 0;
     }
 
     bool AnnotationWindow::isRoundActive() const noexcept

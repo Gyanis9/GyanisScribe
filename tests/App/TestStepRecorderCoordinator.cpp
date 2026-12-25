@@ -1519,3 +1519,89 @@ TEST_F(StepRecorderCoordinatorFixture, RedactionRefreshesOnlyRewrittenThumbnails
     review->discardWithoutConfirmationForTesting();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
+
+/// 抓屏失败的步骤也在会话里：批扫的命中下标必须映射回原始步骤，不能刷新错位或跳过真实命中
+TEST_F(StepRecorderCoordinatorFixture, RedactionRefreshesRewrittenStepAfterEmptyCaptureStep)
+{
+    static_cast<void>(m_settings->setValue(GyanisScribe::Core::kStepsAutoRedact, true));
+    auto state = std::make_shared<BlockingOcrState>();
+    auto dependencies = this->dependencies();
+    dependencies.autoRedactorFactory = [this, state]
+    {
+        return std::make_unique<StepsAutoRedactor>(*m_settings, std::make_unique<SelectiveBlockingOcrEngine>(state));
+    };
+    auto coordinator = std::make_unique<StepRecorderCoordinator>(std::move(dependencies));
+    BlockingOcrReleaseGuard release{state};
+    coordinator->toggleRecording();
+    ASSERT_TRUE(coordinator->isRecording());
+
+    // 首步抓屏失败，只留下没有图片路径的占位步骤。
+    m_capture->failNext = true;
+    m_source->emitClick(kClickPoint);
+    coordinator->flushPendingForTesting();
+    ASSERT_EQ(coordinator->stepCount(), 1);
+
+    m_capture->gradient = true;
+    m_source->emitClick(kClickPoint + QPoint(40, 40));
+    coordinator->flushPendingForTesting();
+    ASSERT_EQ(coordinator->stepCount(), 2);
+    m_capture->gradient = false;
+    m_source->emitClick(kClickPoint + QPoint(80, 80));
+    coordinator->flushPendingForTesting();
+    ASSERT_EQ(coordinator->stepCount(), 3);
+
+    auto *session = coordinator->sessionForTesting();
+    ASSERT_NE(session, nullptr);
+    const auto before = session->steps();
+    ASSERT_TRUE(before[0].imagePath.isEmpty());
+    ASSERT_TRUE(before[0].thumbnail.isNull());
+    ASSERT_FALSE(before[1].imagePath.isEmpty());
+    ASSERT_FALSE(before[2].imagePath.isEmpty());
+    const QPoint thumbnailPoint{56, 20};
+    const QImage gradientThumbnail = before[1].thumbnail.copy();
+    const QImage flatThumbnail = before[2].thumbnail.copy();
+    ASSERT_FALSE(gradientThumbnail.isNull());
+    ASSERT_EQ(flatThumbnail.pixelColor(thumbnailPoint), m_capture->backgroundColor);
+
+    coordinator->toggleRecording();
+    ASSERT_FALSE(coordinator->isRecording());
+    ASSERT_TRUE(waitUntil([&]
+                          {
+                              std::lock_guard lock{state->mutex};
+                              return state->entered;
+                          }))
+            << "有图的命中步骤没有进入识别";
+
+    // 命中步骤正卡在识别里：把未命中的第三张盘上文件改红，刷新它就会在不该变化的缩略图上露馅。
+    QImage sentinel{QSize{400, 300}, QImage::Format_ARGB32_Premultiplied};
+    sentinel.fill(QColor{240, 20, 20});
+    ASSERT_TRUE(sentinel.save(before[2].imagePath, "PNG"));
+    {
+        std::lock_guard lock{state->mutex};
+        state->release = true;
+    }
+    state->condition.notify_all();
+    ASSERT_TRUE(waitUntil([&] { return coordinator->reviewWindowForTesting() != nullptr; })) << "打码完成没有打开审核窗";
+
+    const auto after = session->steps();
+    ASSERT_EQ(after.size(), 3);
+    EXPECT_TRUE(after[0].imagePath.isEmpty());
+    EXPECT_TRUE(after[0].thumbnail.isNull());
+    EXPECT_NE(after[1].thumbnail.pixelColor(thumbnailPoint), gradientThumbnail.pixelColor(thumbnailPoint))
+        << "前导空图步骤使命中下标错位，审核窗仍显示未打码的缩略图";
+    EXPECT_EQ(after[1].thumbnail.size(), gradientThumbnail.size());
+    EXPECT_EQ(after[2].thumbnail.pixelColor(thumbnailPoint), flatThumbnail.pixelColor(thumbnailPoint))
+        << "未命中的缩略图不该被重读刷新";
+    const QImage rewritten{after[1].imagePath};
+    ASSERT_FALSE(rewritten.isNull());
+    EXPECT_NE(rewritten.pixelColor(thumbnailPoint), before[1].thumbnail.pixelColor(thumbnailPoint))
+        << "命中步骤的盘上文件应已原位打码";
+    const QImage sentinelAfter{after[2].imagePath};
+    ASSERT_FALSE(sentinelAfter.isNull());
+    EXPECT_EQ(sentinelAfter.pixelColor(thumbnailPoint), sentinel.pixelColor(thumbnailPoint))
+        << "未命中的盘上文件不该被改写";
+
+    auto *review = coordinator->reviewWindowForTesting();
+    review->discardWithoutConfirmationForTesting();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}

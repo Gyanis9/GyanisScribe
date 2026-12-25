@@ -154,7 +154,8 @@ namespace GyanisScribe::App
         /**
          * @brief 本轮参数装配的结果，只给用例看
          * @return 与 toggle() 起录前拼出来的那一份是同一条路径
-         * @note 产品代码不许调：它绕过起录，只为让用例能在不起录的前提下判「这一轮带不带这一路声音」。
+         * @note 产品代码不许调：它绕过起录，只为让用例能在不起录的前提下判「这一轮带不带这一路声音」；
+         *       它只读设置，不反映 startRecording(request) 对 mode/screenName/region 的覆盖。
          */
         [[nodiscard]] GyanisScribe::Base::Expected<GyanisScribe::Core::RecorderConfig> configForTesting() const;
 
@@ -194,7 +195,8 @@ namespace GyanisScribe::App
         void announceStartFailure(const GyanisScribe::Base::Error &error);
 
         /// 摆出控制条：一轮一扇，已经在屏幕上就抬起原来那一扇，不另开
-        void showHud();
+        /// @return true 表示控制条已显示；当前平台不能排除捕获时为 false，控制条保持隐藏
+        [[nodiscard]] bool showHud();
         /// 收起并销毁控制条；随它一起停掉每秒读数
         void hideHud();
         /// 把当前秒数与暂停状态推给控制条（只改读数，不重建控件）

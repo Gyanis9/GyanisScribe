@@ -3294,7 +3294,7 @@ namespace GyanisScribe
                          });
 
         // 纯色替身帧里没有文字也没有码：检测器给空清单
-        m_controller->capture().handlePrivacyScan(window.canvas().image, Core::OcrResult{});
+        m_controller->capture().handlePrivacyScan(window.canvas().image, Core::OcrResult{}, window.contentRevision());
 
         EXPECT_TRUE(waitUntil([&messages] { return messages >= 1; })) << "后台条码识别完成后没有给出结果提示";
         EXPECT_EQ(messages, 1) << "无命中该只说一句结果";
@@ -3330,7 +3330,7 @@ namespace GyanisScribe
         stale.fill(Qt::black);
         ASSERT_NE(stale.cacheKey(), window.canvas().image.cacheKey());
 
-        m_controller->capture().handlePrivacyScan(stale, Core::OcrResult{});
+        m_controller->capture().handlePrivacyScan(stale, Core::OcrResult{}, window.contentRevision());
 
         EXPECT_EQ(messages, 1) << "过期结果该被挡下并说清出路";
         EXPECT_EQ(said, Base::uiText("画布已更新，请重新执行隐私打码")) << said.toStdString();
@@ -3378,7 +3378,7 @@ namespace GyanisScribe
                              said = message;
                          });
 
-        m_controller->capture().handlePrivacyScan(scanned, Core::OcrResult{});
+        m_controller->capture().handlePrivacyScan(scanned, Core::OcrResult{}, window.contentRevision());
 
         EXPECT_EQ(messages, 1) << "关窗之后回来的结果既没落笔也没把原因说给用户";
         EXPECT_EQ(said, Base::uiText("当前没有正在编辑的标注，请重新截图后再试")) << said.toStdString();
@@ -3417,7 +3417,7 @@ namespace GyanisScribe
                              said = message;
                          });
 
-        m_controller->capture().handlePrivacyScan(scanned, Core::OcrResult{});
+        m_controller->capture().handlePrivacyScan(scanned, Core::OcrResult{}, window.contentRevision());
 
         EXPECT_EQ(messages, 1) << "系统关窗之后回来的结果既没落笔也没把原因说给用户";
         EXPECT_EQ(said, Base::uiText("当前没有正在编辑的标注，请重新截图后再试")) << said.toStdString();
@@ -3472,7 +3472,7 @@ namespace GyanisScribe
                          });
         driver.start();
 
-        m_controller->capture().handlePrivacyScan(scanned, result);
+        m_controller->capture().handlePrivacyScan(scanned, result, window.contentRevision());
 
         EXPECT_TRUE(waitUntil([&messages] { return messages >= 1; })) << "审核确认后没有给出成功提示";
         EXPECT_EQ(messages, 1) << "有命中时既没落笔也没给成功提示";
@@ -3538,7 +3538,7 @@ namespace GyanisScribe
                          });
         driver.start();
 
-        m_controller->capture().handlePrivacyScan(scanned, result);
+        m_controller->capture().handlePrivacyScan(scanned, result, window.contentRevision());
 
         EXPECT_TRUE(waitUntil([&messages] { return messages >= 1; })) << "审核期间收场后没有提示";
         EXPECT_EQ(messages, 1) << "审核期间收场后既没落笔也没说清原因";
@@ -3591,7 +3591,7 @@ namespace GyanisScribe
                          });
 
         // 直接发一条成功结果：逐带识别由 TestTiledPrivacyScanner 的假引擎驱动，这里判的是这根线
-        scanner.scanSucceeded(window.canvas().image, Core::OcrResult{});
+        scanner.scanSucceeded(window.canvas().image, Core::OcrResult{}, window.contentRevision());
         EXPECT_TRUE(waitUntil([&canvasMessages] { return canvasMessages >= 1; })) << "扫描器的结果没有落到画布那一层";
         EXPECT_EQ(canvasMessages, 1) << "扫描器的结果没有落到画布那一层";
         EXPECT_EQ(said, Base::uiText("未发现可打码的敏感信息。分享前请自行检查。")) << said.toStdString();
@@ -3706,7 +3706,7 @@ namespace GyanisScribe
         auto gate    = std::make_shared<BarcodeGate>();
         auto cleanup = qScopeGuard([gate] { gate->release(); });
         capture.setBarcodeReaderForTesting(gatedBarcodeReader(gate, std::nullopt));
-        capture.handlePrivacyScan(window.canvas().image, phoneOcrResult());
+        capture.handlePrivacyScan(window.canvas().image, phoneOcrResult(), window.contentRevision());
         ASSERT_TRUE(waitUntil([gate] { return gate->entered.load(); }));
         m_source->setFrame(makeFrame(m_realScreenName, QRect{0, 0, kFrameWidth, kFrameHeight}, QColor(0, 200, 0)));
         window.refreshRequested();
@@ -3763,7 +3763,7 @@ namespace GyanisScribe
                              }
                          });
         driver.start();
-        capture.handlePrivacyScan(window.canvas().image, phoneOcrResult());
+        capture.handlePrivacyScan(window.canvas().image, phoneOcrResult(), window.contentRevision());
         ASSERT_TRUE(waitUntil([gate] { return gate->entered.load(); }));
         gate->release();
         ASSERT_TRUE(waitUntil([&messages] { return messages >= 1; })) << "审核确认后没有结算提示";

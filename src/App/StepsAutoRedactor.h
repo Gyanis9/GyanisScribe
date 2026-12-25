@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include "Base/Types.h"
+
 #include <QFutureWatcher>
 #include <QObject>
 #include <QtGlobal>
@@ -20,6 +22,11 @@
 #include <vector>
 
 class QImage;
+
+namespace GyanisScribe::Plugins
+{
+    struct BarcodeReading;
+}
 
 namespace GyanisScribe::Core
 {
@@ -46,6 +53,9 @@ namespace GyanisScribe::App
         Q_OBJECT
 
     public:
+        /// 码识别函数的错误通道承载缺后端、识别异常等失败，供批扫决定跳过还是整张记失败
+        using BarcodeReader = std::function<GyanisScribe::Base::Expected<std::vector<GyanisScribe::Plugins::BarcodeReading>>(const QImage &)>;
+
         /**
          * @brief 生产构造
          * @param settings 配置来源
@@ -59,8 +69,10 @@ namespace GyanisScribe::App
          * @param settings 配置来源
          * @param engine 识别后端，所有权移入
          * @param parent Qt 父对象
+         * @param barcodeReader 仅用例注入的码识别函数；为空时走生产实现
          */
-        StepsAutoRedactor(GyanisScribe::Core::ISettingsStore &settings, std::unique_ptr<GyanisScribe::Core::IOcrEngine> engine, QObject *parent = nullptr);
+        StepsAutoRedactor(GyanisScribe::Core::ISettingsStore &settings, std::unique_ptr<GyanisScribe::Core::IOcrEngine> engine, QObject *parent = nullptr,
+                         BarcodeReader barcodeReader = {});
 
         /**
          * @brief 析构
@@ -110,6 +122,7 @@ namespace GyanisScribe::App
         GyanisScribe::Core::ISettingsStore             &m_settings;           ///< 配置来源，不拥有
         GyanisScribe::Platform::IPlatformIntegration   *m_integration = nullptr; ///< 生产构造的平台能力来源，不拥有
         std::unique_ptr<GyanisScribe::Core::IOcrEngine> m_engine;           ///< 批扫独占的后端，首次用到时建
+        BarcodeReader                                 m_barcodeReader;       ///< 仅用例替换码识别；生产路径留空用 readBarcodes
         QFutureWatcher<BatchOutcome>                 m_watcher;             ///< 后台任务的回接点
         int                                           m_total    = 0;       ///< 这一批共有几张
         int                                           m_redacted = 0;       ///< 打了几张

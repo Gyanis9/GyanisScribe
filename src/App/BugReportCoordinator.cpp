@@ -323,6 +323,14 @@ namespace GyanisScribe::App
                                                ? GyanisScribe::Base::uiTextUtf8("二维码识别过程中出现未知错误，请自行检查后再分享。")
                                                : outcome.error().message;
                 m_dialog->setScanUnavailable(QString::fromStdString(reason));
+            } else if (!outcome && outcome.error().code != GyanisScribe::Base::ErrorCode::DependencyMissing)
+            {
+                // 只有缺可选的码识别后端才允许跳过并继续文本检测；后端不支持、平台错误等真实失败都不能当成「没有码」放行截图保存
+                GyanisScribe::Base::Logger::warning(std::format("Bug 报告里的二维码识别不可用：{}", outcome.error().message));
+                const std::string reason = outcome.error().message.empty()
+                                                   ? GyanisScribe::Base::uiTextUtf8("二维码识别过程中出现未知错误，请自行检查后再分享。")
+                                                   : GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("二维码识别失败：{}。请自行检查后再分享。"), outcome.error().message);
+                m_dialog->setScanUnavailable(QString::fromStdString(reason));
             } else
             {
                 std::vector<QRect> boxes;
@@ -341,7 +349,7 @@ namespace GyanisScribe::App
                     }
                 } else
                 {
-                    // 码识别后端不在场不该拖住文本检测：记下原因，清单里不出现二维码项
+                    // 仅缺可选的码识别后端时跳过：记下原因，清单里不出现二维码项，继续文本检测
                     GyanisScribe::Base::Logger::warning(std::format("Bug 报告里的二维码识别已跳过：{}", outcome.error().message));
                 }
 

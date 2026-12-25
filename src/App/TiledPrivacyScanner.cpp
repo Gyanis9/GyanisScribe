@@ -29,29 +29,32 @@ namespace GyanisScribe::App
         return m_scanning;
     }
 
-    void TiledPrivacyScanner::start(const QImage &image)
+    void TiledPrivacyScanner::start(const QImage &image, const quint64 contentRevision)
     {
         if (m_scanning)
         {
             // 协调器是单飞的：这一带没回来之前再发请求会被它直接丢掉，这一轮就会永远等下去。
             // 作废旧一轮、把新图记下，等那一带回来再开新一轮
-            m_abandoned    = true;
-            m_pendingImage = image;
+            m_abandoned       = true;
+            m_pendingImage    = image;
+            m_pendingRevision = contentRevision;
             return;
         }
-        beginScan(image);
+        beginScan(image, contentRevision);
     }
 
-    void TiledPrivacyScanner::beginScan(const QImage &image)
+    void TiledPrivacyScanner::beginScan(const QImage &image, const quint64 contentRevision)
     {
-        m_image = image;
+        m_image           = image;
+        m_contentRevision = contentRevision;
         m_tiles =
                 GyanisScribe::Core::Privacy::scanTilesForImage(image.size(), GyanisScribe::Core::Privacy::kPrivacyScanBandHeight, GyanisScribe::Core::Privacy::kPrivacyScanOverlap);
-        m_nextTile     = 0;
-        m_merged       = GyanisScribe::Core::OcrResult{};
-        m_inFlightKey  = 0;
-        m_abandoned    = false;
-        m_pendingImage = QImage{};
+        m_nextTile        = 0;
+        m_merged          = GyanisScribe::Core::OcrResult{};
+        m_inFlightKey     = 0;
+        m_abandoned       = false;
+        m_pendingImage    = QImage{};
+        m_pendingRevision = 0;
 
         if (m_tiles.empty())
         {
@@ -93,7 +96,7 @@ namespace GyanisScribe::App
         if (m_nextTile >= m_tiles.size())
         {
             m_scanning = false;
-            emit scanSucceeded(m_image, m_merged);
+            emit scanSucceeded(m_image, m_merged, m_contentRevision);
             return;
         }
         const QRect tile = m_tiles[m_nextTile++];
@@ -115,7 +118,9 @@ namespace GyanisScribe::App
             m_scanning = false;
             if (!m_pendingImage.isNull())
             {
-                beginScan(std::exchange(m_pendingImage, QImage{}));
+                const QImage  pendingImage    = std::exchange(m_pendingImage, QImage{});
+                const quint64 pendingRevision = std::exchange(m_pendingRevision, 0);
+                beginScan(pendingImage, pendingRevision);
             }
             return;
         }
@@ -132,7 +137,9 @@ namespace GyanisScribe::App
             m_scanning    = false;
             if (!m_pendingImage.isNull())
             {
-                beginScan(std::exchange(m_pendingImage, QImage{}));
+                const QImage  pendingImage    = std::exchange(m_pendingImage, QImage{});
+                const quint64 pendingRevision = std::exchange(m_pendingRevision, 0);
+                beginScan(pendingImage, pendingRevision);
             }
             return;
         }

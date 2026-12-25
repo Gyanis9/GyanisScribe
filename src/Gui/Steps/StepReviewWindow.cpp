@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <type_traits>
 #include <utility>
 
 namespace GyanisScribe::Gui
@@ -648,79 +649,141 @@ namespace GyanisScribe::Gui
         }
     }
 
+    // 入队返回后只剩不分配的移动；若 QFuture 的移动构造会抛，就不能在启动前提交活动标记。
+    static_assert(std::is_nothrow_move_constructible_v<QFuture<Base::Expected<void>>>);
+
     void StepReviewWindow::startExport(const ExportKind kind,
                                        const std::filesystem::path &filePath,
                                        std::vector<Core::RecordedStep> steps,
                                        const QDateTime &generatedAt)
     {
-        m_exporting = true;
-        m_exportKind = kind;
-        m_exportPath = filePath;
-        m_lastExportResult.reset();
-        setStatus(Base::uiText("正在导出…"), false);
-        updateActions();
-
-        // 一次只允许一个 watcher 连接：被放弃或析构打断的导出不会再回接本窗，
-        // 正常结束后由 handleExportFinished 再次确认只有当前导出才结算
-        QObject::disconnect(&m_exportWatcher, nullptr, this, nullptr);
-        QObject::connect(&m_exportWatcher, &QFutureWatcher<Base::Expected<void>>::finished, this, &StepReviewWindow::handleExportFinished);
-
         // worker 只拿到按值快照的步骤与路径，不捕获 this，不碰 QObject、QWidget、Session 或临时目录。
-        // Qt 6.12 起 QPainter 可跨线程绘制 QImage，QFont/QFontMetricsF 会在线程本地字体缓存中加载字形，
+        // Qt 6.12 起 QPainter 可跨线程绘制 QImage，QFont/QFontMetricsF 会在线程本地的字体缓存中加载字形，
         // worker 线程的缓存不启动定时器、随线程退出释放；这里显式捕获 std::exception，避免异常被包进
         // QFuture 后在 result() 处意外逃逸
-        std::function<void()>                  hook = m_exportWorkerHookForTesting;
-        std::function<void(std::size_t)>       prepareHook = m_exportPrepareHookForTesting;
-        m_exportWatcher.setFuture(QtConcurrent::run([kind, filePath, steps = std::move(steps), generatedAt, hook = std::move(hook), prepareHook = std::move(prepareHook)]() -> Base::Expected<void> {
-            try
+        std::function<void()>            hook = m_exportWorkerHookForTesting;
+        std::function<void(std::size_t)> prepareHook = m_exportPrepareHookForTesting;
+        // 钩子的拷贝和入队前的状态准备尚未拥有 worker；任何异常都只回滚活动标记，再交给导出入口报错。
+        std::function<void()> launchHook = m_exportLaunchHookForTesting;
+        std::function<void()> attachHook = m_exportAttachHookForTesting;
+        bool hasWorker = false;
+        try
+        {
+            m_exportFuture.reset();
+            m_exporting = true;
+            m_exportKind = kind;
+            m_exportPath = filePath;
+            m_lastExportResult.reset();
+            setStatus(Base::uiText("正在导出…"), false);
+            updateActions();
+            if (launchHook)
             {
-                if (hook)
-                {
-                    hook();
-                }
-                std::vector<QImage> images;
-                images.reserve(steps.size());
-                for (std::size_t position = 0; position < steps.size(); ++position)
-                {
-                    if (prepareHook)
-                    {
-                        prepareHook(position);
-                    }
-                    images.push_back(Core::annotatedStepImage(steps[position], static_cast<int>(position) + 1));
-                }
-                if (kind == ExportKind::Html)
-                {
-                    return Core::writeStepHtml(filePath, steps, generatedAt, images);
-                }
-                return writeStepPdf(filePath, steps, generatedAt, images);
-            } catch (const std::exception &error)
-            {
-                return std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败") + ": " + error.what()});
-            } catch (...)
-            {
-                return std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败")});
+                launchHook();
             }
-        }));
+            QFuture<Base::Expected<void>> startedFuture = QtConcurrent::run([kind, filePath, steps = std::move(steps), generatedAt, hook = std::move(hook), prepareHook = std::move(prepareHook)]() -> Base::Expected<void> {
+                try
+                {
+                    if (hook)
+                    {
+                        hook();
+                    }
+                    std::vector<QImage> images;
+                    images.reserve(steps.size());
+                    for (std::size_t position = 0; position < steps.size(); ++position)
+                    {
+                        if (prepareHook)
+                        {
+                            prepareHook(position);
+                        }
+                        images.push_back(Core::annotatedStepImage(steps[position], static_cast<int>(position) + 1));
+                    }
+                    if (kind == ExportKind::Html)
+                    {
+                        return Core::writeStepHtml(filePath, steps, generatedAt, images);
+                    }
+                    return writeStepPdf(filePath, steps, generatedAt, images);
+                } catch (const std::exception &error)
+                {
+                    return std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败") + ": " + error.what()});
+                } catch (...)
+                {
+                    return std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败")});
+                }
+            });
+            // 入队返回后只做不分配的移动：从这里起任务所有权归窗口，随后即使回接失败也不能回滚活动标记。
+            m_exportFuture.emplace(std::move(startedFuture));
+            hasWorker = true;
+        } catch (...)
+        {
+            if (!hasWorker)
+            {
+                m_exporting = false;
+            }
+            throw;
+        }
+
+        // 一次只允许一个 watcher 连接：被放弃或析构打断的导出不会再回接本窗。
+        // 回接只负责尽早结算；失败时任务仍由 m_exportFuture 持有，直接等这次纯 IO 任务结束并结算它的结果，
+        // 不能把回接错误当成导出失败上报，也不能覆盖仍在写盘的导出状态。回接失败很少见，
+        // 这次同步等待换取窗口不放行第二个写者、不丢失原任务；正常路径不会走到这里。
+        try
+        {
+            if (attachHook)
+            {
+                attachHook();
+            }
+            QObject::disconnect(&m_exportWatcher, nullptr, this, nullptr);
+            QObject::connect(&m_exportWatcher, &QFutureWatcher<Base::Expected<void>>::finished, this, &StepReviewWindow::handleExportFinished);
+            m_exportWatcher.setFuture(*m_exportFuture);
+        } catch (...)
+        {
+            QObject::disconnect(&m_exportWatcher, nullptr, this, nullptr);
+            waitForRunningExport();
+        }
     }
 
     void StepReviewWindow::handleExportFinished()
     {
-        // 等待结算会先断连再同步收尾，但已投递的旧 finished 事件仍可能在之后才送达；
-        // 若那时新导出已开始，watcher 尚未结束，直接忽略，避免拿旧通知去结算新导出
-        if (!m_exporting || !m_exportWatcher.isFinished())
+        // 结果只认窗口持有的原 future，不依赖回接是否成功。等待结算会先断连再同步收尾，
+        // 但已投递的旧 finished 事件仍可能在之后才送达：当前任务未结束就不结算，避免提前放行第二个写者。
+        if (!m_exporting || !m_exportFuture || !m_exportFuture->isFinished())
         {
             return;
         }
-        settleExport(m_exportWatcher.result());
+        finishExport();
     }
 
-    void StepReviewWindow::settleExport(const Base::Expected<void> &result)
+    void StepReviewWindow::finishExport()
     {
-        m_exporting = false;
-        m_lastExportResult = result;
-        if (!result)
+        if (!m_exporting || !m_exportFuture || !m_exportFuture->isFinished())
         {
-            setStatus(QString::fromStdString(result.error().message), true);
+            return;
+        }
+        // 先结束活动状态并释放成员里的任务所有权：即使下面的结果读取或后续界面更新抛异常，
+        // 也不再占住导出状态或放行第二个写者。工人在入队前已捕获全部自身异常；这里兜住 QPromise
+        // 记下的异常（包括 worker 的 catch 在构造错误文案时又分配失败）以及结果读取异常。
+        m_exporting = false;
+        std::optional<QFuture<Base::Expected<void>>> finishedFuture = std::move(m_exportFuture);
+        m_exportFuture.reset();
+        Base::Expected<void> result = std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败")});
+        try
+        {
+            result = finishedFuture->takeResult();
+        } catch (const std::exception &error)
+        {
+            result = std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败") + ": " + error.what()});
+        } catch (...)
+        {
+        }
+        settleExport(std::move(result));
+    }
+
+    void StepReviewWindow::settleExport(Base::Expected<void> result)
+    {
+        m_lastExportResult.emplace(std::move(result));
+        if (!*m_lastExportResult)
+        {
+            setStatus(QString::fromStdString(m_lastExportResult->error().message), true);
             updateActions();
             return;
         }
@@ -755,20 +818,30 @@ namespace GyanisScribe::Gui
         m_exportPrepareHookForTesting = std::move(hook);
     }
 
+    void StepReviewWindow::setExportLaunchHookForTesting(std::function<void()> hook)
+    {
+        m_exportLaunchHookForTesting = std::move(hook);
+    }
+
+    void StepReviewWindow::setExportAttachHookForTesting(std::function<void()> hook)
+    {
+        m_exportAttachHookForTesting = std::move(hook);
+    }
+
     void StepReviewWindow::waitForRunningExport()
     {
-        // 先断开回接，不再让已结束导出向本窗投递调用；本地导出不可取消，只能等它的纯 IO 与排版走完
+        // 先断开回接，不再让已结束导出向本窗投递调用；回接失败也直接等窗口持有的原任务。
+        // 本地导出不可取消，只能等它的纯 IO 与排版走完
         QObject::disconnect(&m_exportWatcher, nullptr, this, nullptr);
-        if (!m_exporting && !m_exportWatcher.isRunning())
+        if (!m_exporting || !m_exportFuture)
         {
             return;
         }
-        m_exportWatcher.waitForFinished();
+        m_exportFuture->waitForFinished();
         // 等待期间 worker 可能刚要投递调用：断连会清掉投递，再结算一次结果让状态与按钮保持一致
-        if (m_exporting)
+        if (m_exporting && m_exportFuture)
         {
-            const Base::Expected<void> result = m_exportWatcher.result();
-            settleExport(result);
+            finishExport();
         }
     }
 

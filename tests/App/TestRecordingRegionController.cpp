@@ -15,6 +15,7 @@
 #include "Core/Settings/SettingsStore.h"
 #include "Gui/Annotation/AnnotationToolbarGeometry.h"
 #include "Gui/Controls/Toast.h"
+#include "Gui/Record/RecordingHud.h"
 #include "Gui/Record/RecordingRegionOverlay.h"
 #include "Gui/Record/RecordingToolbar.h"
 #include "Gui/Resources/IconProvider.h"
@@ -167,7 +168,9 @@ namespace
     public:
         [[nodiscard]] GyanisScribe::Platform::PlatformCapabilities capabilities() const noexcept override
         {
-            return {};
+            GyanisScribe::Platform::PlatformCapabilities capabilities;
+            capabilities.captureExclusion = m_captureExclusion;
+            return capabilities;
         }
 
         [[nodiscard]] QString displayName() const override
@@ -212,8 +215,12 @@ namespace
         [[nodiscard]] Expected<void> excludeWindowFromCapture(const quintptr windowHandle) const override
         {
             static_cast<void>(windowHandle);
+            ++m_exclusionCalls;
             return {};
         }
+
+        bool m_captureExclusion = true; ///< 默认保留原能力位真值；用例可改为 false 模拟旧系统
+        mutable int m_exclusionCalls = 0; ///< 排除接口被调用的次数
     };
 
     /**
@@ -659,6 +666,50 @@ namespace
         m_coordinator->cancel();
         spinFor(kStopSettleMs);
     }
+
+TEST_F(RecordingRegionControllerFixture, StartRecordingWithoutCaptureExclusionStillRecordsWithHiddenHud)
+{
+    m_platform.m_captureExclusion = false;
+    ASSERT_TRUE(m_controller->begin());
+    RecordingRegionOverlay *const overlay = visibleOverlay();
+    ASSERT_NE(overlay, nullptr);
+    dragOn(*overlay, kDragFrom, kDragTo);
+    clickStartButton();
+
+    ASSERT_TRUE(spinUntil([this] { return m_coordinator->isRecording(); }));
+    EXPECT_FALSE(m_coordinator->isHudVisible());
+    EXPECT_EQ(m_platform.m_exclusionCalls, 0);
+    for (auto *const widget: QApplication::topLevelWidgets())
+    {
+        auto *const hud = qobject_cast<GyanisScribe::Gui::RecordingHud *>(widget);
+        if (hud != nullptr)
+            EXPECT_FALSE(hud->isVisible());
+    }
+    const auto config = m_coordinator->configForTesting();
+    ASSERT_TRUE(config.has_value()) << config.error().message;
+    const QRect selected = QRect(kDragFrom, kDragTo).normalized();
+    EXPECT_EQ(config->region, selected);
+    m_coordinator->cancel();
+    ASSERT_TRUE(spinUntil([this] { return m_coordinator->isIdle(); }));
+}
+
+TEST_F(RecordingRegionControllerFixture, StartFullScreenRecordingWithoutCaptureExclusionAlsoStarts)
+{
+    m_platform.m_captureExclusion = false;
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordScope, QStringLiteral("FullScreen")).has_value());
+    ASSERT_TRUE(m_controller->begin());
+    ASSERT_NE(visibleOverlay(), nullptr);
+    clickStartButton();
+
+    ASSERT_TRUE(spinUntil([this] { return m_coordinator->isRecording(); }));
+    EXPECT_FALSE(m_coordinator->isHudVisible());
+    EXPECT_EQ(m_platform.m_exclusionCalls, 0);
+    const auto config = m_coordinator->configForTesting();
+    ASSERT_TRUE(config.has_value()) << config.error().message;
+    EXPECT_EQ(config->mode, RecordMode::FullScreen);
+    m_coordinator->cancel();
+    ASSERT_TRUE(spinUntil([this] { return m_coordinator->isIdle(); }));
+}
 
     /**
      * @brief 从没动过「录制范围」下拉的用户也进得来

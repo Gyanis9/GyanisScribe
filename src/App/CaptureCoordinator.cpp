@@ -1034,10 +1034,19 @@ namespace GyanisScribe::App
                     barcodeBoxes.push_back(box);
                 }
             }
+        } else if (outcome.error().code == GyanisScribe::Base::ErrorCode::DependencyMissing)
+        {
+            // 只有缺可选码识别后端才允许跳过：记下原因，清单里不出现二维码项，接着跑文本检测
+            GyanisScribe::Base::Logger::warning(std::format("隐私扫描里的二维码识别已跳过：{}", outcome.error().message));
         } else
         {
-            // 码识别后端不在场或这次异常都不该拖住文本检测：记下原因，清单里不出现二维码项
-            GyanisScribe::Base::Logger::warning(std::format("隐私扫描里的二维码识别已跳过：{}", outcome.error().message));
+            // 这次码识别没有完成（异常、后端不支持等）：不能当成「没有码」放进无敏感提示或成功打码
+            GyanisScribe::Base::Logger::warning(std::format("隐私扫描里的二维码识别失败：{}", outcome.error().message));
+            const std::string reason = outcome.error().message.empty()
+                                           ? GyanisScribe::Base::uiTextUtf8("二维码/条形码识别失败。请自行检查后在图像中手动确认")
+                                           : GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("二维码/条形码识别失败：{}。请自行检查后在图像中手动确认"), outcome.error().message);
+            emit messageForUser(QString::fromStdString(reason), GyanisScribe::Gui::ToastKind::Danger);
+            return;
         }
 
         const auto items = GyanisScribe::Core::Privacy::detectPii(job->ocrResult, barcodeBoxes, job->image.size());
@@ -1181,7 +1190,7 @@ namespace GyanisScribe::App
         m_dependencies.bugReport.openReport(image, canvas.image, context, m_annotationWindow.get());
     }
 
-    void CaptureCoordinator::handlePrivacyScan(const QImage &image, const GyanisScribe::Core::OcrResult &result)
+    void CaptureCoordinator::handlePrivacyScan(const QImage &image, const GyanisScribe::Core::OcrResult &result, const quint64 requestedRevision)
     {
         // 识别是异步的：回来时这一轮标注可能已经收起（Esc、X 或交付出口），引擎与画布却还留着上一轮。
         // 先认轮次再认底图：没有正在编辑的标注时既不该弹审核，也不该往看不见的画布上落笔
@@ -1199,13 +1208,19 @@ namespace GyanisScribe::App
             emit messageForUser(GyanisScribe::Base::uiText("画布已更新，请重新执行隐私打码"), GyanisScribe::Gui::ToastKind::Information);
             return;
         }
+        // 底图没换但内容已变（刷新同图、移动/撤销/已落的打码）：发起时采样到的修订号必须仍是当前值，否则旧框会落到新内容上
+        if (requestedRevision != m_annotation->contentRevision())
+        {
+            emit messageForUser(GyanisScribe::Base::uiText("画布已更新，请重新执行隐私打码"), GyanisScribe::Gui::ToastKind::Information);
+            return;
+        }
 
         BarcodeJob job;
         job.image       = image;
         job.ocrResult   = result;
         job.logicalSize = canvas.logicalSize;
         job.canvasKey   = static_cast<quint64>(image.cacheKey());
-        job.contentRevision = m_annotation->contentRevision();
+        job.contentRevision = requestedRevision;
         job.generation  = m_roundGeneration;
         job.kind        = BarcodeJobKind::PrivacyScan;
         if (m_runningBarcodeJob || m_dispatchingBarcode)

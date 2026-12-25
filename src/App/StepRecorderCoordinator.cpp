@@ -269,11 +269,16 @@ namespace GyanisScribe::App
 
         // 只扫真的抓到图的那几步：抓屏失败的步骤本来就没有文件，也无从打码
         std::vector<StepsAutoRedactor::StepImage> images;
-        for (const auto &step: m_session.steps())
+        std::vector<std::size_t> stepIndices;
+        images.reserve(m_session.count());
+        stepIndices.reserve(m_session.count());
+        for (std::size_t index = 0; index < m_session.count(); ++index)
         {
+            const auto &step = m_session.steps()[index];
             if (!step.imagePath.isEmpty())
             {
                 images.push_back(StepsAutoRedactor::StepImage{step.imagePath.toStdWString(), step.imageDevicePixelRatio});
+                stepIndices.push_back(index);
             }
         }
         if (images.empty())
@@ -291,16 +296,22 @@ namespace GyanisScribe::App
         emit messageForUser(Base::uiText("正在检查步骤截图里的敏感信息…"), Gui::ToastKind::Information);
         const quint64 generation = m_sessionGeneration;
         m_autoRedactor->run(std::move(images),
-                            [this, generation](const int, const int redacted, const int failed, const std::vector<std::size_t> &redactedIndices)
+                            [this, generation, stepIndices = std::move(stepIndices)](const int, const int redacted, const int failed,
+                                                                                    const std::vector<std::size_t> &redactedIndices)
                             {
                                 if (generation != m_sessionGeneration)
                                 {
                                     return;
                                 }
                                 // 只重读被原位覆写的整图；未命中的文件没动，不再在界面线程逐张读整图缩放。
-                                // 索引来自收集 images 时的会话顺序，审核窗尚未打开、顺序未变。
-                                for (const std::size_t index: redactedIndices)
+                                // 批扫只接收有图的步骤，它的命中下标是过滤后数组的下标；审核窗尚未打开，会话顺序未变。
+                                for (const std::size_t imageIndex: redactedIndices)
                                 {
+                                    if (imageIndex >= stepIndices.size())
+                                    {
+                                        continue;
+                                    }
+                                    const std::size_t index = stepIndices[imageIndex];
                                     if (index >= m_session.count() || m_session.steps()[index].imagePath.isEmpty())
                                     {
                                         continue;

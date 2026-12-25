@@ -83,11 +83,9 @@ namespace GyanisScribe::Gui
             return parts.join(QStringLiteral(" · "));
         }
 
-        /// 有图时注册资源并写 img，没有图时给占位
-        [[nodiscard]] QString stepImageBlock(QTextDocument &document, const Core::RecordedStep &step, const int displayNumber, const QImage *prepared)
+        /// 有图时注册资源并写 img，没有图时给占位；只处理传入的图，预准备缺项不回退读盘。
+        [[nodiscard]] QString stepImageBlock(QTextDocument &document, const Core::RecordedStep &step, const int displayNumber, const QImage &annotated)
         {
-            // prepared 非空表示调用方已备好截图（可在工作线程准备），这里只做纯缩放与资源注册，不再读盘或画字
-            const QImage annotated = prepared != nullptr ? *prepared : Core::annotatedStepImage(step, displayNumber);
             if (!annotated.isNull())
             {
                 QImage printable = annotated;
@@ -126,6 +124,7 @@ namespace GyanisScribe::Gui
             html.reserve(static_cast<qsizetype>(steps.size()) * 1024 + 1024);
             html.append(QStringLiteral("<h1>%1</h1><p>%2</p>").arg(tutorialTitle, summary));
 
+            const QImage missingImage;
             for (std::size_t position = 0; position < steps.size(); ++position)
             {
                 const Core::RecordedStep &step          = steps[position];
@@ -138,8 +137,17 @@ namespace GyanisScribe::Gui
                 {
                     html.append(QStringLiteral("<p>%1</p>").arg(meta));
                 }
-                const QImage *prepared = preparedImages != nullptr && position < preparedImages->size() ? &(*preparedImages)[position] : nullptr;
-                html.append(stepImageBlock(document, step, displayNumber, prepared));
+                if (preparedImages != nullptr)
+                {
+                    // 预准备模式只用传入的图；缺项或空图按无图写占位，绝不回退读盘或重新标注。
+                    const QImage &prepared = position < preparedImages->size() ? (*preparedImages)[position] : missingImage;
+                    html.append(stepImageBlock(document, step, displayNumber, prepared));
+                }
+                else
+                {
+                    // 旧同步入口保留原行为：在调用线程按最终显示序号读盘并现场标注。
+                    html.append(stepImageBlock(document, step, displayNumber, Core::annotatedStepImage(step, displayNumber)));
+                }
             }
             return html;
         }

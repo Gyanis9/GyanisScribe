@@ -1006,6 +1006,12 @@ namespace GyanisScribe::Gui
         void cancelInterruptedDrag();
 
         /**
+         * @brief 裁剪、缩放手柄拖拽或整窗拖动期间指针离开贴边窗时，把自动收起推迟到手势结束
+         * @details 手势还没松手就收起会让贴图滑走，打断用户正在做的操作；手势结束后若指针仍在窗外再收起。
+         */
+        void settleDeferredDockCollapse();
+
+        /**
          * @brief 裁剪框（窗口坐标）
          * @return 拖出来过的框；还没拖时为空
          */
@@ -1057,6 +1063,7 @@ namespace GyanisScribe::Gui
         Core::ScreenEdge                              m_edgeDock            = Core::ScreenEdge::None;      ///< 贴的是哪条屏边；None 表示没贴
         QRect                                         m_dockArea;                                          ///< 贴边那一刻那块屏的可用区，收起与展开都按它算
         bool                                          m_dockCollapsed = false;                             ///< 贴边后是不是收成了那一条
+        bool                                          m_dockCollapseDeferred = false;                      ///< 手势中被 leave 要求收起：等松手或裁剪结束再收
         std::unique_ptr<SpringValue>                  m_geometrySpring;                                    ///< 吸附与贴边收展的几何弹簧；没有动画时为空
         QRect                                         m_geometryStart;                                     ///< 本段几何动画的起点
         QRect                                         m_geometryTarget;                                    ///< 本段几何动画的目标

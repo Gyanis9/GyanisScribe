@@ -14,6 +14,7 @@
 
 #include <QDialog>
 #include <QDateTime>
+#include <QFuture>
 #include <QFutureWatcher>
 #include <QHash>
 #include <QIcon>
@@ -170,6 +171,20 @@ namespace GyanisScribe::Gui
          */
         void setExportPrepareHookForTesting(std::function<void(std::size_t)> hook);
 
+        /**
+         * @brief 注入后台导出提交前的钩子，仅供用例模拟启动异常并验证完整回滚
+         * @param hook 在 GUI 线程、本次导出的临时状态已建立且 worker 尚未入队前调用；抛异常则本次导出不启动、
+         *             该临时状态回滚，由调用方记录失败原因并恢复按钮，随后可再次导出；传空函数清除注入
+         */
+        void setExportLaunchHookForTesting(std::function<void()> hook);
+
+        /**
+         * @brief 注入 worker 已启动、完成通知尚未回接时的钩子，仅供用例模拟回接异常
+         * @param hook 在 GUI 线程、任务所有权已由本窗口持有且 worker 可能已运行时调用；抛异常时
+         *             保留原任务并等它在 GUI 线程安全结算，不放行第二个写者；传空函数清除注入
+         */
+        void setExportAttachHookForTesting(std::function<void()> hook);
+
     signals:
         /**
          * @brief 会话已清理、窗口即将关闭
@@ -229,11 +244,13 @@ namespace GyanisScribe::Gui
                          const std::filesystem::path &filePath,
                          std::vector<Core::RecordedStep> steps,
                          const QDateTime &generatedAt);
-        /// 后台导出结束时在 GUI 线程结算结果、状态与按钮
+        /// 后台导出结束时在 GUI 线程从窗口持有的 future 读取并结算结果、状态与按钮
         void handleExportFinished();
-        /// 结算一次导出结果：记录结果、更新状态行与按钮
-        void settleExport(const Base::Expected<void> &result);
-        /// 断开回接并等正在进行的导出结束；本地导出不可取消
+        /// 当前任务已完成时原子地收尾：先释放活动标记和任务所有权，再安全取出结果交给 settleExport
+        void finishExport();
+        /// 结算一次导出结果：按值收下结果后更新状态行与按钮
+        void settleExport(Base::Expected<void> result);
+        /// 断开回接并等窗口持有的原任务结束；不依赖通知回接成功，本地导出不可取消
         void waitForRunningExport();
 
         Core::StepSession                      &m_session;              ///< 本次记录的会话
@@ -248,11 +265,14 @@ namespace GyanisScribe::Gui
 
         QFutureWatcher<Base::Expected<void>> m_exportWatcher; ///< 后台导出的完成通知
         bool                                  m_exporting = false; ///< 是否有导出在后台运行或等待结算
+        std::optional<QFuture<Base::Expected<void>>> m_exportFuture; ///< 已启动导出的任务所有权与权威结果；直到结算前始终保留
         ExportKind                            m_exportKind = ExportKind::Html; ///< 当前导出格式
         std::filesystem::path                 m_exportPath; ///< 当前导出目标，用于完成提示
         std::optional<Base::Expected<void>>   m_lastExportResult; ///< 最近一次已结算的导出结果
         std::function<void()>                 m_exportWorkerHookForTesting; ///< 用例注入的 worker 开头钩子
         std::function<void(std::size_t)>      m_exportPrepareHookForTesting; ///< 用例注入的每步读图标注前钩子
+        std::function<void()>                 m_exportLaunchHookForTesting; ///< 用例注入的入队前异常钩子
+        std::function<void()>                 m_exportAttachHookForTesting; ///< 用例注入的入队后回接前异常钩子
 
         QListWidget *m_list        = nullptr; ///< 左侧步骤列表
         QLineEdit   *m_description = nullptr; ///< 当前步骤说明

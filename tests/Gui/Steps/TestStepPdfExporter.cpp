@@ -370,3 +370,32 @@ TEST(StepPdfExporter, PreparedImagesPrintOnWorkerThreadsWithoutReadingDisk)
     EXPECT_EQ(std::filesystem::file_size(missingTarget), std::filesystem::file_size(textTarget));
     EXPECT_LT(std::filesystem::file_size(missingTarget), std::filesystem::file_size(firstTarget));
 }
+
+/// 预准备重载缺项一律按无图：源截图仍在盘上也不能回退读盘或重新标注
+TEST(StepPdfExporter, PreparedMissingImagesUsePlaceholderEvenWhenSourceIsReadable)
+{
+    QTemporaryDir dir;
+    const auto imagePath = tempPath(dir, L"still-readable.png");
+    ASSERT_TRUE(noisyImage(160, 90).save(QString::fromStdWString(imagePath.wstring()), "PNG"));
+    RecordedStep step = oneStep();
+    step.kind = StepKind::Click;
+    step.imagePath = QString::fromStdWString(imagePath.wstring());
+    step.clickPointInImage = QPoint{70, 40};
+    const std::vector<RecordedStep> steps{step};
+    const auto generatedAt = QDateTime::currentDateTime();
+
+    // 对照证明同一份可读源图在旧同步入口会注册图片；预准备模式不能借空/空元素回退到这一路径。
+    const auto baselinePath = tempPath(dir, L"sync-with-image.pdf");
+    ASSERT_TRUE(writeStepPdf(baselinePath, steps, generatedAt).has_value());
+    EXPECT_NE(readBytes(baselinePath).find("/Subtype /Image"), std::string::npos);
+    for (const auto &missing : std::vector<std::vector<QImage>>{std::vector<QImage>{}, std::vector<QImage>{QImage{}}})
+    {
+        ASSERT_TRUE(std::filesystem::exists(imagePath));
+        const auto target = tempPath(dir, missing.empty() ? L"empty-prepared.pdf" : L"null-prepared.pdf");
+        const auto result = writeStepPdf(target, steps, generatedAt, missing);
+        ASSERT_TRUE(result.has_value()) << result.error().message;
+        const auto bytes = readBytes(target);
+        ASSERT_GT(bytes.size(), 2048u);
+        EXPECT_EQ(bytes.find("/Subtype /Image"), std::string::npos) << "预准备缺项回退读了源截图";
+    }
+}

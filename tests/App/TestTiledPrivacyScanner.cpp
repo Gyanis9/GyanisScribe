@@ -24,6 +24,8 @@
 #include <filesystem>
 #include <format>
 #include <memory>
+#include <condition_variable>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -119,6 +121,60 @@ namespace
         int  failOnCall  = 0;    ///< 第几次调用失败；0 表示不失败
     };
 
+    /// 一次性的闸门：识别体进到里面等用例放行，主线程等它进入后再发下一次 start
+    struct OneShotGate
+    {
+        std::mutex              mutex;
+        std::condition_variable condition;
+        bool                    entered  = false;
+        bool                    released = false;
+    };
+
+    /**
+     * @brief 首次 recognize 会停在闸门里的假引擎；返回一行固定的文本供结果认领
+     */
+    class GatedEngine final : public IOcrEngine
+    {
+    public:
+        explicit GatedEngine(std::shared_ptr<OneShotGate> gate) : m_gate(std::move(gate))
+        {
+        }
+
+        [[nodiscard]] QString name() const override
+        {
+            return QStringLiteral("闸门分带替身");
+        }
+
+        [[nodiscard]] bool isAvailable() const override
+        {
+            return true;
+        }
+
+        [[nodiscard]] QString unavailableReason() const override
+        {
+            return {};
+        }
+
+        [[nodiscard]] QStringList supportedLanguages() const override
+        {
+            return {QStringLiteral("zh-Hans")};
+        }
+
+        [[nodiscard]] Expected<OcrResult> recognize(const QImage &, const QString &) override
+        {
+            std::unique_lock lock{m_gate->mutex};
+            m_gate->entered = true;
+            m_gate->condition.notify_all();
+            m_gate->condition.wait(lock, [this] { return m_gate->released; });
+            OcrResult result;
+            result.language = QStringLiteral("zh-Hans");
+            return result;
+        }
+
+    private:
+        std::shared_ptr<OneShotGate> m_gate;
+    };
+
     std::unique_ptr<QApplication> application;
 
     class TiledPrivacyScannerFixture : public ::testing::Test
@@ -195,10 +251,12 @@ TEST_F(TiledPrivacyScannerFixture, ScansEveryBandAndShiftsTheRows)
 
     QImage             delivered;
     std::vector<QRect> boxes;
+    quint64 deliveredRevision = 0;
     QObject::connect(&scanner, &TiledPrivacyScanner::scanSucceeded, &scanner,
-                     [&](const QImage &image, const OcrResult &result)
+                     [&](const QImage &image, const OcrResult &result, const quint64 contentRevision)
                      {
                          delivered = image;
+                         deliveredRevision = contentRevision;
                          for (const auto &line: result.lines)
                          {
                              boxes.push_back(line.boundingBox);
@@ -207,11 +265,12 @@ TEST_F(TiledPrivacyScannerFixture, ScansEveryBandAndShiftsTheRows)
 
     QImage image{QSize{400, 3000}, QImage::Format_ARGB32_Premultiplied};
     image.fill(Qt::black);
-    scanner.start(image);
+    scanner.start(image, 42);
 
     ASSERT_TRUE(waitUntil([&] { return !scanner.isScanning(); })) << "扫描没有收尾";
     EXPECT_EQ(fake->calls, 3) << "3000 高按 1200/120 应切三带";
     EXPECT_EQ(delivered.cacheKey(), image.cacheKey()) << "交回的不是原图，下游的 cacheKey 校验会判过期";
+    EXPECT_EQ(deliveredRevision, 42U) << "交回的不是发起时那个修订号";
     ASSERT_EQ(boxes.size(), 3U);
     // 三带的带原点分别是 0、1080、2160；行在带内 y=20
     EXPECT_EQ(boxes[0].top(), 20);
@@ -229,7 +288,7 @@ TEST_F(TiledPrivacyScannerFixture, FailsTheWholeScanWhenOneBandFails)
 
     bool succeeded = false;
     bool failed    = false;
-    QObject::connect(&scanner, &TiledPrivacyScanner::scanSucceeded, &scanner, [&](const QImage &, const OcrResult &) { succeeded = true; });
+    QObject::connect(&scanner, &TiledPrivacyScanner::scanSucceeded, &scanner, [&](const QImage &, const OcrResult &, const quint64) { succeeded = true; });
     QObject::connect(&scanner, &TiledPrivacyScanner::scanFailed, &scanner, [&](const Error &) { failed = true; });
 
     QImage image{QSize{400, 3000}, QImage::Format_ARGB32_Premultiplied};
@@ -251,7 +310,7 @@ TEST_F(TiledPrivacyScannerFixture, NullInjectedEngineReportsScanFailedInsteadOfC
     bool         failed    = false;
     ErrorCode    code      = ErrorCode::Unknown;
     QString      reason;
-    QObject::connect(&scanner, &TiledPrivacyScanner::scanSucceeded, &scanner, [&](const QImage &, const OcrResult &) { succeeded = true; });
+    QObject::connect(&scanner, &TiledPrivacyScanner::scanSucceeded, &scanner, [&](const QImage &, const OcrResult &, const quint64) { succeeded = true; });
     QObject::connect(&scanner, &TiledPrivacyScanner::scanFailed, &scanner,
                      [&](const Error &error)
                      {
@@ -270,4 +329,44 @@ TEST_F(TiledPrivacyScannerFixture, NullInjectedEngineReportsScanFailedInsteadOfC
     EXPECT_FALSE(scanner.isScanning());
     EXPECT_EQ(code, ErrorCode::PlatformUnsupported) << "空引擎按后端不可用上报";
     EXPECT_FALSE(reason.isEmpty()) << "失败要有可操作的中文原因";
+}
+
+/// 扫描途中来的新图连同它发起时的修订号一起排队；旧带收工后才开新一轮并交回新版本
+TEST_F(TiledPrivacyScannerFixture, PendingImageKeepsItsOwnRequestRevision)
+{
+    auto gate   = std::make_shared<OneShotGate>();
+    auto engine = std::make_unique<GatedEngine>(gate);
+    TiledPrivacyScanner scanner{*m_settings, std::move(engine)};
+
+    QImage delivered;
+    quint64 deliveredRevision = 0;
+    QObject::connect(&scanner, &TiledPrivacyScanner::scanSucceeded, &scanner,
+                     [&](const QImage &image, const OcrResult &, const quint64 contentRevision)
+                     {
+                         delivered         = image;
+                         deliveredRevision = contentRevision;
+                     });
+
+    QImage first{QSize{400, 1500}, QImage::Format_ARGB32_Premultiplied};
+    first.fill(Qt::black);
+    QImage second{QSize{400, 1500}, QImage::Format_ARGB32_Premultiplied};
+    second.fill(Qt::red);
+
+    scanner.start(first, 7);
+    {
+        std::unique_lock lock{gate->mutex};
+        ASSERT_TRUE(gate->condition.wait_for(lock, std::chrono::seconds{5}, [&] { return gate->entered; })) << "第一带没有进入识别";
+    }
+    ASSERT_TRUE(scanner.isScanning());
+    scanner.start(second, 9);
+    {
+        std::lock_guard lock{gate->mutex};
+        gate->released = true;
+    }
+    gate->condition.notify_all();
+
+    ASSERT_TRUE(waitUntil([&] { return !delivered.isNull(); })) << "新图没有收尾";
+    EXPECT_EQ(delivered.cacheKey(), second.cacheKey()) << "交回的不是排队的新图";
+    EXPECT_EQ(deliveredRevision, 9U) << "排队的新图沿用了旧一轮的修订号";
+    EXPECT_FALSE(scanner.isScanning());
 }

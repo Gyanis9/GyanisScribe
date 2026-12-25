@@ -137,10 +137,12 @@ namespace GyanisScribe::App
          * @brief 隐私扫描回来了：认码、检测敏感信息、审核，再在画布上批量打码
          * @param image 发起扫描时那一张画布原图，物理像素
          * @param result 识别结果，词框与行框都和 image 同一坐标系
+         * @param requestedRevision 发起扫描那一刻的画布内容修订号（不是完成时的当前值）；复用标注窗的 contentRevision()
          * @details 画布在识别期间被刷新或重裁时丢弃过期结果并提示重新发起；没有命中只给一句提示，
          *          不弹空清单。用户确认后才落笔，选中项按画布逻辑坐标换算并四周留边，整批可一次撤销。
+         *          条码扫描只有缺可选后端（DependencyMissing）才跳过；其余失败按不可用告警，不给「未发现」或成功提示。
          */
-        void handlePrivacyScan(const QImage &image, const GyanisScribe::Core::OcrResult &result);
+        void handlePrivacyScan(const QImage &image, const GyanisScribe::Core::OcrResult &result, quint64 requestedRevision);
 
         /// 码识别结果：Expected 的错误通道承载后端缺席或异常，调用方不再需要自己的捕获边界
         using BarcodeOutcome = GyanisScribe::Base::Expected<std::vector<GyanisScribe::Plugins::BarcodeReading>>;

@@ -71,10 +71,11 @@ namespace GyanisScribe::App
         /**
          * @brief 开始一次分带扫描
          * @param image 要扫的图（通常是画布底图），物理像素
+         * @param contentRevision 发起时画布内容修订号；本轮扫完原样随 scanSucceeded 交回，不在这里读完成时的当前值
          * @details 上一次还没收尾时先作废那一轮：新一轮的图与旧框不属于同一张画布。
          *          协调器是单飞的，这一带没回来之前再发请求会被它直接丢掉，所以新图排到那一带回来之后再开。
          */
-        void start(const QImage &image);
+        void start(const QImage &image, quint64 contentRevision = 0);
 
         /**
          * @brief 现在有没有一次扫描在跑
@@ -87,8 +88,9 @@ namespace GyanisScribe::App
          * @brief 整个图扫完了
          * @param image 进来时那张图，cacheKey 不变
          * @param result 合并后的结果，坐标是整图坐标
+         * @param contentRevision 发起这次扫描时的画布内容修订号；完成时核对它才能挡住扫描期间改过的画布
          */
-        void scanSucceeded(const QImage &image, const GyanisScribe::Core::OcrResult &result);
+        void scanSucceeded(const QImage &image, const GyanisScribe::Core::OcrResult &result, quint64 contentRevision);
 
         /**
          * @brief 扫描失败
@@ -98,7 +100,7 @@ namespace GyanisScribe::App
 
     private:
         /// 从头开一轮
-        void beginScan(const QImage &image);
+        void beginScan(const QImage &image, quint64 contentRevision);
 
         /// 把下一带交出去；没有下一带就收尾
         void startNextTile();
@@ -119,6 +121,8 @@ namespace GyanisScribe::App
         GyanisScribe::Core::OcrResult                          m_merged;                ///< 累计结果
         qint64                                                 m_inFlightKey = 0;       ///< 正在扫的那一带副本的 cacheKey：结果回来按它认领
         QImage                                                 m_pendingImage;          ///< 扫描途中又来了新图：作废旧一轮、记下它
+        quint64                                                m_pendingRevision = 0;  ///< 那张新图发起时的画布内容修订号，跟图一起排队
+        quint64                                                m_contentRevision = 0;  ///< 这一轮发起时的画布内容修订号，所有带沿用，完成时原样交回
         bool                                                   m_abandoned = false;     ///< 这一轮被新图作废：结果回来既不合也不续下一带
         bool                                                   m_scanning  = false;     ///< 是否在跑
     };

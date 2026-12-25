@@ -258,10 +258,11 @@ namespace GyanisScribe::App
 
     GyanisScribe::Base::Expected<void> RecordingCoordinator::startRound(const GyanisScribe::Core::RecorderConfig &config)
     {
-        showHud();
-        // The HUD is shown before the first frame is grabbed, so it must be excluded before the service timer starts.
+        const bool hudShown = showHud();
+        // The HUD is shown before the first frame is grabbed when supported, so it is excluded before the service timer starts.
         // Recording controls in every frame corrupt the product; refusing to start is safer than silently recording them.
-        if (m_hud != nullptr)
+        // Platforms without capture exclusion keep the HUD hidden for the recording; the tray still reports elapsed time.
+        if (hudShown && m_hud != nullptr)
         {
             if (auto excluded = m_integration.excludeWindowFromCapture(static_cast<quintptr>(m_hud->winId())); !excluded)
             {
@@ -353,7 +354,7 @@ namespace GyanisScribe::App
         }
     }
 
-    void RecordingCoordinator::showHud()
+    bool RecordingCoordinator::showHud()
     {
         // 上一轮的控制条与节拍若还开着，先收掉再换新的：直接覆盖指针会漏掉 close()，
         // 旧控制条与旧 ticker 会一起留到进程结束
@@ -365,7 +366,7 @@ namespace GyanisScribe::App
         auto *screen = QGuiApplication::primaryScreen();
         if (screen == nullptr)
         {
-            return;
+            return false;
         }
 
         m_hud = new GyanisScribe::Gui::RecordingHud(m_icons, screen->availableGeometry());
@@ -395,9 +396,14 @@ namespace GyanisScribe::App
         m_ticker->setInterval(1000);
         QObject::connect(m_ticker, &QTimer::timeout, this, &RecordingCoordinator::updateHud);
         m_ticker->start();
-        m_hud->show();
+        // Without capture exclusion a visible HUD would be recorded into every frame. Keep the object for
+        // state/ticker updates but never map it; the tray tooltip remains the elapsed-time readout.
+        const bool canShow = m_integration.capabilities().captureExclusion;
+        if (canShow)
+            m_hud->show();
         // 一开始就把托盘那一行接管过来：第一秒的 ticker 还没跑，别让用户看到「贴图 N 张」以为没在录
         emit recordingStatusChanged(0, false);
+        return canShow;
     }
 
     void RecordingCoordinator::updateHud()

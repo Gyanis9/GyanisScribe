@@ -4,6 +4,46 @@
 <context>
     <name>GyanisScribe</name>
         <message>
+            <source>智录 GyanisScribe</source>
+            <translation>GyanisScribe</translation>
+        </message>
+        <message>
+            <source>版本 %1</source>
+            <translation>Version %1</translation>
+        </message>
+        <message>
+            <source>截图、标注、贴图、取色、录屏与文字识别的桌面效率工具。</source>
+            <translation>A desktop productivity tool for screenshots, annotation, pinning, color picking, screen recording and text recognition.</translation>
+        </message>
+        <message>
+            <source>界面与图标全部为本项目原创；本软件免费供任何人使用。</source>
+            <translation>The UI and icons are entirely original to this project; the software is free for anyone to use.</translation>
+        </message>
+        <message>
+            <source>资源与许可</source>
+            <translation>Resources and licenses</translation>
+        </message>
+        <message>
+            <source>项目仓库</source>
+            <translation>Repository</translation>
+        </message>
+        <message>
+            <source>第三方组件与许可证</source>
+            <translation>Third-party components and licenses</translation>
+        </message>
+        <message>
+            <source>软件更新</source>
+            <translation>Software update</translation>
+        </message>
+        <message>
+            <source>保持智录为最新版本</source>
+            <translation>Keep GyanisScribe up to date</translation>
+        </message>
+        <message>
+            <source>检查新版本，并在软件内直接下载安装。</source>
+            <translation>Check for a new version and install it directly in the app.</translation>
+        </message>
+        <message>
             <source>没有可用于检查的底图，无法自动打码；请自行检查后再分享</source>
             <translation>There is no checked image to compare against, so auto-redaction was skipped; check before sharing</translation>
         </message>

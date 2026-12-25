@@ -167,7 +167,9 @@ namespace
          */
         [[nodiscard]] GyanisScribe::Platform::PlatformCapabilities capabilities() const noexcept override
         {
-            return {};
+            GyanisScribe::Platform::PlatformCapabilities capabilities;
+            capabilities.captureExclusion = m_captureExclusion;
+            return capabilities;
         }
 
         /**
@@ -252,6 +254,7 @@ namespace
 
         mutable std::vector<quintptr> m_excludedHandles; ///< Handles passed to capture exclusion, in call order
         bool                          m_refuseExclusion = false; ///< Toggle to exercise the platform failure path
+        bool                          m_captureExclusion = true; ///< Default stub supports exclusion; false simulates old Windows
     };
 
     /**
@@ -704,6 +707,8 @@ TEST_F(RecordingCoordinatorFixture, ScreenAndRegionRoundsExcludeTheHudBeforeTheF
     for (const auto &request: {requestFor(RecordMode::FullScreen, QRect{}), requestFor(RecordMode::Region, QRect{2, 2, 4, 4})})
     {
         const auto previous = m_platform.m_excludedHandles.size();
+        m_finished = false;
+        m_frameSize = {};
         ASSERT_TRUE(m_coordinator->startRecording(request));
         ASSERT_EQ(m_platform.m_excludedHandles.size(), previous + 1);
         auto *const hud = findRecordingHud();
@@ -736,6 +741,40 @@ TEST_F(RecordingCoordinatorFixture, RefusedCaptureExclusionDoesNotStartOrLeaveTh
     EXPECT_EQ(m_encoder->callCount(), 0);
     spinFor(kStopSettleMs);
     EXPECT_EQ(m_encoder->callCount(), 0);
+}
+
+TEST_F(RecordingCoordinatorFixture, UnsupportedCaptureExclusionRecordsWithoutShowingOrExcludingTheHud)
+{
+    m_platform.m_captureExclusion = false;
+    for (const auto &request: {requestFor(RecordMode::FullScreen, QRect{}), requestFor(RecordMode::Region, QRect{2, 2, 4, 4})})
+    {
+        const auto previous = m_platform.m_excludedHandles.size();
+        ASSERT_TRUE(m_coordinator->startRecording(request));
+        ASSERT_TRUE(m_coordinator->isRecording());
+        EXPECT_FALSE(m_coordinator->isHudVisible());
+        EXPECT_EQ(findRecordingHud(), nullptr);
+        EXPECT_EQ(m_platform.m_excludedHandles.size(), previous);
+        spinFor(120); // 至少落一帧，确认隐藏控制条期间帧仍照常生产
+        EXPECT_TRUE(m_coordinator->isRecording());
+        m_coordinator->toggle();
+        ASSERT_TRUE(spinUntil([this] { return m_finished; }));
+        // 成品尺寸来自真实裁剪：整屏 8×8，选区为 4×4；不能拿只读设置路径的 configForTesting 当本轮请求
+        EXPECT_EQ(m_frameSize, request.mode == RecordMode::Region ? QSize(4, 4) : QSize(8, 8));
+        ASSERT_TRUE(spinUntil([this] { return m_coordinator->isIdle(); }));
+    }
+}
+
+TEST_F(RecordingCoordinatorFixture, SupportedCaptureExclusionShowsAndExcludesTheHud)
+{
+    const auto previous = m_platform.m_excludedHandles.size();
+    ASSERT_TRUE(m_coordinator->startRecording(requestFor(RecordMode::FullScreen, QRect{})));
+    ASSERT_TRUE(m_coordinator->isHudVisible());
+    ASSERT_EQ(m_platform.m_excludedHandles.size(), previous + 1);
+    auto *const hud = findRecordingHud();
+    ASSERT_NE(hud, nullptr);
+    EXPECT_EQ(m_platform.m_excludedHandles.back(), static_cast<quintptr>(hud->winId()));
+    m_coordinator->cancel();
+    ASSERT_TRUE(spinUntil([this] { return m_coordinator->isIdle(); }));
 }
 
 using GyanisScribe::Gui::RecordingHud;

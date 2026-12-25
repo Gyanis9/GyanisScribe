@@ -3687,4 +3687,201 @@ namespace GyanisScribe
         EXPECT_TRUE(toolbar->toolButtonAt(7)->isChecked()) << "输入框里输入 r 把工具切成了矩形";
     }
 
+    /**
+     * @brief 钉住直接标注失焦时取消 Select 空白左键的挪窗手势，之后丢键移动不得继续发 windowMoveRequested
+     * @details Select 档下整张可见时压空白开始 m_windowMovePending，指针一动便 emit windowMoveRequested；
+     *          PinWindow 未接这个信号，不先清 view 的手势就会在失焦后无按键移动时继续挪窗。
+     */
+    TEST_F(PinWindowFixture, FocusOutStopsAnUnreleasedAnnotationWindowMove)
+    {
+        auto &window = makeWindow();
+        window.show();
+        QCoreApplication::processEvents();
+        window.startAnnotation();
+        QCoreApplication::processEvents();
+        auto *view = window.findChild<Gui::AnnotationView *>();
+        ASSERT_NE(view, nullptr);
+        int moveRequests = 0;
+        QObject::connect(view, &Gui::AnnotationView::windowMoveRequested, [&moveRequests](const QPoint &) { ++moveRequests; });
+
+        QMouseEvent press{QEvent::MouseButtonPress, QPointF{20.0, 20.0}, QPointF{20.0, 20.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &press);
+        QMouseEvent drag{QEvent::MouseMove, QPointF{45.0, 35.0}, QPointF{45.0, 35.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &drag);
+        ASSERT_GT(moveRequests, 0) << "Select 空白左拖没起挪窗手势，这条回归没有测到路径";
+
+        sendWindowState(window, QEvent::FocusOut);
+        const QRect settled = window.geometry();
+        const int before = moveRequests;
+        QMouseEvent stray{QEvent::MouseMove, QPointF{90.0, 70.0}, QPointF{90.0, 70.0}, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &stray);
+        QCoreApplication::processEvents();
+        EXPECT_EQ(window.geometry(), settled) << "失焦后丢键移动把直接标注窗口挪了";
+        EXPECT_EQ(moveRequests, before) << "失焦后 view 还在发 windowMoveRequested";
+    }
+
+    /**
+     * @brief 钉住直接标注中进行到一半的矩形笔迹在 WindowDeactivate/FocusOut 时收口，之后无按键移动与迟到 release 不得续画或补交
+     * @details cancelInterruptedDrags 对在途笔迹按当前点 endStroke 提交；若只清 Pin 自己的状态，
+     *          旧代码会留在 m_stroking，失活后指针移动继续改这张图形，并把失活前未完成的笔拖长。
+     */
+    TEST_F(PinWindowFixture, DeactivationSettlesAHalfDrawnAnnotationStroke)
+    {
+        auto &window = makeWindow();
+        window.show();
+        QCoreApplication::processEvents();
+        window.startAnnotation();
+        QCoreApplication::processEvents();
+        auto *view = window.findChild<Gui::AnnotationView *>();
+        ASSERT_NE(view, nullptr);
+        pressKey(window, Qt::Key_R);
+        QCoreApplication::processEvents();
+
+        QMouseEvent press{QEvent::MouseButtonPress, QPointF{5.0, 5.0}, QPointF{5.0, 5.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &press);
+        QMouseEvent drag{QEvent::MouseMove, QPointF{18.0, 18.0}, QPointF{18.0, 18.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &drag);
+        sendWindowState(window, QEvent::FocusOut);
+        const QImage settled = view->grab().toImage();
+        QMouseEvent stray{QEvent::MouseMove, QPointF{34.0, 30.0}, QPointF{34.0, 30.0}, Qt::NoButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &stray);
+        QMouseEvent lateRelease{QEvent::MouseButtonRelease, QPointF{34.0, 30.0}, QPointF{34.0, 30.0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &lateRelease);
+        QCoreApplication::processEvents();
+        EXPECT_TRUE(view->grab().toImage() == settled) << "失焦后丢失松开事件的矩形仍在随指针延长或补交";
+
+        // 正常结束收工不崩；半截笔迹已入栈，Esc 退出后贴图仍可继续使用
+        pressKey(window, Qt::Key_Escape);
+        EXPECT_FALSE(window.isAnnotating());
+    }
+
+    /**
+     * @brief 钉住贴边贴图在拖缩放手柄时指针离开不会当场收起：窗口几何不被拉走，松手后才按悬停状态收
+     * @details 收起会让窗口从指针底下跑掉并改掉正在改的尺寸。拖拽期间 leave 只记下欠的一次收起；
+     *          release 之后若指针未回来才真正收起，不能永久卡在展开态。
+     */
+    TEST_F(PinWindowFixture, LeavingDuringResizeDoesNotCollapseButSettlesAfterRelease)
+    {
+        QScreen *screen = QGuiApplication::primaryScreen();
+        if (screen == nullptr)
+        {
+            GTEST_SKIP() << "这个环境没有屏幕可枚举，贴边的几何无从谈起";
+        }
+        const auto available = screen->availableGeometry();
+        Gui::setAnimationsEnabledForTesting(false);
+        auto &window = makeWindow();
+        window.move(available.left() + 100, available.top() + 120);
+        window.show();
+        window.setEdgeDocked(true);
+        ASSERT_EQ(window.edgeDock(), Core::ScreenEdge::Left);
+        ASSERT_TRUE(window.state().dockCollapsed);
+        QEvent enter{QEvent::Enter};
+        QApplication::sendEvent(&window, &enter);
+        ASSERT_EQ(window.x(), available.left()) << "贴边展开的几何前提没造出来";
+
+        const auto sized = dragRightEdgeOutward(window);
+        ASSERT_GT(sized.width(), 40) << "缩放把手没起拖，后续判据落不到实处";
+        QEvent leave{QEvent::Leave};
+        QApplication::sendEvent(&window, &leave);
+        EXPECT_EQ(window.geometry(), sized) << "指针离开时正拖缩放手柄，窗口被收起拉走";
+        EXPECT_FALSE(window.state().dockCollapsed);
+
+        const QPointF releaseLocal{static_cast<double>(window.width()) + 20.0, static_cast<double>(window.height()) / 2.0};
+        QMouseEvent release{QEvent::MouseButtonRelease, releaseLocal, QPointF{window.pos() + releaseLocal.toPoint()}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &release);
+        EXPECT_TRUE(window.state().dockCollapsed) << "松手后欠的那次收起没有补上，贴边一直占着桌面";
+        EXPECT_EQ(window.geometry().right(), available.left() + Core::kEdgeStripWidth - 1);
+    }
+
+    /**
+     * @brief 钉住贴边贴图裁剪拖框时指针离开不会收起；裁剪提交后若指针未回来才收起
+     * @details 起框就离开是最常见的路径（指针正挪到要裁的位置），收起会让窗口从指针底下跑掉；
+     *          等 Return 结束裁剪再按「指针已离开」的事实收起。
+     */
+    TEST_F(PinWindowFixture, LeavingDuringCropDoesNotCollapseButSettlesAfterCommit)
+    {
+        QScreen *screen = QGuiApplication::primaryScreen();
+        if (screen == nullptr)
+        {
+            GTEST_SKIP() << "这个环境没有屏幕可枚举，贴边的几何无从谈起";
+        }
+        const auto available = screen->availableGeometry();
+        Gui::setAnimationsEnabledForTesting(false);
+        auto &window = makeWindow(makeQuadImage());
+        window.move(available.left() + 100, available.top() + 120);
+        window.show();
+        window.setEdgeDocked(true);
+        QEvent enter{QEvent::Enter};
+        QApplication::sendEvent(&window, &enter);
+        ASSERT_EQ(window.x(), available.left());
+        window.startCropping();
+        ASSERT_TRUE(window.isCropping());
+        const QRect beforeBox = window.geometry();
+
+        QMouseEvent press{QEvent::MouseButtonPress, QPointF{5.0, 5.0}, QPointF{5.0, 5.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &press);
+        QEvent leave{QEvent::Leave};
+        QApplication::sendEvent(&window, &leave);
+        EXPECT_EQ(window.geometry(), beforeBox) << "裁剪中指针离开把窗口收走了，框还在指针底下";
+        EXPECT_FALSE(window.state().dockCollapsed);
+        EXPECT_TRUE(window.isCropping());
+
+        QMouseEvent drag{QEvent::MouseMove, QPointF{30.0, 30.0}, QPointF{30.0, 30.0}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &drag);
+        QMouseEvent release{QEvent::MouseButtonRelease, QPointF{30.0, 30.0}, QPointF{30.0, 30.0}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &release);
+        EXPECT_FALSE(window.state().dockCollapsed) << "裁剪还没提交就收起了";
+
+        pressKey(window, Qt::Key_Return);
+        EXPECT_FALSE(window.isCropping());
+        EXPECT_EQ(window.image().size(), QSize(25, 25)) << "框没按预期裁出来";
+        EXPECT_TRUE(window.state().dockCollapsed) << "裁剪提交后欠的那次收起没补上";
+        EXPECT_EQ(window.geometry().right(), available.left() + Core::kEdgeStripWidth - 1);
+    }
+
+    /**
+     * @brief 钉住贴边贴图整窗拖动中指针离开不会收起；松手落在屏内后离开事件才收起
+     * @details m_dragMoved 以前整趟拖动后不复位，非裁剪态指针离开窗口会被残留值卡成「欠着」，
+     *          永不收起。收尾必须复位该手势标志，正常点击/松手后的悬停进出一依旧折叠。
+     */
+    TEST_F(PinWindowFixture, LeavingDuringWindowDragDoesNotCollapseAndNormalHoverStillDoes)
+    {
+        QScreen *screen = QGuiApplication::primaryScreen();
+        if (screen == nullptr)
+        {
+            GTEST_SKIP() << "这个环境没有屏幕可枚举，贴边的几何无从谈起";
+        }
+        const auto available = screen->availableGeometry();
+        Gui::setAnimationsEnabledForTesting(false);
+        auto &window = makeWindow();
+        window.move(available.left() + 100, available.top() + 120);
+        window.show();
+        window.setEdgeDocked(true);
+        QEvent enter{QEvent::Enter};
+        QApplication::sendEvent(&window, &enter);
+        ASSERT_EQ(window.x(), available.left());
+
+        QMouseEvent press{QEvent::MouseButtonPress, QPointF{20.0, 20.0}, QPointF{window.pos() + QPoint{20, 20}}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &press);
+        QMouseEvent drag{QEvent::MouseMove, QPointF{60.0, 50.0}, QPointF{window.pos() + QPoint{60, 50}}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &drag);
+        const QRect dragged = window.geometry();
+        QEvent leave{QEvent::Leave};
+        QApplication::sendEvent(&window, &leave);
+        EXPECT_EQ(window.geometry(), dragged) << "整窗拖动中指针离开，窗口被收起拉走";
+        EXPECT_FALSE(window.state().dockCollapsed);
+
+        QMouseEvent release{QEvent::MouseButtonRelease, QPointF{60.0, 50.0}, QPointF{window.pos() + QPoint{60, 50}}, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(&window, &release);
+        // 拖完若仍在贴边档，松手后回到展开态；这里把它拖离屏边（通常如此）后重设贴边，验正常悬停仍会收
+        window.setEdgeDocked(true);
+        QEvent enterAgain{QEvent::Enter};
+        QApplication::sendEvent(&window, &enterAgain);
+        ASSERT_FALSE(window.state().dockCollapsed);
+        QEvent leaveAgain{QEvent::Leave};
+        QApplication::sendEvent(&window, &leaveAgain);
+        EXPECT_TRUE(window.state().dockCollapsed) << "正常点一下/拖完以后，指针离开不再收起：m_dragMoved 没复位";
+        EXPECT_EQ(window.geometry().right(), available.left() + Core::kEdgeStripWidth - 1);
+    }
+
 } // namespace GyanisScribe

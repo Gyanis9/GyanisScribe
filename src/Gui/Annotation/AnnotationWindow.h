@@ -181,6 +181,12 @@ namespace GyanisScribe::Gui
         [[nodiscard]] const Base::CapturedImage &canvas() const noexcept;
 
         /**
+         * @brief 引擎当前画布内容的修订号
+         * @return 底图、已提交图形、撤销或打码变化后递增的号；异步隐私扫描凭它认出结果是否还属于发起时那份内容
+         */
+        [[nodiscard]] quint64 contentRevision() const noexcept;
+
+        /**
          * @brief 这一刻有没有一轮标注处于编辑中
          * @return 从 startAnnotation 起为 true，收场（reportClosedOnce）之后为 false
          * @details 关窗后引擎与画布还留着上一轮的内容，异步结果回来时外形上看不出区别；
@@ -303,9 +309,10 @@ namespace GyanisScribe::Gui
         /**
          * @brief 请求检查并打码画面里的敏感信息
          * @param image 当前画布原图，物理像素；隐私扫描认的是底图上的文字与码框，不是烘上图形的成品
+         * @param contentRevision 发信号这一刻的画布内容修订号，与 image 同取；扫描回来时靠它判断画布是否被改过
          * @note 与扫码、打印同一条口径：请求只报出去，标注窗不关，检查与审核由宿主接手
          */
-        void privacyRequested(const QImage &image);
+        void privacyRequested(const QImage &image, quint64 contentRevision);
         /**
          * @brief 请求美化分享
          * @param image 烘焙好的成品，物理像素

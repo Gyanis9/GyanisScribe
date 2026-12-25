@@ -2096,11 +2096,13 @@ TEST_F(AnnotationWindowFixture, PrivacyButtonEmitsTheCanvasImageAndKeepsTheWindo
 
     auto   privacyCalls = 0;
     QImage requested;
+    quint64 requestedRevision = 0;
     QObject::connect(window.get(), &AnnotationWindow::privacyRequested,
-                     [&](const QImage &image)
+                     [&](const QImage &image, const quint64 contentRevision)
                      {
                          ++privacyCalls;
-                         requested = image;
+                         requested         = image;
+                         requestedRevision = contentRevision;
                      });
 
     ASSERT_TRUE(drawAndSelect({10, 10}, {60, 40}).has_value());
@@ -2122,6 +2124,8 @@ TEST_F(AnnotationWindowFixture, PrivacyButtonEmitsTheCanvasImageAndKeepsTheWindo
     ASSERT_FALSE(requested.isNull());
     EXPECT_EQ(requested.size(), QSize(400, 200)) << "交出去的不是画布的物理尺寸";
     EXPECT_EQ(requested.cacheKey(), window->canvas().image.cacheKey()) << "交出去的应当是画布原图，而不是烘上图形的成品";
+    EXPECT_EQ(requestedRevision, window->contentRevision()) << "发起时没带当前内容的修订号";
+    EXPECT_NE(requestedRevision, 0U) << "真引擎的修订号不该还停在 0";
     EXPECT_TRUE(window->isVisible()) << "隐私打码把窗口收了：检查结果还没回来，编辑现场得留着";
     EXPECT_TRUE(window->toolbar().isVisible());
 }
@@ -4337,7 +4341,7 @@ TEST_F(AnnotationWindowFixture, AutoPrivacyOnLoadFiresOnceAndOnlyOnce)
 {
     auto window       = makeWindow();
     auto privacyCalls = 0;
-    QObject::connect(window.get(), &AnnotationWindow::privacyRequested, [&](const QImage &) { ++privacyCalls; });
+    QObject::connect(window.get(), &AnnotationWindow::privacyRequested, [&](const QImage &, quint64) { ++privacyCalls; });
 
     window->setAutoPrivacyOnLoad(true);
     window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});

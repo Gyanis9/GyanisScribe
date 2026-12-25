@@ -53,8 +53,9 @@ namespace GyanisScribe::Core
      * @brief 用事先准备好的截图生成 HTML；工作线程可直接调用
      * @param steps 按显示顺序排列的步骤
      * @param generatedAt 生成时刻，写进标题区
-     * @param preparedImages 与 steps 一一对应，来自 prepareStepHtmlImages（可在工作线程准备）；缺项或空图按没有截图处理，不读盘也不画字
+     * @param preparedImages 与 steps 一一对应，来自 prepareStepHtmlImages（可在工作线程准备）；缺项或空图直接写无图占位
      * @return 含内联样式与 data URI 图片的完整文档；steps 为空时返回空串
+     * @details 本重载只编码传入的图，不回退读取截图文件或重新标注；只有两参数同步重载保留现场读图标注。
      */
     [[nodiscard]] QString buildStepHtml(const std::vector<RecordedStep> &steps, const QDateTime &generatedAt, const std::vector<QImage> &preparedImages);
 
@@ -73,8 +74,8 @@ namespace GyanisScribe::Core
      * @param filePath 目标文件，已存在则覆盖；父目录不存在时先创建
      * @param steps 按显示顺序排列的步骤
      * @param generatedAt 生成时刻，写进标题区
-     * @param preparedImages 与 steps 一一对应，来自 prepareStepHtmlImages（可在工作线程准备）；缺项或空图按没有截图处理
-     * @return 同 writeStepHtml；本重载不读截图文件，适合在后台线程执行
+     * @param preparedImages 与 steps 一一对应，来自 prepareStepHtmlImages（可在工作线程准备）；缺项或空图直接写无图占位
+     * @return 同 writeStepHtml；本重载不读截图文件也不重新标注，适合在后台线程执行
      */
     [[nodiscard]] Base::Expected<void> writeStepHtml(const std::filesystem::path &filePath, const std::vector<RecordedStep> &steps, const QDateTime &generatedAt, const std::vector<QImage> &preparedImages);
 

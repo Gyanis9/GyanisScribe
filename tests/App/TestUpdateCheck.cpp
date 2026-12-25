@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -635,6 +636,101 @@ namespace
     {
         return QString::fromStdWString(path.wstring());
     }
+
+    [[nodiscard]] std::filesystem::path retainedPathFromMessage(const QString &message)
+    {
+        const QString marker = QStringLiteral("新包已保留在 ");
+        const QString suffix = QStringLiteral("。请重试");
+        const int begin = message.indexOf(marker);
+        if (begin < 0)
+        {
+            return {};
+        }
+        const int start = begin + marker.size();
+        const int end = message.indexOf(suffix, start);
+        if (end < 0)
+        {
+            return {};
+        }
+        return std::filesystem::path{message.mid(start, end - start).toStdWString()};
+    }
+
+    [[nodiscard]] std::vector<std::filesystem::path> entriesIn(const std::filesystem::path &directory)
+    {
+        std::vector<std::filesystem::path> entries;
+        for (const auto &entry: std::filesystem::directory_iterator{directory})
+        {
+            entries.push_back(entry.path());
+        }
+        std::sort(entries.begin(), entries.end());
+        return entries;
+    }
+
+    /// 只用于回收测试：占住一个已经生成的保留包，令后续删除得到系统错误
+    class OccupiedRetainedFile
+    {
+    public:
+        explicit OccupiedRetainedFile(const std::filesystem::path &path)
+        {
+#if defined(Q_OS_WIN)
+            m_handle = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+#else
+            m_stream.open(path, std::ios::binary | std::ios::in);
+#endif
+        }
+
+        ~OccupiedRetainedFile()
+        {
+#if defined(Q_OS_WIN)
+            if (m_handle != INVALID_HANDLE_VALUE)
+            {
+                ::CloseHandle(m_handle);
+            }
+#else
+            if (m_stream.is_open())
+            {
+                m_stream.close();
+            }
+#endif
+        }
+
+        OccupiedRetainedFile(const OccupiedRetainedFile &) = delete;
+        OccupiedRetainedFile &operator=(const OccupiedRetainedFile &) = delete;
+        OccupiedRetainedFile(OccupiedRetainedFile &&) = delete;
+        OccupiedRetainedFile &operator=(OccupiedRetainedFile &&) = delete;
+
+        [[nodiscard]] bool isHolding() const noexcept
+        {
+#if defined(Q_OS_WIN)
+            return m_handle != INVALID_HANDLE_VALUE;
+#else
+            return m_stream.is_open();
+#endif
+        }
+
+    private:
+#if defined(Q_OS_WIN)
+        HANDLE m_handle = INVALID_HANDLE_VALUE;
+#else
+        std::ifstream m_stream;
+#endif
+    };
+
+    void expectFileBytes(const std::filesystem::path &path, const QByteArray &bytes)
+    {
+        ASSERT_TRUE(std::filesystem::is_regular_file(path)) << displayPath(path).toStdString();
+        QFile file{displayPath(path)};
+        ASSERT_TRUE(file.open(QIODevice::ReadOnly)) << displayPath(path).toStdString();
+        EXPECT_EQ(file.readAll(), bytes) << displayPath(path).toStdString();
+    }
+
+    void writeFileBytes(const std::filesystem::path &path, const QByteArray &bytes)
+    {
+        QFile file{displayPath(path)};
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate)) << displayPath(path).toStdString();
+        ASSERT_EQ(file.write(bytes), bytes.size()) << displayPath(path).toStdString();
+        ASSERT_TRUE(file.flush()) << displayPath(path).toStdString();
+    }
 } // namespace
 
 /**
@@ -894,6 +990,290 @@ TEST_F(UpdateCheckerFixture, DownloaderRetainsVerifiedInstallerAcrossFailedAndCa
     QFile keptNew{nextText};
     ASSERT_TRUE(keptNew.open(QIODevice::ReadOnly));
     EXPECT_EQ(keptNew.readAll(), newer);
+}
+
+/**
+ * @brief 钉住连续多次替换失败只有最后一份有效副本：被取代的副本可回收，用户的旧包与无关文件不动
+ * @details 成功替换后才回收此前所有本下载器生成的副本；这些清理失败会保留追踪，后续重试不截断有效包。
+ */
+TEST_F(UpdateCheckerFixture, DownloaderRecoversAllReplacedCopiesWithoutTouchingUnrelatedFiles)
+{
+#if !defined(Q_OS_WIN)
+    GTEST_SKIP() << "保留副本的占用注入使用 Windows 文件共享语义";
+#else
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::filesystem::path target = pathOf(directory);
+    const std::filesystem::path finalPath = target / L"GyanisScribe-0.0.2-win64.exe";
+    const std::filesystem::path unrelated = target / L"GyanisScribe-0.0.2-win64.verified-user.exe";
+    const std::filesystem::path unrelatedPart = target / L"GyanisScribe-0.0.2-win64.verified-user.exe.part";
+    const QByteArray oldInstaller{"old installer must never be deleted"};
+    const QByteArray userVerified{"another user file with a verified-like name"};
+    const QByteArray userPart{"user part"};
+    writeFileBytes(finalPath, oldInstaller);
+    writeFileBytes(unrelated, userVerified);
+    writeFileBytes(unrelatedPart, userPart);
+
+    FakeNetwork network;
+    UpdateDownloader downloader{&network, target};
+    QString failedMessage;
+    std::vector<QString> finishedPaths;
+    QObject::connect(&downloader, &UpdateDownloader::failed, &downloader, [&](const QString &message) { failedMessage = message; });
+    QObject::connect(&downloader, &UpdateDownloader::finished, &downloader, [&](const QString &path) { finishedPaths.push_back(path); });
+
+    std::vector<std::filesystem::path> retainedPaths;
+    for (int round = 0; round < 3; ++round)
+    {
+        const QByteArray nextPayload = QByteArray{"MZ verified replacement round "} + QByteArray::number(round);
+        const UpdateAsset asset = downloadAsset(nextPayload);
+        HANDLE occupant = ::CreateFileW(finalPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ASSERT_NE(occupant, INVALID_HANDLE_VALUE);
+        failedMessage.clear();
+        network.queueReply(nextPayload);
+        downloader.start(asset);
+        network.replies().back()->finish();
+        ::CloseHandle(occupant);
+
+        const auto retainedPath = retainedPathFromMessage(failedMessage);
+        ASSERT_FALSE(retainedPath.empty()) << failedMessage.toStdString();
+        ASSERT_TRUE(std::filesystem::exists(retainedPath));
+        ASSERT_FALSE(std::filesystem::exists(partPathOf(finalPath))) << "重试不能还落在会截断保留包的 .part 上";
+        for (const auto &older: retainedPaths)
+        {
+            EXPECT_FALSE(std::filesystem::exists(older)) << "上一次被取代的保留包不能成为孤儿";
+        }
+        retainedPaths.push_back(retainedPath);
+        expectFileBytes(retainedPath, nextPayload);
+        expectFileBytes(finalPath, oldInstaller);
+        expectFileBytes(unrelated, userVerified);
+        expectFileBytes(unrelatedPart, userPart);
+    }
+
+    // 保留当前有效副本时，网络失败、取消与释放都不能把明确提示给用户的成品删掉
+    {
+        const QByteArray current = QByteArray{"MZ verified replacement round 2"};
+        const auto &currentPath = retainedPaths.back();
+        failedMessage.clear();
+        network.queueReply({}, QNetworkReply::HostNotFoundError, 0);
+        downloader.start(downloadAsset(current));
+        network.replies().back()->finish();
+        EXPECT_FALSE(failedMessage.isEmpty());
+        expectFileBytes(currentPath, current);
+        network.queueReply(current);
+        downloader.start(downloadAsset(current));
+        network.replies().back()->deliver(4);
+        downloader.cancel();
+        expectFileBytes(currentPath, current);
+    }
+    {
+        const QByteArray current = QByteArray{"MZ verified replacement round 2"};
+        UpdateDownloader second{&network, target};
+        network.queueReply({}, QNetworkReply::HostNotFoundError, 0);
+        second.start(downloadAsset(current));
+        network.replies().back()->finish();
+        expectFileBytes(retainedPaths.back(), current);
+    }
+
+    // 释放占用后成功替换：最终包是新字节，之前所有保留副本由同一个下载器回收
+    const QByteArray latest{"MZ latest verified final installer"};
+    failedMessage.clear();
+    finishedPaths.clear();
+    network.queueReply(latest);
+    downloader.start(downloadAsset(latest));
+    network.replies().back()->finish();
+    EXPECT_TRUE(failedMessage.isEmpty()) << failedMessage.toStdString();
+    ASSERT_EQ(finishedPaths.size(), 1u);
+    EXPECT_EQ(finishedPaths.front(), displayPath(finalPath));
+    expectFileBytes(finalPath, latest);
+    expectFileBytes(unrelated, userVerified);
+    expectFileBytes(unrelatedPart, userPart);
+    std::vector<std::filesystem::path> expected{finalPath, unrelated, unrelatedPart};
+    std::sort(expected.begin(), expected.end());
+    EXPECT_EQ(entriesIn(target), expected) << "只清理本下载器被取代的副本，不能留孤儿或碰用户文件";
+#endif
+}
+
+/**
+ * @brief 钉住回收失败的追踪：成功替换后留在目录里的旧副本，下一次 start() 会补删，失败不能截断它
+ * @details 用只读、不共享删除的句柄只占住被取代的副本；当前有效副本和最终成品都不受影响。
+ */
+TEST_F(UpdateCheckerFixture, DownloaderRetriesFailedCleanupAndNeverTruncatesTrackedCopy)
+{
+#if !defined(Q_OS_WIN)
+    GTEST_SKIP() << "回收失败的占用注入使用 Windows 文件共享语义";
+#else
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::filesystem::path target = pathOf(directory);
+    const std::filesystem::path finalPath = target / L"GyanisScribe-0.0.2-win64.exe";
+    const QByteArray oldInstaller{"old installer bytes"};
+    writeFileBytes(finalPath, oldInstaller);
+
+    FakeNetwork network;
+    UpdateDownloader downloader{&network, target};
+    QString failedMessage;
+    int finishedCount = 0;
+    QObject::connect(&downloader, &UpdateDownloader::failed, &downloader, [&](const QString &message) { failedMessage = message; });
+    QObject::connect(&downloader, &UpdateDownloader::finished, &downloader, [&](const QString &) { ++finishedCount; });
+
+    const QByteArray first{"MZ verified first copy"};
+    {
+        HANDLE occupant = ::CreateFileW(finalPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ASSERT_NE(occupant, INVALID_HANDLE_VALUE);
+        network.queueReply(first);
+        downloader.start(downloadAsset(first));
+        network.replies().back()->finish();
+        ::CloseHandle(occupant);
+    }
+    const auto firstRetained = retainedPathFromMessage(failedMessage);
+    ASSERT_FALSE(firstRetained.empty()) << failedMessage.toStdString();
+    expectFileBytes(firstRetained, first);
+
+    // 第二次替换也失败：旧保留包被占住，删不掉也得留在追踪里
+    const QByteArray second{"MZ verified second copy"};
+    auto secondOccupant = std::make_unique<OccupiedRetainedFile>(firstRetained);
+    ASSERT_TRUE(secondOccupant->isHolding());
+    {
+        HANDLE occupant = ::CreateFileW(finalPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ASSERT_NE(occupant, INVALID_HANDLE_VALUE);
+        failedMessage.clear();
+        network.queueReply(second);
+        downloader.start(downloadAsset(second));
+        network.replies().back()->finish();
+        ::CloseHandle(occupant);
+    }
+    const auto secondRetained = retainedPathFromMessage(failedMessage);
+    ASSERT_FALSE(secondRetained.empty()) << failedMessage.toStdString();
+    ASSERT_NE(firstRetained, secondRetained);
+    expectFileBytes(firstRetained, first);
+    expectFileBytes(secondRetained, second);
+    expectFileBytes(finalPath, oldInstaller);
+    secondOccupant.reset();
+
+    // 下一次替换成功时再清此前被取代的副本；当前保留副本此前被截断或遗漏都会在这里暴露
+    const QByteArray latest{"MZ replacement after cleanup retry"};
+    finishedCount = 0;
+    network.queueReply(latest);
+    downloader.start(downloadAsset(latest));
+    network.replies().back()->finish();
+    EXPECT_EQ(finishedCount, 1);
+    expectFileBytes(finalPath, latest);
+    EXPECT_FALSE(std::filesystem::exists(firstRetained)) << "老副本解除占用后不能还留在目录里";
+    EXPECT_FALSE(std::filesystem::exists(secondRetained)) << "第二个副本是已过时的保留份，也要回收";
+    EXPECT_EQ(entriesIn(target), (std::vector<std::filesystem::path>{finalPath}));
+
+    // 成功替换后的清理失败要保留追踪；只截断会被 remove 删掉的旧副本，再让下一次操作补删
+    const QByteArray beforeCleanup{"MZ verified copy whose cleanup is blocked"};
+    {
+        HANDLE occupant = ::CreateFileW(finalPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ASSERT_NE(occupant, INVALID_HANDLE_VALUE);
+        network.queueReply(beforeCleanup);
+        downloader.start(downloadAsset(beforeCleanup));
+        network.replies().back()->finish();
+        ::CloseHandle(occupant);
+    }
+    const auto blockedRetained = retainedPathFromMessage(failedMessage);
+    ASSERT_FALSE(blockedRetained.empty()) << failedMessage.toStdString();
+    ASSERT_TRUE(std::filesystem::exists(blockedRetained));
+    {
+        const auto blocker = std::make_unique<OccupiedRetainedFile>(blockedRetained);
+        ASSERT_TRUE(blocker->isHolding());
+        const QByteArray finishedWhileBlocked{"MZ verified installer finished while old cleanup blocked"};
+        finishedCount = 0;
+        network.queueReply(finishedWhileBlocked);
+        downloader.start(downloadAsset(finishedWhileBlocked));
+        network.replies().back()->finish();
+        EXPECT_EQ(finishedCount, 1);
+        expectFileBytes(finalPath, finishedWhileBlocked);
+        expectFileBytes(blockedRetained, beforeCleanup);
+    }
+
+    // 占用的只是保留包，不是 .part；下一次 start() 一开始就再次回收，网络失败不能把它再清丢
+    const QByteArray retryAfterCleanupFailure{"MZ another download attempt"};
+    network.queueReply({}, QNetworkReply::HostNotFoundError, 0);
+    downloader.start(downloadAsset(retryAfterCleanupFailure));
+    EXPECT_FALSE(std::filesystem::exists(blockedRetained)) << "下一次操作必须补删已过时的保留包";
+    network.replies().back()->finish();
+    expectFileBytes(finalPath, QByteArray("MZ verified installer finished while old cleanup blocked"));
+
+    // 同一次 downloader 保留的副本若一直删不掉直到析构，也不应截断新下载或碰最终包
+    const QByteArray beforeDestructor{"MZ verified copy kept until destructor"};
+    {
+        HANDLE occupant = ::CreateFileW(finalPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ASSERT_NE(occupant, INVALID_HANDLE_VALUE);
+        network.queueReply(beforeDestructor);
+        downloader.start(downloadAsset(beforeDestructor));
+        network.replies().back()->finish();
+        ::CloseHandle(occupant);
+    }
+    const auto destructorRetained = retainedPathFromMessage(failedMessage);
+    ASSERT_FALSE(destructorRetained.empty()) << failedMessage.toStdString();
+    expectFileBytes(destructorRetained, beforeDestructor);
+    expectFileBytes(finalPath, QByteArray("MZ verified installer finished while old cleanup blocked"));
+#endif
+}
+
+/**
+ * @brief 钉住析构回收：已过时的旧副本负责清掉，当前有效副本保住供用户手动运行，最终包不动
+ */
+TEST_F(UpdateCheckerFixture, DownloaderDestructorCleansObsoleteCopyAndKeepsCurrentVerifiedCopy)
+{
+#if !defined(Q_OS_WIN)
+    GTEST_SKIP() << "回收失败的占用注入使用 Windows 文件共享语义";
+#else
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::filesystem::path target = pathOf(directory);
+    const std::filesystem::path finalPath = target / L"GyanisScribe-0.0.2-win64.exe";
+    const QByteArray oldInstaller{"old installer stays until replacement succeeds"};
+    const QByteArray first{"MZ verified first copy kept until destructor"};
+    const QByteArray second{"MZ verified current copy kept for manual run"};
+    writeFileBytes(finalPath, oldInstaller);
+
+    FakeNetwork network;
+    std::filesystem::path firstRetained;
+    std::filesystem::path secondRetained;
+    {
+        UpdateDownloader downloader{&network, target};
+        QString failedMessage;
+        QObject::connect(&downloader, &UpdateDownloader::failed, &downloader, [&](const QString &message) { failedMessage = message; });
+        {
+            HANDLE occupant = ::CreateFileW(finalPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            ASSERT_NE(occupant, INVALID_HANDLE_VALUE);
+            network.queueReply(first);
+            downloader.start(downloadAsset(first));
+            network.replies().back()->finish();
+            ::CloseHandle(occupant);
+        }
+        firstRetained = retainedPathFromMessage(failedMessage);
+        ASSERT_FALSE(firstRetained.empty()) << failedMessage.toStdString();
+        {
+            const auto blocker = std::make_unique<OccupiedRetainedFile>(firstRetained);
+            ASSERT_TRUE(blocker->isHolding());
+            HANDLE occupant = ::CreateFileW(finalPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            ASSERT_NE(occupant, INVALID_HANDLE_VALUE);
+            failedMessage.clear();
+            network.queueReply(second);
+            downloader.start(downloadAsset(second));
+            network.replies().back()->finish();
+            ::CloseHandle(occupant);
+            secondRetained = retainedPathFromMessage(failedMessage);
+            ASSERT_FALSE(secondRetained.empty()) << failedMessage.toStdString();
+            ASSERT_NE(firstRetained, secondRetained);
+            // GC 对象仍被占用，这一次尝试只能保留追踪
+            expectFileBytes(firstRetained, first);
+            expectFileBytes(secondRetained, second);
+        }
+        // 占用在析构前解除，但不再调用 start() 或再次替换；此处只有析构能把旧副本补删
+        expectFileBytes(firstRetained, first);
+    }
+
+    EXPECT_FALSE(std::filesystem::exists(firstRetained)) << "析构要重试回收已过时的旧副本";
+    // 当前有效副本是给用户手动运行的，析构不能删；替换从未成功，旧最终包不能动
+    expectFileBytes(secondRetained, second);
+    expectFileBytes(finalPath, oldInstaller);
+    EXPECT_EQ(entriesIn(target), (std::vector<std::filesystem::path>{finalPath, secondRetained})) << "目录只应留下最终包和当前有效保留副本";
+#endif
 }
 
 /**

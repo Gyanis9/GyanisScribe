@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 class QNetworkAccessManager;
 class QCryptographicHash;
@@ -163,7 +164,10 @@ namespace GyanisScribe::App
      * @brief 把清单里的安装包下到本地并校验大小与 SHA-256
      * @details 目标目录是 Base::Paths::cacheDirectory() / "Updates"；下载先写 <name>.part，
      *          校验通过才改名为最终文件。网络错误、校验失败、取消与析构都会清掉 .part；
-     *          失败或取消之后可以再次 start() 重试。网络入口只借用，不拥有。
+     *          失败或取消之后可以再次 start() 重试。替换失败时，已验证的新包放在本下载器唯一的有效保留槽；
+     *          再次替换失败只更新该槽并清理被取代的副本。网络失败、取消、重试与析构保留有效副本供手动运行；
+     *          替换成功后清理它及此前被取代的副本，清理失败则保留追踪，后续 start()、替换与析构继续重试。
+     *          网络入口只借用，不拥有。
      */
     class UpdateDownloader : public QObject
     {
@@ -185,7 +189,7 @@ namespace GyanisScribe::App
          */
         UpdateDownloader(QNetworkAccessManager *network, std::filesystem::path directory, QObject *parent = nullptr);
 
-        /// 析构：掐掉还在飞的请求并清理未完成的临时文件
+        /// 析构：掐掉还在飞的请求，清理未完成的临时文件；尽力清理被取代的旧副本，保留当前已验证副本供手动运行
         ~UpdateDownloader() override;
 
         /**
@@ -211,7 +215,7 @@ namespace GyanisScribe::App
         /// 下载、大小与 SHA-256 全部通过并原子替换最终文件之后发出
         void finished(const QString &installerPath);
 
-        /// 下载、校验或替换失败：正文是中文原因与下一步做法；替换失败时保留已验证的新包
+        /// 下载、校验或替换失败：正文是中文原因与下一步做法；替换失败时保留或更新本下载器的已验证新包
         void failed(const QString &message);
 
         /// 用户取消或析构中止了下载：.part 已清理
@@ -222,6 +226,10 @@ namespace GyanisScribe::App
         void appendData(const QByteArray &data);
         /// 回应结束：读尾、校验、替换或清理失败，再通知界面
         void finishReply(QNetworkReply *reply);
+        /// 当前路径是否仍是本下载器追踪的保留副本
+        [[nodiscard]] bool isTrackedRetainedPath(const std::filesystem::path &path) const;
+        /// 尝试删除被取代的保留副本；删除失败的路径继续追踪并写日志，供后续操作或析构重试
+        void removeObsoleteRetainedInstallers() noexcept;
         /// 关文件、清哈希、清空在飞的下载状态；未保留时删掉临时文件
         void discardPartial(bool keepVerifiedPart = false);
 
@@ -231,7 +239,8 @@ namespace GyanisScribe::App
         std::filesystem::path         m_directory;        ///< 用例指定的落盘目录；空表示默认缓存目录
         std::filesystem::path         m_partPath;         ///< 正在写的 .part 路径
         std::filesystem::path         m_finalPath;        ///< 校验通过后要改名到的最终路径
-        std::filesystem::path         m_retainedPath;     ///< 替换失败后保留的已验证新包；重试不得覆盖它
+        std::filesystem::path         m_retainedPath;     ///< 唯一仍有效的已验证新包；重试或取消不得删改
+        std::vector<std::filesystem::path> m_obsoleteRetainedPaths; ///< 已被新保留包或最终成品取代、等待清理的副本
         std::unique_ptr<QFile>        m_file;             ///< 正在写的临时文件
         std::unique_ptr<QCryptographicHash> m_hash;       ///< 增量 SHA-256
         qint64                        m_received = 0;     ///< 已写盘的累计字节数

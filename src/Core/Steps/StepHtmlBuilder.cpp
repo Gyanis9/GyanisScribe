@@ -109,10 +109,9 @@ main { max-width: 960px; margin: 0 auto; }
         }
 
         /// 有图时内嵌 data URI，没有图时给占位；抓屏失败原因一并写出来。
-        /// prepared 非空表示调用方已备好截图（可在工作线程准备），此时这里只做纯图像编码，不再读盘或画字
-        [[nodiscard]] QString stepImageBlock(const RecordedStep &step, const QString &number, const int displayNumber, const QImage *prepared)
+        /// 只渲染传入的图：旧同步入口在调用前现场读盘标注，预准备入口的缺项直接传空图，不在这里回退读盘。
+        [[nodiscard]] QString stepImageBlock(const RecordedStep &step, const QString &number, const QImage &annotated)
         {
-            const QImage annotated = prepared != nullptr ? *prepared : annotatedStepImage(step, displayNumber);
             const QString dataUri = imageDataUri(annotated);
             if (!dataUri.isEmpty())
             {
@@ -149,6 +148,7 @@ main { max-width: 960px; margin: 0 auto; }
                                    "class=\"tutorial\">\n<h1>%1</h1>\n<p>%3</p>\n</header>\n")
                             .arg(tutorialTitle, QString::fromLatin1(kStepHtmlStyle), summary));
 
+            const QImage missingImage;
             for (std::size_t position = 0; position < steps.size(); ++position)
             {
                 const RecordedStep &step          = steps[position];
@@ -161,8 +161,17 @@ main { max-width: 960px; margin: 0 auto; }
                 {
                     html.append(QStringLiteral("<p class=\"meta\">%1</p>\n").arg(meta));
                 }
-                const QImage *prepared = preparedImages != nullptr && position < preparedImages->size() ? &(*preparedImages)[position] : nullptr;
-                html.append(stepImageBlock(step, number, displayNumber, prepared));
+                if (preparedImages != nullptr)
+                {
+                    // 预准备模式只使用随步骤传入的图；缺项或空图都是无图，不能转成指针去回退读盘。
+                    const QImage &prepared = position < preparedImages->size() ? (*preparedImages)[position] : missingImage;
+                    html.append(stepImageBlock(step, number, prepared));
+                }
+                else
+                {
+                    // 旧同步入口保留原行为：在调用线程按最终显示序号读盘并现场标注。
+                    html.append(stepImageBlock(step, number, annotatedStepImage(step, displayNumber)));
+                }
                 html.append(QStringLiteral("\n</section>\n"));
             }
 

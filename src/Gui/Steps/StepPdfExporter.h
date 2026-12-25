@@ -57,9 +57,10 @@ namespace GyanisScribe::Gui
      * @param filePath 目标文件，已存在则覆盖；父目录不存在时先创建
      * @param steps 按显示顺序排列的步骤；编号按位置从 1 起，不看 RecordedStep::index
      * @param generatedAt 生成时刻，写进标题区
-     * @param preparedImages 与 steps 一一对应，来自 prepareStepPdfImages（可在工作线程准备）；缺项或空图按没有截图处理，不读盘也不画字
+     * @param preparedImages 与 steps 一一对应，来自 prepareStepPdfImages（可在工作线程准备）；缺项或空图直接写无图占位
      * @return 同 writeStepPdf；排版与打印在调用线程执行，落盘规则和旧目标保护完全一致
-     * @details 在调用线程创建 QPrinter 与 QTextDocument；Qt 6.12 中它们的打印排版不要求 GUI 线程，
+     * @details 本重载只处理传入的图，不读截图文件也不重新标注；只有三参数同步重载保留现场读图标注。
+     *          在调用线程创建 QPrinter 与 QTextDocument；Qt 6.12 中它们的打印排版不要求 GUI 线程，
      *          但必须与创建它们的线程同一线程使用，worker 每次导出在自己的线程里创建并销毁。
      */
     [[nodiscard]] Base::Expected<void> writeStepPdf(const std::filesystem::path &filePath,

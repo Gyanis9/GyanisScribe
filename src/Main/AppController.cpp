@@ -412,8 +412,8 @@ namespace GyanisScribe::Main
         QObject::connect(m_tray.get(), &GyanisScribe::App::TrayController::screenCaptureRequested, this, &AppController::captureScreenFromMenu);
         // 隐私打码的两根线：标注窗的入口发起分带扫描，扫描成功交回截图协调器认码、审核、落笔。
         // 标注窗不关，结果回来之前用户还能接着改；过期画布由 handlePrivacyScan 自己挡
-        QObject::connect(&m_capture->annotationWindow(), &GyanisScribe::Gui::AnnotationWindow::privacyRequested, m_tiledPrivacy.get(),
-                         &GyanisScribe::App::TiledPrivacyScanner::start);
+        QObject::connect(&m_capture->annotationWindow(), &GyanisScribe::Gui::AnnotationWindow::privacyRequested, this,
+                         [this](const QImage &image, const quint64 contentRevision) { m_tiledPrivacy->start(image, contentRevision); });
         QObject::connect(m_tiledPrivacy.get(), &GyanisScribe::App::TiledPrivacyScanner::scanSucceeded, m_capture.get(), &GyanisScribe::App::CaptureCoordinator::handlePrivacyScan);
         // 托盘那一族的逐屏截图接在协调器建好之后：连在尚未构造的成员上时 QObject::connect 不报错，
         // 托盘图标与菜单都照常现身，点下去却什么都不会发生

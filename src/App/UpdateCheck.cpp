@@ -35,6 +35,8 @@
 #include <limits>
 #include <memory>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 namespace GyanisScribe::App
 {
@@ -356,11 +358,51 @@ namespace GyanisScribe::App
             }
         }
         discardPartial();
+        // 当前有效副本是替换失败时明确留给用户手动运行的成品；只有被取代的旧副本由析构尽力回收
+        removeObsoleteRetainedInstallers();
     }
 
     bool UpdateDownloader::isRunning() const noexcept
     {
         return m_reply != nullptr;
+    }
+
+    bool UpdateDownloader::isTrackedRetainedPath(const std::filesystem::path &path) const
+    {
+        if (!m_retainedPath.empty() && m_retainedPath == path)
+        {
+            return true;
+        }
+        for (const auto &candidate: m_obsoleteRetainedPaths)
+        {
+            if (candidate == path)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void UpdateDownloader::removeObsoleteRetainedInstallers() noexcept
+    {
+        for (auto next = m_obsoleteRetainedPaths.begin(); next != m_obsoleteRetainedPaths.end();)
+        {
+            std::error_code error;
+            std::filesystem::remove(*next, error);
+            if (error)
+            {
+                try
+                {
+                    Base::Logger::warning(std::format("更新保留包暂时删不掉：{}（{}）；文件仍在该路径，关闭占用后再试或手动删除", Base::Paths::toDisplayText(*next).toStdString(), error.message()));
+                } catch (...)
+                {
+                    // 日志也只是告知路径，失败不能让它从析构或网络回调里逃出
+                }
+                ++next;
+                continue;
+            }
+            next = m_obsoleteRetainedPaths.erase(next);
+        }
     }
 
     void UpdateDownloader::start(const UpdateAsset &asset)
@@ -369,6 +411,8 @@ namespace GyanisScribe::App
         {
             return;
         }
+        // 上次成功替换后没能清掉的副本在这里再试；仍有效的新包不在此列，网络失败或取消不能把它丢掉
+        removeObsoleteRetainedInstallers();
         const auto directory = m_directory.empty() ? Base::Paths::cacheDirectory() / "Updates" : m_directory;
         if (const auto ensured = Base::Paths::ensureDirectory(directory); !ensured)
         {
@@ -378,9 +422,9 @@ namespace GyanisScribe::App
         }
         m_finalPath = directory / std::filesystem::path{asset.name.toStdWString()};
         m_partPath  = std::filesystem::path{m_finalPath.wstring() + L".part"};
-        if (!m_retainedPath.empty() && m_partPath == m_retainedPath)
+        if (isTrackedRetainedPath(m_partPath))
         {
-            // 另存失败时只保住了原 .part；这次下载改成独立临时名，不能截断先前已验证的新包
+            // 另存失败时只保住了原 .part；它或待清理的旧份仍占着这个名字，本次下载改用独立临时名
             m_partPath = std::filesystem::path{m_finalPath.wstring() + L"." + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdWString() + L".part"};
         }
         m_asset     = asset;
@@ -576,26 +620,32 @@ namespace GyanisScribe::App
         if (replaceError)
         {
             m_reply = nullptr;
-            // 旧包可能正被占用或没有替换权限：先把新包搬出重试会截断的临时路径，再清当前下载状态
-            const auto retainedPath = separateRetainedInstaller(finalPath);
+            // 旧包可能正被占用或没有替换权限：先保住刚校验的新包，再把它前面的保留份转为待清理
+            const auto candidatePath = separateRetainedInstaller(finalPath);
             std::error_code keepError;
-            std::filesystem::rename(partPath, retainedPath, keepError);
-            m_retainedPath = keepError ? partPath : retainedPath;
+            std::filesystem::rename(partPath, candidatePath, keepError);
+            const auto retainedPath = keepError ? partPath : candidatePath;
+            const auto previousRetained = std::exchange(m_retainedPath, retainedPath);
+            if (!previousRetained.empty() && previousRetained != retainedPath)
+            {
+                m_obsoleteRetainedPaths.push_back(previousRetained);
+            }
             discardPartial(true);
+            removeObsoleteRetainedInstallers();
             reply->deleteLater();
-            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("无法保存更新包（{}）：旧安装包未改动，新包已保留在 {}。请重试，或手动运行保留的安装包"), replaceError.message(), Base::Paths::toDisplayText(m_retainedPath).toStdString()).c_str()));
+            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("无法保存更新包（{}）：旧安装包未改动，新包已保留在 {}。请重试，或手动运行保留的安装包"), replaceError.message(), Base::Paths::toDisplayText(retainedPath).toStdString()).c_str()));
             return;
         }
         // 先清在飞标记与临时态再发信号：槽里 isRunning() 为假，也可以立刻重试或再次 start()
         m_reply = nullptr;
         discardPartial();
+        // 最终包已是新的校验成品，此前保留的各份都只待清理；没删掉的本下载器仍追踪，下次操作或析构再试
         if (!m_retainedPath.empty())
         {
-            // 安装包已换成新的校验成品，上一份另存的副本不再需要
-            std::error_code ignored;
-            std::filesystem::remove(m_retainedPath, ignored);
+            m_obsoleteRetainedPaths.push_back(m_retainedPath);
             m_retainedPath.clear();
         }
+        removeObsoleteRetainedInstallers();
         reply->deleteLater();
         emit progress(asset.size, asset.size);
         emit finished(Base::Paths::toDisplayText(finalPath));
@@ -626,8 +676,8 @@ namespace GyanisScribe::App
             m_file.reset();
         }
         m_hash.reset();
-        // m_retainedPath 是另存的成品，归下一次成功替换清理，不随下载失败或析构删掉
-        if (!keepVerifiedPart && !m_partPath.empty() && m_partPath != m_retainedPath)
+        // 已验证并另存的成品由保留清单管理；这里不碰它，下载失败或取消只清当前临时文件
+        if (!keepVerifiedPart && !m_partPath.empty() && !isTrackedRetainedPath(m_partPath))
         {
             std::error_code ignored;
             std::filesystem::remove(m_partPath, ignored);
