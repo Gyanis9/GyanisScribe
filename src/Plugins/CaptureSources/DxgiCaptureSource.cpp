@@ -380,7 +380,9 @@ namespace GyanisScribe::Plugins
                 const HRESULT opened = output1->DuplicateOutput(adapter.device.get(), state.duplication.put());
                 if (FAILED(opened))
                 {
-                    if (Dxgi::isDeviceLost(opened))
+                    // E_INVALIDARG 也可能只是普通参数/状态拒绝；只有设备自报已被移除、重置或挂起才当设备丢失
+                    const bool isLost = Dxgi::shouldRebuildAfterDuplicateFailure(opened, [&adapter] { return adapter.device->GetDeviceRemovedReason(); });
+                    if (isLost)
                     {
                         deviceLost = true;
                         return false;

@@ -30,7 +30,8 @@ namespace GyanisScribe::Plugins::Dxgi
 
     bool isDeviceLost(const long result) noexcept
     {
-        return result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET;
+        return result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET || result == DXGI_ERROR_DEVICE_HUNG ||
+               result == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
     }
 
     FrameDisposition resolveFrameDisposition(const bool isAllBlack) noexcept

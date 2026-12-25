@@ -13,6 +13,8 @@
 
 #ifdef Q_OS_WIN
 
+#include <winerror.h>
+
 namespace GyanisScribe::Plugins::Dxgi
 {
 
@@ -40,11 +42,38 @@ namespace GyanisScribe::Plugins::Dxgi
     /**
      * @brief 这次 HRESULT 是否表示 D3D11 设备已经丢失，需要连同设备一起重建
      * @param result D3D11/DXGI 调用交回的 HRESULT
-     * @return 设备被移除或重置时为真；访问丢失等只重开桌面重复的结果为假
+     * @return 设备被移除、重置、驱动挂起（HUNG）或驱动内部错误（DRIVER_INTERNAL_ERROR）时为真；访问丢失等只重开桌面重复的结果为假
      * @details 访问丢失放掉重复接口就能恢复；设备丢失后旧的重复接口与暂存纹理都绑在坏设备上，
      *          只重开重复接口会一直失败，必须释放该适配器的设备及其全部输出资源后重建。
+     *          DRIVER_INTERNAL_ERROR 是驱动出错后被系统置为 device-removed 状态的错误码，
+     *          HUNG 是设备处于 device-removed 状态时 GetDeviceRemovedReason 可能交回的原因；
+     *          两者都按设备丢失处理，否则坏设备会被一直复用。
      */
     [[nodiscard]] bool isDeviceLost(long result) noexcept;
+
+    /**
+     * @brief DuplicateOutput 失败后是否应该拆掉并重建该适配器的设备
+     * @param duplicateResult IDXGIOutput1::DuplicateOutput 交回的 HRESULT
+     * @param queryRemovedReason 查询设备移除原因的可调用对象（生产实现是 ID3D11Device::GetDeviceRemovedReason）
+     * @return 设备已丢失或无效时为真；其余 DuplicateOutput 失败为假
+     * @details E_INVALIDARG 既涵盖旋转、参数不匹配等普通拒绝，也涵盖设备本身已经无效；
+     *          只有设备丢失类错误或 E_INVALIDARG 且设备自报的移除原因属于设备丢失时才重建，
+     *          避免普通 E_INVALIDARG 也把整块适配器的输出拆掉重来。
+     *          只有 E_INVALIDARG 才会查询移除原因，其余失败不读设备状态。
+     */
+    template <typename RemovedReasonQuery>
+    [[nodiscard]] bool shouldRebuildAfterDuplicateFailure(const long duplicateResult, RemovedReasonQuery &&queryRemovedReason)
+    {
+        if (isDeviceLost(duplicateResult))
+        {
+            return true;
+        }
+        if (duplicateResult != E_INVALIDARG)
+        {
+            return false;
+        }
+        return isDeviceLost(static_cast<long>(queryRemovedReason()));
+    }
 
     /**
      * @brief 新帧的处置方式

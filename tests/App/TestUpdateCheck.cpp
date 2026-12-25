@@ -778,9 +778,12 @@ TEST_F(UpdateCheckerFixture, DownloaderKeepsOldInstallerAndVerifiedPartWhenRepla
         ASSERT_TRUE(old.open(QIODevice::ReadOnly));
         EXPECT_EQ(old.readAll(), QByteArray("old installer"));
     }
-    ASSERT_TRUE(std::filesystem::exists(partPath)) << "置换失败不应清掉已校验的新包";
+    const int retainedPosition = failedMessage.indexOf(QStringLiteral("新包已保留在 ")) + 7;
+    ASSERT_NE(retainedPosition, 6) << failedMessage.toStdString();
+    const QString retainedText = failedMessage.mid(retainedPosition, failedMessage.indexOf(QStringLiteral("。请重试"), retainedPosition) - retainedPosition);
+    ASSERT_TRUE(std::filesystem::exists(std::filesystem::path{retainedText.toStdWString()})) << "置换失败不应清掉已校验的新包";
     {
-        QFile kept{displayPath(partPath)};
+        QFile kept{retainedText};
         ASSERT_TRUE(kept.open(QIODevice::ReadOnly));
         EXPECT_EQ(kept.readAll(), payload);
     }
@@ -798,6 +801,99 @@ TEST_F(UpdateCheckerFixture, DownloaderKeepsOldInstallerAndVerifiedPartWhenRepla
     ASSERT_TRUE(replaced.open(QIODevice::ReadOnly));
     EXPECT_EQ(replaced.readAll(), payload);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+/**
+ * @brief 钉住替换失败后保留的新包不再与重试共用临时路径：之后下载失败或取消都不动它
+ * @details 保留路径从失败文案里读，模拟用户照提示运行或重试。旧实现以 Truncate 打开同名 .part，
+ *          一次失败的重试就把已经校验过的新包清空。
+ */
+TEST_F(UpdateCheckerFixture, DownloaderRetainsVerifiedInstallerAcrossFailedAndCancelledRetries)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const std::filesystem::path target    = pathOf(directory);
+    const std::filesystem::path finalPath = target / L"GyanisScribe-0.0.2-win64.exe";
+    const QByteArray           payload{"MZ verified replacement payload"};
+    const UpdateAsset          asset = downloadAsset(payload);
+    FakeNetwork                network;
+    UpdateDownloader           downloader{&network, target};
+    QString                    failedMessage;
+    QObject::connect(&downloader, &UpdateDownloader::failed, &downloader, [&](const QString &message) { failedMessage = message; });
+
+#if defined(Q_OS_WIN)
+    QFile stale{displayPath(finalPath)};
+    ASSERT_TRUE(stale.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    ASSERT_EQ(stale.write("old installer"), 13);
+    stale.close();
+    // 只读且不共享删除：让先前的目标保留，模拟系统拒绝替换
+    HANDLE occupant = ::CreateFileW(finalPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    ASSERT_NE(occupant, INVALID_HANDLE_VALUE);
+#endif
+    network.queueReply(payload);
+    downloader.start(asset);
+    network.replies().back()->finish();
+#if defined(Q_OS_WIN)
+    ::CloseHandle(occupant);
+#endif
+    ASSERT_NE(failedMessage.indexOf(QStringLiteral("新包已保留在 ")), -1) << failedMessage.toStdString();
+    const int       prefix = failedMessage.indexOf(QStringLiteral("新包已保留在 ")) + 7;
+    const QString   retainedText = failedMessage.mid(prefix, failedMessage.indexOf(QStringLiteral("。请重试"), prefix) - prefix);
+    const std::filesystem::path retainedPath{retainedText.toStdWString()};
+    ASSERT_NE(retainedPath, partPathOf(finalPath)) << "保留包不能还在重试会截断的临时路径上";
+    ASSERT_EQ(retainedPath.extension(), L".exe");
+    const auto verifyRetained = [&]
+    {
+        QFile kept{retainedText};
+        ASSERT_TRUE(kept.open(QIODevice::ReadOnly));
+        EXPECT_EQ(kept.readAll(), payload);
+    };
+    verifyRetained();
+    EXPECT_FALSE(std::filesystem::exists(partPathOf(finalPath)));
+
+    // 一次网络失败的重试不能碰保留的新包
+    network.queueReply({}, QNetworkReply::HostNotFoundError, 0);
+    downloader.start(asset);
+    ASSERT_EQ(network.replies().size(), 2u);
+    network.replies().back()->finish();
+    EXPECT_FALSE(failedMessage.isEmpty());
+    verifyRetained();
+
+    // 下载中途取消也一样；成功替换旧包之后，上一份另存副本才由成功收场清理
+    network.queueReply(payload);
+    downloader.start(asset);
+    ASSERT_EQ(network.replies().size(), 3u);
+    network.replies().back()->deliver(payload.size() / 2);
+    downloader.cancel();
+    verifyRetained();
+    network.queueReply(payload);
+    downloader.start(asset);
+    ASSERT_EQ(network.replies().size(), 4u);
+    network.replies().back()->finish();
+    EXPECT_EQ(std::filesystem::file_size(finalPath), payload.size());
+    EXPECT_FALSE(std::filesystem::exists(retainedPath)) << "成功替换后，上一份另存副本可以清理";
+    // 新一次替换失败仍应留下当时的新包，而且路径不能与先前那份重名
+    const QByteArray newer{"MZ newer verified replacement payload"};
+    const UpdateAsset newerAsset = downloadAsset(newer);
+    failedMessage.clear();
+#if defined(Q_OS_WIN)
+    HANDLE second = ::CreateFileW(finalPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    ASSERT_NE(second, INVALID_HANDLE_VALUE);
+#endif
+    network.queueReply(newer);
+    downloader.start(newerAsset);
+    network.replies().back()->finish();
+#if defined(Q_OS_WIN)
+    ::CloseHandle(second);
+#endif
+    ASSERT_NE(failedMessage.indexOf(QStringLiteral("新包已保留在 ")), -1) << failedMessage.toStdString();
+    const int     nextPrefix = failedMessage.indexOf(QStringLiteral("新包已保留在 ")) + 7;
+    const QString nextText = failedMessage.mid(nextPrefix, failedMessage.indexOf(QStringLiteral("。请重试"), nextPrefix) - nextPrefix);
+    const std::filesystem::path nextPath{nextText.toStdWString()};
+    EXPECT_NE(nextPath, retainedPath);
+    QFile keptNew{nextText};
+    ASSERT_TRUE(keptNew.open(QIODevice::ReadOnly));
+    EXPECT_EQ(keptNew.readAll(), newer);
 }
 
 /**

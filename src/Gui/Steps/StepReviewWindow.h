@@ -87,18 +87,20 @@ namespace GyanisScribe::Gui
         /**
          * @brief 在后台导出单文件 HTML 教程，立即返回
          * @param filePath 目标文件
-         * @details 先在 GUI 线程快照步骤并准备好带点击标记的 QImage，随后在工作线程内嵌编码并写盘，
-         *          不阻塞界面事件循环。完成时状态行写已导出路径；失败时状态行写失败原因且旧目标保持不变。
-         *          已有导出进行中时忽略本次调用，不会出现两个导出同时运行或同时写文件。
+         * @details 在 GUI 线程只提交尚未落库的说明编辑并快照步骤值，立即返回；读截图、画点击标记、
+         *          内嵌编码与写盘都在后台线程执行，界面事件循环不被读盘或标注阻塞。导出期间步骤的
+         *          删除、调序、补步与说明编辑都被禁用，成功提示始终对应当前步骤集合。完成时状态行写
+         *          已导出路径；失败时状态行写失败原因且旧目标保持不变。已有导出进行中时忽略本次调用，
+         *          不会出现两个导出同时运行或同时写文件。本地导出不可取消，放弃或析构会等它安全结束。
          */
         void exportHtml(const std::filesystem::path &filePath);
 
         /**
          * @brief 在后台导出 PDF 教程，立即返回
          * @param filePath 目标文件
-         * @details 先在 GUI 线程快照步骤并准备好带点击标记的 QImage，随后在工作线程排版打印并原子写盘，
-         *          不阻塞界面事件循环。完成时状态行写已导出路径；失败时状态行写失败原因且旧目标保持不变。
-         *          已有导出进行中时忽略本次调用，不会出现两个导出同时运行或同时写文件。
+         * @details 与 exportHtml 相同，GUI 线程只提交编辑并快照步骤值，读截图、画点击标记、排版打印
+         *          与原子写盘全在后台线程执行，立即返回。导出期间编辑动作禁用；完成时状态行写已导出
+         *          路径；失败时状态行写失败原因且旧目标保持不变。已有导出进行中时忽略本次调用。
          */
         void exportPdf(const std::filesystem::path &filePath);
 
@@ -145,7 +147,7 @@ namespace GyanisScribe::Gui
         /**
          * @brief 等当前后台导出结束，并在调用线程同步结算结果、状态行与按钮状态
          * @details 供用例与协调器等待后台导出完成；没有进行中的导出时直接返回。
-         *          必须在 GUI 线程调用；本地导出不可取消，等待时间取决于当前排版、编码与写盘。
+         *          必须在 GUI 线程调用；本地导出不可取消，等待时间取决于读盘、标注、排版、编码与写盘。
          */
         void waitForExportForTesting();
 
@@ -160,6 +162,13 @@ namespace GyanisScribe::Gui
          * @param hook 在自己的 worker 线程、真正写文件前调用；传空函数清除注入
          */
         void setExportWorkerHookForTesting(std::function<void()> hook);
+
+        /**
+         * @brief 注入后台导出每步准备截图前的钩子，仅供用例确认读盘与标注不在 GUI 线程并制造阻塞
+         * @param hook 在自己的 worker 线程内，每步读截图、画标记之前调用，参数为该步在快照中的下标（从 0 起）；
+         *             传空函数清除注入
+         */
+        void setExportPrepareHookForTesting(std::function<void(std::size_t)> hook);
 
     signals:
         /**
@@ -215,11 +224,10 @@ namespace GyanisScribe::Gui
             Html,
             Pdf,
         };
-        /// 开始后台导出；调用前步骤与标注图已快照好
+        /// 开始后台导出；调用前已按值快照步骤，读图、标注与写盘都在 worker 内完成
         void startExport(ExportKind kind,
                          const std::filesystem::path &filePath,
                          std::vector<Core::RecordedStep> steps,
-                         std::vector<QImage> images,
                          const QDateTime &generatedAt);
         /// 后台导出结束时在 GUI 线程结算结果、状态与按钮
         void handleExportFinished();
@@ -244,6 +252,7 @@ namespace GyanisScribe::Gui
         std::filesystem::path                 m_exportPath; ///< 当前导出目标，用于完成提示
         std::optional<Base::Expected<void>>   m_lastExportResult; ///< 最近一次已结算的导出结果
         std::function<void()>                 m_exportWorkerHookForTesting; ///< 用例注入的 worker 开头钩子
+        std::function<void(std::size_t)>      m_exportPrepareHookForTesting; ///< 用例注入的每步读图标注前钩子
 
         QListWidget *m_list        = nullptr; ///< 左侧步骤列表
         QLineEdit   *m_description = nullptr; ///< 当前步骤说明

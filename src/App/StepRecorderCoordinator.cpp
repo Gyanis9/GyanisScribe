@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <format>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -290,25 +291,23 @@ namespace GyanisScribe::App
         emit messageForUser(Base::uiText("正在检查步骤截图里的敏感信息…"), Gui::ToastKind::Information);
         const quint64 generation = m_sessionGeneration;
         m_autoRedactor->run(std::move(images),
-                            [this, generation](const int, const int redacted, const int failed)
+                            [this, generation](const int, const int redacted, const int failed, const std::vector<std::size_t> &redactedIndices)
                             {
                                 if (generation != m_sessionGeneration)
                                 {
                                     return;
                                 }
-                                // 自动脱敏会原位覆写整图，内存缩略图必须跟上；审核窗在扫完开窗前才建，只重读这一遍。
-                                if (redacted > 0)
+                                // 只重读被原位覆写的整图；未命中的文件没动，不再在界面线程逐张读整图缩放。
+                                // 索引来自收集 images 时的会话顺序，审核窗尚未打开、顺序未变。
+                                for (const std::size_t index: redactedIndices)
                                 {
-                                    for (std::size_t index = 0; index < m_session.count(); ++index)
+                                    if (index >= m_session.count() || m_session.steps()[index].imagePath.isEmpty())
                                     {
-                                        if (m_session.steps()[index].imagePath.isEmpty())
-                                        {
-                                            continue;
-                                        }
-                                        if (const auto refreshed = m_session.refreshThumbnail(index); !refreshed)
-                                        {
-                                            Base::Logger::warning(std::format("步骤审核缩略图未能更新：{}", refreshed.error().message));
-                                        }
+                                        continue;
+                                    }
+                                    if (const auto refreshed = m_session.refreshThumbnail(index); !refreshed)
+                                    {
+                                        Base::Logger::warning(std::format("步骤审核缩略图未能更新：{}", refreshed.error().message));
                                     }
                                 }
                                 if (failed > 0)

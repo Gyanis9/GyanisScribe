@@ -19,6 +19,7 @@
 
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QOperatingSystemVersion>
 #include <QScreen>
 #include <QSettings>
 #include <QSize>
@@ -478,6 +479,12 @@ namespace
 namespace GyanisScribe::Platform
 {
 
+    bool isCaptureExclusionSupported(const quint32 majorVersion, const quint32 buildNumber) noexcept
+    {
+        // Windows 11 仍上报主版本 10、内部版本 22000+，所以按内部版本 19041（2004）划界即可覆盖 11
+        return majorVersion > 10 || (majorVersion == 10 && buildNumber >= 19041);
+    }
+
     WindowsIntegration::WindowsIntegration()
     {
         // 建不出来也不拦构造：能力位留在假那一档，回溯缓冲据此不启用
@@ -569,7 +576,8 @@ namespace GyanisScribe::Platform
                 .sessionNotifications = m_sessionNotificationRegistered,
                 .stepRecorder         = true,
                 .sceneCleanup         = true,
-                .captureExclusion     = true,
+                .captureExclusion     = isCaptureExclusionSupported(static_cast<quint32>(QOperatingSystemVersion::current().majorVersion()),
+                                                                   static_cast<quint32>(QOperatingSystemVersion::current().microVersion())),
         };
     }
 
@@ -697,6 +705,12 @@ namespace GyanisScribe::Platform
         if (window == nullptr)
         {
             return std::unexpected(Error{ErrorCode::InvalidArgument, Base::uiTextUtf8("要把窗口排除在捕获之外，但拿到的是空句柄")});
+        }
+        const QOperatingSystemVersion osVersion = QOperatingSystemVersion::current();
+        if (!isCaptureExclusionSupported(static_cast<quint32>(osVersion.majorVersion()), static_cast<quint32>(osVersion.microVersion())))
+        {
+            return std::unexpected(Error{ErrorCode::PlatformUnsupported,
+                                         Base::uiTextUtf8("这个 Windows 版本不支持把窗口排除在屏幕捕获之外（需要 Windows 10 2004 或更高版本）：请改用冻结画面框选")});
         }
         // 亲和性设在整扇顶层窗口上：交进来的必须是原生顶层句柄，Qt 的 WId 正是这个口径
         if (SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE) == FALSE)

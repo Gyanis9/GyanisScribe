@@ -17,6 +17,17 @@ namespace GyanisScribe::Platform
 {
 
     /**
+     * @brief 当前的 Windows 版本是否支持 WDA_EXCLUDEFROMCAPTURE（Windows 10 2004 / 内部版本 19041 起）
+     * @param majorVersion Windows 主版本号（如 10）
+     * @param buildNumber Windows 内部版本号（如 19041）
+     * @return 支持时为真；更老的 Windows 返回假
+     * @details 2004 之前 SetWindowDisplayAffinity 传 WDA_EXCLUDEFROMCAPTURE 不会失败，而是按 WDA_MONITOR
+     *          生效——窗口仍被拍成纯黑/隐藏块而不是被排除。所以必须在调用前按版本拒绝，不能只看 API 返回值；
+     *          主版本大于 10 的未来系统按支持处理。
+     */
+    [[nodiscard]] bool isCaptureExclusionSupported(quint32 majorVersion, quint32 buildNumber) noexcept;
+
+    /**
      * @brief Windows 那一份实现
      * @details 能力表按操作系统给得出什么来填，与本仓实现进度无关：缺实现的项由对应模块自己报
      *          「尚未适配」，不在这里假装平台没有。
@@ -40,7 +51,7 @@ namespace GyanisScribe::Platform
          * @brief 取 Windows 能力表，见 IPlatformIntegration::capabilities()
          * @return 除会话通知外的九项（全局热键、鼠标穿透、取前台窗口、枚举可见窗口、界面元素、开机自启动、步骤记录、
          * 清场截图、捕获排除）
-         *         在 Windows 上恒为真；会话通知按构造时 WTS 登记的实际结果填，登记失败即为假
+         *         在 Windows 上恒为真，仅捕获排除在 Windows 10 2004 之前为假；会话通知按构造时 WTS 登记的实际结果填，登记失败即为假
          */
         [[nodiscard]] PlatformCapabilities capabilities() const noexcept override;
 
@@ -90,7 +101,8 @@ namespace GyanisScribe::Platform
          * @param windowHandle Qt 的 WId（原生窗口句柄）
          * @return 成功返回空载荷；句柄为空或系统调用失败时返回带中文原因的错误
          * @details 覆写接口的默认实现（默认一律回「本平台不支持」）：置 WDA_EXCLUDEFROMCAPTURE 这条显示亲和性，
-         *          捕获拿到的是窗口底下的真实桌面而不是窗口自己。
+         *          捕获拿到的是窗口底下的真实桌面而不是窗口自己。Windows 10 2004 之前该系统调用会假装成功却按
+         *          WDA_MONITOR 生效，这一档按「系统不支持」拒绝。
          * @note 系统拒绝时（老系统、受保护的窗口、当前会话没这个权限）不假装成功：文案指用户改用冻结画面框选，
          *       实时取景这一档不可用，截图那条路照旧。
          */

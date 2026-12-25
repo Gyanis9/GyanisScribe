@@ -10,11 +10,14 @@
 
 #include <gtest/gtest.h>
 
+#include <ios>
+
 using GyanisScribe::Plugins::Dxgi::AcquireOutcome;
 using GyanisScribe::Plugins::Dxgi::FrameDisposition;
 using GyanisScribe::Plugins::Dxgi::isDeviceLost;
 using GyanisScribe::Plugins::Dxgi::resolveAcquireOutcome;
 using GyanisScribe::Plugins::Dxgi::resolveFrameDisposition;
+using GyanisScribe::Plugins::Dxgi::shouldRebuildAfterDuplicateFailure;
 
 /**
  * @brief 钉住等待超时但有缓存帧时交回缓存，而不是报错
@@ -70,6 +73,83 @@ TEST(DxgiAcquirePolicy, DeviceRemovalOrResetRequiresDeviceRebuild)
     EXPECT_FALSE(isDeviceLost(DXGI_ERROR_INVALID_CALL));
     EXPECT_FALSE(isDeviceLost(E_FAIL));
     EXPECT_FALSE(isDeviceLost(S_OK));
+}
+
+/**
+ * @brief 钉住驱动挂起与驱动内部错误也按设备丢失处理，其余失败不能误判
+ */
+TEST(DxgiAcquirePolicy, DriverHungAndInternalErrorRequireDeviceRebuild)
+{
+    EXPECT_TRUE(isDeviceLost(DXGI_ERROR_DEVICE_HUNG));
+    EXPECT_TRUE(isDeviceLost(DXGI_ERROR_DRIVER_INTERNAL_ERROR));
+    EXPECT_FALSE(isDeviceLost(E_INVALIDARG));
+    EXPECT_FALSE(isDeviceLost(DXGI_ERROR_UNSUPPORTED));
+    EXPECT_FALSE(isDeviceLost(S_OK));
+}
+
+/**
+ * @brief 钉住 DuplicateOutput 的无条件设备丢失错误直接重建，且不再多余地查询移除原因
+ */
+TEST(DxgiAcquirePolicy, DuplicateFailureDeviceLostCodesRebuildWithoutQueryingReason)
+{
+    for (const long result: {DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DRIVER_INTERNAL_ERROR})
+    {
+        int  queryCount = 0;
+        const bool rebuild = shouldRebuildAfterDuplicateFailure(result, [&queryCount] {
+            ++queryCount;
+            return static_cast<HRESULT>(S_OK);
+        });
+        EXPECT_TRUE(rebuild) << "丢失类错误 0x" << std::hex << result << " 应重建";
+        EXPECT_EQ(queryCount, 0) << "丢失类错误不该再查询设备状态";
+    }
+}
+
+/**
+ * @brief 钉住普通 DuplicateOutput 失败不查设备状态、也不误拆适配器
+ */
+TEST(DxgiAcquirePolicy, DuplicateFailureNonInvalidArgumentNeverQueriesOrRebuilds)
+{
+    for (const long result: {static_cast<long>(E_FAIL), static_cast<long>(E_ACCESSDENIED), static_cast<long>(DXGI_ERROR_UNSUPPORTED),
+                             static_cast<long>(DXGI_ERROR_NOT_CURRENTLY_AVAILABLE), static_cast<long>(DXGI_ERROR_INVALID_CALL),
+                             static_cast<long>(DXGI_ERROR_ACCESS_LOST), static_cast<long>(S_OK)})
+    {
+        int  queryCount = 0;
+        const bool rebuild = shouldRebuildAfterDuplicateFailure(result, [&queryCount] {
+            ++queryCount;
+            return static_cast<HRESULT>(DXGI_ERROR_DEVICE_REMOVED);
+        });
+        EXPECT_FALSE(rebuild);
+        EXPECT_EQ(queryCount, 0);
+    }
+}
+
+/**
+ * @brief 钉住 E_INVALIDARG 只在设备自报丢失类原因时才重建，且恰好查询一次
+ */
+TEST(DxgiAcquirePolicy, InvalidArgumentRebuildsOnlyWhenDeviceReportsLostReason)
+{
+    for (const HRESULT reason: {static_cast<HRESULT>(DXGI_ERROR_DEVICE_REMOVED), static_cast<HRESULT>(DXGI_ERROR_DEVICE_RESET),
+                                static_cast<HRESULT>(DXGI_ERROR_DEVICE_HUNG), static_cast<HRESULT>(DXGI_ERROR_DRIVER_INTERNAL_ERROR)})
+    {
+        int  queryCount = 0;
+        const bool rebuild = shouldRebuildAfterDuplicateFailure(E_INVALIDARG, [&queryCount, reason] {
+            ++queryCount;
+            return reason;
+        });
+        EXPECT_TRUE(rebuild) << "移除原因 0x" << std::hex << reason << " 应触发重建";
+        EXPECT_EQ(queryCount, 1);
+    }
+    for (const HRESULT reason: {static_cast<HRESULT>(S_OK), static_cast<HRESULT>(E_FAIL), static_cast<HRESULT>(DXGI_ERROR_INVALID_CALL),
+                                static_cast<HRESULT>(DXGI_ERROR_ACCESS_LOST)})
+    {
+        int  queryCount = 0;
+        const bool rebuild = shouldRebuildAfterDuplicateFailure(E_INVALIDARG, [&queryCount, reason] {
+            ++queryCount;
+            return reason;
+        });
+        EXPECT_FALSE(rebuild) << "移除原因 0x" << std::hex << reason << " 是普通 E_INVALIDARG，不该重建";
+        EXPECT_EQ(queryCount, 1);
+    }
 }
 
 /**

@@ -78,6 +78,14 @@ namespace GyanisScribe::Core
         [[nodiscard]] const Base::CapturedImage &canvas() const noexcept override;
 
         /**
+         * @brief 当前画布内容的单调修订号
+         * @return 底图、已提交图形、撤销栈内容或重裁变化后递增；只改选中集或画笔参数不变
+         * @details 异步识别用它核对结果是否仍属于发起时的那份画面，不能只看底图 cacheKey：
+         *          撤销、打码与移动图形都会改内容但不动底图。
+         */
+        [[nodiscard]] quint64 contentRevision() const noexcept;
+
+        /**
          * @brief 导出烘焙好的图，见 IAnnotationEngine::exportImage()
          * @return 画布副本上烘好全部图形；没画布时返回空图
          * @details 重写基类接口：像素倍比由「物理宽 ÷ 逻辑宽」现算，
@@ -467,6 +475,7 @@ namespace GyanisScribe::Core
         [[nodiscard]] Base::Expected<void> reorderSelection(ReorderMode mode);
 
         Base::CapturedImage                               m_canvas;                        ///< 当前画布
+        quint64                                           m_contentRevision = 0;           ///< 画布内容修订号：底图、已提交图形或重裁变化就递增，选择不算
         std::vector<std::unique_ptr<AnnotationTool>>      m_tools;                         ///< 全部工具，按 ToolKind 顺序登记
         QUndoStack                                        m_undoStack;                     ///< 图形级撤销历史
         std::vector<AnnotationSelection>                  m_selection;                     ///< 当前选中集：多选是常态，单条只是它的一格

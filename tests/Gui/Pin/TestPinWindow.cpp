@@ -5,6 +5,7 @@
 #include "Gui/Pin/PinWindow.h"
 
 #include "Gui/Annotation/AnnotationView.h"
+#include "Gui/Annotation/AnnotationToolbar.h"
 
 #include "PinTestAssets.h"
 
@@ -30,6 +31,7 @@
 #include <QDropEvent>
 #include <QEnterEvent>
 #include <QEvent>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QFocusEvent>
 #include <QGuiApplication>
@@ -39,10 +41,12 @@
 #include <QMimeData>
 #include <QMovie>
 #include <QScreen>
+#include <QSlider>
 #include <QStandardPaths>
 #include <QMouseEvent>
 #include <QTimer>
 #include <QToolButton>
+#include <QTextEdit>
 #include <algorithm>
 #include <QPoint>
 #include <QSize>
@@ -1236,6 +1240,14 @@ namespace GyanisScribe
                 QMouseEvent event{type, QPointF{position}, QPointF{position}, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
                 QApplication::sendEvent(&view, &event);
             }
+        }
+
+        /// 等一轮事件循环，给顶层浮窗拿到键盘焦点留时间
+        void waitForUi(const int milliseconds)
+        {
+            QEventLoop loop;
+            QTimer::singleShot(milliseconds, &loop, &QEventLoop::quit);
+            loop.exec();
         }
     } // namespace
 
@@ -3464,6 +3476,215 @@ namespace GyanisScribe
         ASSERT_TRUE(window.isColorPickMode());
         window.hide();
         EXPECT_FALSE(window.isColorPickMode()) << "藏起来还停在取色态";
+    }
+
+    /**
+     * @brief 钉住直接标注时工具栏子控件获焦后快捷键仍走标注路由，且滑条、按钮保有自己的按键
+     * @details 贴图的工具栏是独立顶层浮窗，焦点落在滑动条或按钮上后事件不会冒到 PinWindow；
+     *          与 AnnotationWindow 共用筛选规则后，方向/翻页键归滑条，空格按下归按钮，其余工具键与撤销/保存/退出归标注。
+     */
+    TEST_F(PinWindowFixture, AnnotationToolbarShortcutsReachThePinAndKeepControlKeys)
+    {
+        auto &window = makeWindow();
+        bool  closed  = false;
+        QObject::connect(&window, &Gui::PinWindow::closedByUser, [&closed] { closed = true; });
+        window.show();
+        QCoreApplication::processEvents();
+        window.startAnnotation();
+        QCoreApplication::processEvents();
+        ASSERT_TRUE(window.isAnnotating());
+        auto *toolbar = window.findChild<Gui::AnnotationToolbar *>();
+        auto *view    = window.findChild<Gui::AnnotationView *>();
+        ASSERT_NE(toolbar, nullptr);
+        ASSERT_NE(view, nullptr);
+        pressKey(window, Qt::Key_R);
+        ASSERT_TRUE(toolbar->toolButtonAt(1)->isChecked());
+        auto *slider = toolbar->findChild<QSlider *>();
+        ASSERT_NE(slider, nullptr);
+        ASSERT_TRUE(toolbar->isVisible()) << "标注工具栏没露面";
+        ASSERT_TRUE(slider->isVisible()) << "线宽滑条没露面";
+        QToolButton *undoButton = nullptr;
+        QToolButton *redoButton = nullptr;
+        for (auto *candidate: toolbar->findChildren<QToolButton *>())
+        {
+            if (candidate->accessibleName() == QString::fromUtf8("撤销（Ctrl+Z）"))
+            {
+                undoButton = candidate;
+            } else if (candidate->accessibleName() == QString::fromUtf8("重做（Ctrl+Y）"))
+            {
+                redoButton = candidate;
+            }
+        }
+        ASSERT_NE(undoButton, nullptr);
+        ASSERT_NE(redoButton, nullptr);
+
+        window.raise();
+        window.activateWindow();
+        toolbar->raise();
+        toolbar->activateWindow();
+        QCoreApplication::processEvents();
+        slider->setFocus(Qt::OtherFocusReason);
+        waitForUi(120);
+        QCoreApplication::processEvents();
+        ASSERT_TRUE(slider->hasFocus()) << "线宽滑条没拿到键盘焦点，这条回归没有测到工具栏子控件路径"
+                << " windowActive=" << window.isActiveWindow() << " toolbarActive=" << toolbar->isActiveWindow()
+                << " activeWindow=" << (QApplication::activeWindow() != nullptr ? QApplication::activeWindow()->metaObject()->className() : "none")
+                << " focusWidget=" << (QApplication::focusWidget() != nullptr ? QApplication::focusWidget()->metaObject()->className() : "none");
+
+        slider->setValue(1);
+        ASSERT_EQ(slider->value(), 1);
+        const int widthAtOne = toolbar->currentWidth();
+        pressKey(*slider, Qt::Key_Right);
+        EXPECT_EQ(slider->value(), 2) << "线宽滑条上的方向键被截走";
+        EXPECT_NE(toolbar->currentWidth(), widthAtOne);
+        const int widthAtTwo = toolbar->currentWidth();
+        const int pageBefore = slider->value();
+        const int pageExpected = std::max(slider->minimum(), pageBefore - slider->pageStep());
+        pressKey(*slider, Qt::Key_PageDown);
+        EXPECT_EQ(slider->value(), pageExpected) << "线宽滑条上的 Page 键被截走";
+        if (pageExpected != pageBefore)
+        {
+            EXPECT_NE(toolbar->currentWidth(), widthAtTwo) << "Page 改了档位却没用上新线宽";
+        }
+        const int pageDownWidth = toolbar->currentWidth();
+        const int pageUpExpected = std::min(slider->maximum(), pageExpected + slider->pageStep());
+        pressKey(*slider, Qt::Key_PageUp);
+        EXPECT_EQ(slider->value(), pageUpExpected) << "线宽滑条上的 PageUp 被截走";
+        EXPECT_NE(toolbar->currentWidth(), pageDownWidth) << "PageUp 改了档位却没用上新线宽";
+        EXPECT_FALSE(undoButton->isEnabled());
+
+        pressKey(*slider, Qt::Key_R);
+        ASSERT_TRUE(toolbar->toolButtonAt(1)->isChecked()) << "焦点在滑条上时 R 没切到矩形";
+        dragOnView(*view, QPoint{5, 5}, QPoint{17, 17}, QPoint{30, 30});
+        ASSERT_TRUE(undoButton->isEnabled());
+        pressKey(*slider, Qt::Key_Z, Qt::ControlModifier);
+        EXPECT_FALSE(undoButton->isEnabled()) << "焦点在滑条上时 Ctrl+Z 没撤销";
+        EXPECT_TRUE(redoButton->isEnabled());
+        pressKey(*slider, Qt::Key_Y, Qt::ControlModifier);
+        EXPECT_TRUE(undoButton->isEnabled()) << "焦点在滑条上时 Ctrl+Y 没重做";
+        EXPECT_FALSE(redoButton->isEnabled());
+
+        pressKey(*slider, Qt::Key_T);
+        ASSERT_TRUE(toolbar->toolButtonAt(7)->isChecked()) << "焦点在滑条上时 T 没切到文字";
+        auto *textButton = toolbar->toolButtonAt(7);
+        ASSERT_NE(textButton, nullptr);
+        pressKey(*textButton, Qt::Key_R);
+        ASSERT_TRUE(toolbar->toolButtonAt(1)->isChecked()) << "焦点在文字按钮上时 R 没切回矩形";
+        toolbar->activateWindow();
+        textButton->setFocus(Qt::OtherFocusReason);
+        waitForUi(120);
+        QCoreApplication::processEvents();
+        ASSERT_TRUE(textButton->hasFocus()) << "工具按钮没拿到键盘焦点";
+        pressKey(*textButton, Qt::Key_Space);
+        EXPECT_TRUE(textButton->isDown()) << "按钮的空格没有把按钮压下去";
+        QKeyEvent spaceRelease{QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier};
+        QApplication::sendEvent(textButton, &spaceRelease);
+        EXPECT_TRUE(toolbar->toolButtonAt(7)->isChecked()) << "按钮的空格松开后没有按成工具切换";
+        pressKey(*textButton, Qt::Key_Escape);
+        EXPECT_FALSE(window.isAnnotating()) << "焦点在工具按钮上时 Esc 没收工";
+        EXPECT_FALSE(closed) << "直接标注的 Esc 不该关闭贴图";
+
+        const auto target = std::filesystem::temp_directory_path() / std::format("GyanisScribe-PinAnnotateShortcut-{}", ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        ASSERT_TRUE(settings().setValue(GyanisScribe::Core::kPathScreenshot, QVariant(Base::Paths::toDisplayText(target))).has_value());
+        ASSERT_TRUE(settings().setValue(GyanisScribe::Core::kSaveImageFormat, QVariant(QStringLiteral("NoSuchFormat"))).has_value());
+        QStringList messages;
+        QObject::connect(&window, &Gui::PinWindow::saveFailed, [&messages](const QString &message) { messages.append(message); });
+        window.startAnnotation();
+        QCoreApplication::processEvents();
+        ASSERT_TRUE(window.isAnnotating());
+        pressKey(window, Qt::Key_R);
+        window.raise();
+        window.activateWindow();
+        toolbar->raise();
+        toolbar->activateWindow();
+        QCoreApplication::processEvents();
+        slider->setFocus(Qt::OtherFocusReason);
+        waitForUi(120);
+        QCoreApplication::processEvents();
+        ASSERT_TRUE(slider->hasFocus()) << "第二轮滑条没拿到键盘焦点";
+        pressKey(*slider, Qt::Key_S, Qt::ControlModifier);
+        ASSERT_EQ(messages.size(), 1) << "焦点在滑条上时 Ctrl+S 保存失败没说给用户听（或保存失败也写盘了）";
+        EXPECT_FALSE(messages.constLast().trimmed().isEmpty());
+        EXPECT_FALSE(window.isAnnotating()) << "焦点在滑条上时 Ctrl+S 没收工";
+    }
+
+    /**
+     * @brief 钉住工具栏筛选不截弹层与文本编辑：弹层导航、输入框键入/撤销仍归它们自己
+     * @details 弹层打开时 Ctrl+Z 不能撤销画布；行内 QTextEdit 里的字母不能切工具，Ctrl+Z 只能撤销文字。
+     */
+    TEST_F(PinWindowFixture, AnnotationToolbarLeavesPopupsAndTextEditingAlone)
+    {
+        auto &window = makeWindow();
+        window.show();
+        QCoreApplication::processEvents();
+        window.startAnnotation();
+        QCoreApplication::processEvents();
+        auto *toolbar = window.findChild<Gui::AnnotationToolbar *>();
+        auto *view    = window.findChild<Gui::AnnotationView *>();
+        ASSERT_NE(toolbar, nullptr);
+        ASSERT_NE(view, nullptr);
+        auto *slider = toolbar->findChild<QSlider *>();
+        ASSERT_NE(slider, nullptr);
+        QToolButton *undoButton = nullptr;
+        for (auto *candidate: toolbar->findChildren<QToolButton *>())
+        {
+            if (candidate->accessibleName() == QString::fromUtf8("撤销（Ctrl+Z）"))
+            {
+                undoButton = candidate;
+            }
+        }
+        ASSERT_NE(undoButton, nullptr);
+        pressKey(window, Qt::Key_R);
+        dragOnView(*view, QPoint{5, 5}, QPoint{10, 10}, QPoint{15, 15});
+        ASSERT_TRUE(undoButton->isEnabled());
+        window.raise();
+        window.activateWindow();
+        toolbar->raise();
+        toolbar->activateWindow();
+        QCoreApplication::processEvents();
+        slider->setFocus(Qt::OtherFocusReason);
+        waitForUi(120);
+        QCoreApplication::processEvents();
+        ASSERT_TRUE(slider->hasFocus()) << "线宽滑条没拿到键盘焦点";
+
+        QMenu popup;
+        popup.addAction(QString::fromUtf8("一项"));
+        popup.popup(QPoint{120, 120});
+        QCoreApplication::processEvents();
+        ASSERT_EQ(QApplication::activePopupWidget(), &popup) << "没有成为当前弹层，这条回归没测到弹层路径";
+        pressKey(*slider, Qt::Key_Z, Qt::ControlModifier);
+        EXPECT_TRUE(undoButton->isEnabled()) << "弹层开着时 Ctrl+Z 被工具栏过滤器截去撤销画布了";
+        popup.close();
+        QCoreApplication::processEvents();
+        ASSERT_EQ(QApplication::activePopupWidget(), nullptr);
+        pressKey(*slider, Qt::Key_Z, Qt::ControlModifier);
+        EXPECT_FALSE(undoButton->isEnabled()) << "弹层关掉后同一个滑条上的 Ctrl+Z 仍没转回标注路由";
+        pressKey(*slider, Qt::Key_Y, Qt::ControlModifier);
+        EXPECT_TRUE(undoButton->isEnabled());
+
+        pressKey(*slider, Qt::Key_T);
+        ASSERT_TRUE(toolbar->toolButtonAt(7)->isChecked());
+        const QPointF pressPoint{35.0, 35.0};
+        QMouseEvent  press{QEvent::MouseButtonPress, pressPoint, pressPoint, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+        QApplication::sendEvent(view, &press);
+        auto *editor = window.findChild<QTextEdit *>(QStringLiteral("annotationTextEditor"));
+        ASSERT_NE(editor, nullptr) << "文字工具下按画布没有打开行内输入框";
+        editor->setFocus();
+        QCoreApplication::processEvents();
+        QKeyEvent typedH{QEvent::KeyPress, Qt::Key_H, Qt::NoModifier, QStringLiteral("h")};
+        QApplication::sendEvent(editor, &typedH);
+        QCoreApplication::processEvents();
+        EXPECT_EQ(editor->toPlainText(), QStringLiteral("h")) << "行内输入框没收到字母输入";
+        const bool undoBeforeEditor = undoButton->isEnabled();
+        pressKey(*editor, Qt::Key_Z, Qt::ControlModifier);
+        QCoreApplication::processEvents();
+        EXPECT_TRUE(editor->toPlainText().isEmpty()) << "输入框里的 Ctrl+Z 没撤销文字";
+        EXPECT_EQ(undoButton->isEnabled(), undoBeforeEditor) << "输入框里的 Ctrl+Z 撤销了画布里的矩形";
+        QKeyEvent typedR{QEvent::KeyPress, Qt::Key_R, Qt::NoModifier, QStringLiteral("r")};
+        QApplication::sendEvent(editor, &typedR);
+        QCoreApplication::processEvents();
+        EXPECT_EQ(editor->toPlainText(), QStringLiteral("r")) << "输入框里的 R 没被当成文字";
+        EXPECT_TRUE(toolbar->toolButtonAt(7)->isChecked()) << "输入框里输入 r 把工具切成了矩形";
     }
 
 } // namespace GyanisScribe

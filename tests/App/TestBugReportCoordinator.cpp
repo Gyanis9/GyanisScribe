@@ -9,6 +9,7 @@
 #include "App/BugReportCoordinator.h"
 
 #include "Base/Logger.h"
+#include "Base/Text.h"
 #include "Core/BugReport/BugReport.h"
 #include "Core/Ocr/IOcrEngine.h"
 #include "Core/Ocr/OcrTypes.h"
@@ -48,6 +49,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -686,6 +688,19 @@ TEST_F(BugReportCoordinatorFixture, BarcodeFailureStillMasksTextPii)
     ASSERT_NE(dialog, nullptr);
     ASSERT_TRUE(waitUntil([dialog] { return dialog->redactionForTesting().state == RedactionState::Masked; })) << "码识别失败拖住了文字打码";
     EXPECT_EQ(dialog->redactionForTesting().maskedCount, 1);
+}
+
+TEST_F(BugReportCoordinatorFixture, ThrowingBarcodeReaderLeavesTheDialogUnavailableWithReason)
+{
+    auto                 engine = std::make_unique<FakeOcrEngine>(Expected<OcrResult>{makePhoneResult()});
+    BugReportCoordinator coordinator{*m_settings, std::move(engine), [](const QImage &) -> Expected<std::vector<BarcodeReading>> { throw std::runtime_error("boom"); }};
+    QWidget              parent;
+    coordinator.openReport(makeImage(QSize{200, 100}, QColor{10, 20, 30}), makeImage(QSize{200, 100}, QColor{10, 20, 30}), makeContext(), &parent);
+    auto *dialog = coordinator.dialogForTesting();
+    ASSERT_NE(dialog, nullptr);
+    EXPECT_TRUE(waitUntil([dialog] { return dialog->redactionForTesting().state == RedactionState::Unavailable; })) << "码识别抛出异常后对话框卡在 Pending";
+    EXPECT_TRUE(dialog->redactionForTesting().unavailableReason.contains(QStringLiteral("boom"))) << dialog->redactionForTesting().unavailableReason.toStdString();
+    EXPECT_TRUE(dialog->reportText().contains(GyanisScribe::Base::uiText("本次不保存截图"))) << "码识别异常后仍允许保存未检查的截图";
 }
 
 TEST_F(BugReportCoordinatorFixture, DetectionImageWithoutMatchingSizeSkipsTheScan)

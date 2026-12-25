@@ -787,67 +787,20 @@ namespace GyanisScribe::Gui
         {
             return QWidget::eventFilter(watched, event);
         }
-        // 弹层（下拉列表、颜色与线型菜单）打开时键盘归它：导航、搜索与确认不能被界面快捷键截走
-        if (QApplication::activePopupWidget() != nullptr)
-        {
-            return QWidget::eventFilter(watched, event);
-        }
         auto *keyEvent = static_cast<QKeyEvent *>(event);
-        auto *button   = qobject_cast<QAbstractButton *>(watched);
-        if (keyEvent->key() == Qt::Key_Space && keyEvent->modifiers() == Qt::NoModifier)
-        {
-            // 按钮的空格就是按按钮：切换工具、打开菜单，不是临时抓手
-            if (button != nullptr)
-            {
-                return QWidget::eventFilter(watched, event);
-            }
-            QKeyEvent forwarded{event->type(), keyEvent->key(), keyEvent->modifiers(), keyEvent->text(), keyEvent->isAutoRepeat(), static_cast<quint16>(keyEvent->count())};
-            if (event->type() == QEvent::KeyPress)
-            {
-                keyPressEvent(&forwarded);
-            } else
-            {
-                keyReleaseEvent(&forwarded);
-            }
-            return true;
-        }
-        if (event->type() != QEvent::KeyPress)
+        const auto route = toolbarKeyRoute(watched, keyEvent, m_engine.activeTool(), m_settings);
+        if (route == ToolbarKeyRoute::PassThrough)
         {
             return QWidget::eventFilter(watched, event);
         }
-        const auto action = shortcutActionFor(keyEvent->key(), keyEvent->modifiers());
-        const auto numberTool = m_engine.activeTool() == Core::ToolKind::Number && keyEvent->modifiers() == Qt::NoModifier
-                                && (keyEvent->key() == Qt::Key_Plus || keyEvent->key() == Qt::Key_Equal || keyEvent->key() == Qt::Key_Minus || keyEvent->key() == Qt::Key_0);
-        if (action == ShortcutAction::None && !numberTool && !toolShortcutFor(keyEvent->key(), keyEvent->modifiers(), m_settings))
+        QKeyEvent forwarded{event->type(), keyEvent->key(), keyEvent->modifiers(), keyEvent->text(), keyEvent->isAutoRepeat(), static_cast<quint16>(keyEvent->count())};
+        if (route == ToolbarKeyRoute::ForwardRelease)
         {
-            return QWidget::eventFilter(watched, event);
-        }
-        // 不带 Ctrl 的方向、翻页与首尾键是焦点控件自己的调档键：滑条改线宽、下拉改字号、按钮走焦点。
-        // Ctrl+Shift 的方向/Home/End 层序与置顶置底仍回窗口
-        if (!keyEvent->modifiers().testFlag(Qt::ControlModifier))
+            keyReleaseEvent(&forwarded);
+        } else
         {
-            switch (keyEvent->key())
-            {
-                case Qt::Key_Left:
-                case Qt::Key_Right:
-                case Qt::Key_Up:
-                case Qt::Key_Down:
-                case Qt::Key_Home:
-                case Qt::Key_End:
-                case Qt::Key_PageUp:
-                case Qt::Key_PageDown:
-                    return QWidget::eventFilter(watched, event);
-                default:
-                    break;
-            }
+            keyPressEvent(&forwarded);
         }
-        // 正按着的按钮先用 Esc 收掉自己的按下态，再按一次才关窗
-        if (action == ShortcutAction::Close && button != nullptr && button->isDown())
-        {
-            return QWidget::eventFilter(watched, event);
-        }
-        QKeyEvent forwarded{QEvent::KeyPress, keyEvent->key(), keyEvent->modifiers(), keyEvent->text(), keyEvent->isAutoRepeat(), static_cast<quint16>(keyEvent->count())};
-        keyPressEvent(&forwarded);
         return true;
     }
 

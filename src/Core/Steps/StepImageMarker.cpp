@@ -57,7 +57,8 @@ namespace GyanisScribe::Core
         painter.setPen(QPen{QColor{0xE5, 0x48, 0x4D}, kClickRingPenWidth * ratio});
         painter.drawEllipse(center, kClickRingRadius * ratio, kClickRingRadius * ratio);
 
-        // 字体后端没有应用对象会一直等初始化：只画圆环，不让调用的线程挂在这里
+        // 字体后端没有应用对象会一直等初始化：只画圆环，不让调用的线程挂在这里。
+        // 在 GUI 线程之外的导出 worker 里也可执行：QPainter 可画 QImage，字体缓存按线程隔离
         if (QGuiApplication::instance() != nullptr)
         {
             QFont font;

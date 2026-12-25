@@ -17,6 +17,8 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <atomic>
+#include <thread>
 #include <iterator>
 #include <set>
 #include <string>
@@ -316,7 +318,7 @@ TEST(StepPdfExporter, KeepsExistingPdfWhenTargetCannotBeReplaced)
     EXPECT_EQ(directoryEntries(dir), expected) << "替换失败后留下了临时文件";
 }
 
-/// GUI 线程先准备带序号标注的截图，工作线程只用这份纯 QImage 排版打印并写盘，不再读盘或画字；两个 worker 可并发导出不同目标
+/// prepare 与 write 可在工作线程执行：读图标注和排版打印都不回 GUI；预画图重载不读盘，两个 worker 可并发导出不同目标
 TEST(StepPdfExporter, PreparedImagesPrintOnWorkerThreadsWithoutReadingDisk)
 {
     QTemporaryDir dir;
@@ -329,11 +331,18 @@ TEST(StepPdfExporter, PreparedImagesPrintOnWorkerThreadsWithoutReadingDisk)
     step.clickPointInImage   = QPoint{100, 80};
     const std::vector<RecordedStep> steps{step};
     const auto generatedAt = QDateTime::currentDateTime();
-    const auto prepared = GyanisScribe::Gui::prepareStepPdfImages(steps);
-    ASSERT_EQ(prepared.size(), 1u);
-    ASSERT_FALSE(prepared[0].isNull());
+    const auto guiThread = std::this_thread::get_id();
+    std::atomic<bool> prepareRanOnWorker{false};
+    std::future<std::vector<QImage>> preparing = std::async(std::launch::async, [&] {
+        prepareRanOnWorker = std::this_thread::get_id() != guiThread;
+        return GyanisScribe::Gui::prepareStepPdfImages(steps);
+    });
 
-    // 删除源截图：worker 仍能导出说明用的是预画图而不是重读文件
+    // worker 读盘并完成标注后删除源截图：后面的 write 只能靠这份预画图，不再读文件
+    const auto prepared = preparing.get();
+    ASSERT_TRUE(prepareRanOnWorker.load()) << "prepareStepPdfImages 不应在 GUI 线程执行";
+    ASSERT_EQ(prepared.size(), 1u);
+    ASSERT_FALSE(prepared[0].isNull()) << "worker 读图失败";
     ASSERT_TRUE(std::filesystem::remove(imagePath));
     const auto firstTarget  = tempPath(dir, L"first.pdf");
     const auto secondTarget = tempPath(dir, L"second.pdf");

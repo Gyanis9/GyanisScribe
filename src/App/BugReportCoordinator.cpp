@@ -17,7 +17,9 @@
 #include <QSysInfo>
 #include <QWidget>
 #include <QtConcurrent/QtConcurrentRun>
+#include <QtCore/qexception.h>
 
+#include <exception>
 #include <format>
 #include <utility>
 
@@ -42,7 +44,15 @@ namespace GyanisScribe::App
         // 先拆回接的线再等：等待期间码识别结果落地的话，finished 会打在正在析构的对象上
         // 任务体只持有码识别函数的副本与图的读数，不碰本对象，所以等到它返回即可
         QObject::disconnect(&m_barcodeWatcher, nullptr, this, nullptr);
-        m_barcodeWatcher.waitForFinished();
+        try
+        {
+            m_barcodeWatcher.waitForFinished();
+        } catch (const QUnhandledException &)
+        {
+            // 任务体的异常已由 lambda 转成 Expected；这里只防未来改动让异常留在 QFuture 里逃出析构
+        } catch (...)
+        {
+        }
     }
 
     void BugReportCoordinator::openReport(QImage reportImage, QImage detectionImage, GyanisScribe::Core::BugReport::BugReportCaptureContext context, QWidget *parent)
@@ -247,38 +257,96 @@ namespace GyanisScribe::App
         const QImage image = job.image;
         m_runningBarcode   = std::move(job);
         // 码识别函数与图按值带进闭包：整个调用发生在线程池那一边，任务体不碰本对象
-        m_barcodeWatcher.setFuture(QtConcurrent::run([reader = m_barcodeReader, image] { return reader(image); }));
+        m_barcodeWatcher.setFuture(QtConcurrent::run([reader = m_barcodeReader, image] {
+            try
+            {
+                return reader(image);
+            } catch (const std::exception &failure)
+            {
+                return BarcodeOutcome{std::unexpected(Base::Error{Base::ErrorCode::InternalError, failure.what()})};
+            } catch (...)
+            {
+                return BarcodeOutcome{std::unexpected(Base::Error{Base::ErrorCode::InternalError, "unexpected exception"})};
+            }
+        }));
     }
 
     void BugReportCoordinator::handleBarcodeFinished()
     {
-        const BarcodeOutcome outcome = m_barcodeWatcher.result();
+        BarcodeOutcome outcome;
+        bool           threw = false;
+        std::string    exceptionDetail;
+        try
+        {
+            outcome = m_barcodeWatcher.result();
+        } catch (const QUnhandledException &wrapped)
+        {
+            threw = true;
+            try
+            {
+                if (wrapped.exception())
+                {
+                    std::rethrow_exception(wrapped.exception());
+                }
+            } catch (const std::exception &failure)
+            {
+                exceptionDetail = failure.what();
+            } catch (...)
+            {
+            }
+        } catch (const std::exception &failure)
+        {
+            threw           = true;
+            exceptionDetail = failure.what();
+        } catch (...)
+        {
+            threw = true;
+        }
         const auto           job     = std::exchange(m_runningBarcode, std::nullopt);
 
         // 两道对号：这份码识别属于眼前这扇窗的这一代，且等的就是这张图；关窗或换帧后迟到的结果不落
         if (job && m_dialog && job->generation == m_generation && job->key == m_dialogKey)
         {
-            std::vector<QRect> boxes;
-            if (outcome)
+            if (threw)
             {
-                boxes.reserve(outcome->size());
-                for (const auto &reading: *outcome)
-                {
-                    // 二维码取夹回图内的码框；一维码给的是细扫描线，按那一轮定格的逻辑尺寸扩张到码体
-                    const QRect box = reading.matrix ? reading.box.normalized().intersected(job->image.rect())
-                                                     : GyanisScribe::Core::Privacy::expandBarcodeScanline(reading.box, job->image.size(), job->logicalSize);
-                    if (!box.isEmpty())
-                    {
-                        boxes.push_back(box);
-                    }
-                }
+                GyanisScribe::Base::Logger::warning(std::format("Bug 报告里的二维码识别异常：{}", exceptionDetail));
+                const std::string reason = exceptionDetail.empty()
+                                               ? GyanisScribe::Base::uiTextUtf8("二维码识别过程中出现未知错误，请自行检查后再分享。")
+                                               : GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("二维码识别失败：{}。请自行检查后再分享。"), exceptionDetail);
+                m_dialog->setScanUnavailable(QString::fromStdString(reason));
+            } else if (!outcome && outcome.error().code == GyanisScribe::Base::ErrorCode::InternalError)
+            {
+                // 后台 lambda 与码后端都会把异常收成 Expected 的 InternalError：这种失败意味着
+                // 码识别没有完成，不能当成「没有码」继续放行截图保存
+                GyanisScribe::Base::Logger::warning(std::format("Bug 报告里的二维码识别异常：{}", outcome.error().message));
+                const std::string reason = outcome.error().message.empty()
+                                               ? GyanisScribe::Base::uiTextUtf8("二维码识别过程中出现未知错误，请自行检查后再分享。")
+                                               : outcome.error().message;
+                m_dialog->setScanUnavailable(QString::fromStdString(reason));
             } else
             {
-                // 码识别后端不在场不该拖住文本检测：记下原因，清单里不出现二维码项
-                GyanisScribe::Base::Logger::warning(std::format("Bug 报告里的二维码识别已跳过：{}", outcome.error().message));
-            }
+                std::vector<QRect> boxes;
+                if (outcome)
+                {
+                    boxes.reserve(outcome->size());
+                    for (const auto &reading: *outcome)
+                    {
+                        // 二维码取夹回图内的码框；一维码给的是细扫描线，按那一轮定格的逻辑尺寸扩张到码体
+                        const QRect box = reading.matrix ? reading.box.normalized().intersected(job->image.rect())
+                                                         : GyanisScribe::Core::Privacy::expandBarcodeScanline(reading.box, job->image.size(), job->logicalSize);
+                        if (!box.isEmpty())
+                        {
+                            boxes.push_back(box);
+                        }
+                    }
+                } else
+                {
+                    // 码识别后端不在场不该拖住文本检测：记下原因，清单里不出现二维码项
+                    GyanisScribe::Base::Logger::warning(std::format("Bug 报告里的二维码识别已跳过：{}", outcome.error().message));
+                }
 
-            m_dialog->setScanResult(GyanisScribe::Core::Privacy::detectPii(job->ocrResult, boxes, job->image.size()));
+                m_dialog->setScanResult(GyanisScribe::Core::Privacy::detectPii(job->ocrResult, boxes, job->image.size()));
+            }
         }
 
         // 攒着的那一条只有在它等的那扇窗还在时才值得再排一趟；过期的不白跑

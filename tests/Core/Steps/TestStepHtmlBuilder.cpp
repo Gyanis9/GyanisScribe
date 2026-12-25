@@ -13,8 +13,10 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <filesystem>
 #include <future>
+#include <thread>
 #include <vector>
 
 using namespace GyanisScribe::Core;
@@ -304,7 +306,7 @@ TEST(StepHtmlBuilder, ReportsFileWriteFailures)
     EXPECT_TRUE(message.contains(QStringLiteral("blocked.html"))) << message.toStdString();
 }
 
-/// GUI 线程先准备带序号标注的截图，工作线程只用这份纯 QImage 生成与写盘，不再读盘或画字
+/// prepare 与 write 可在工作线程执行：读图标注和编码生成都不回 GUI；预画图重载不读盘
 TEST(StepHtmlBuilder, PreparedImagesBuildOnWorkerThreadWithoutReadingDisk)
 {
     QTemporaryDir dir;
@@ -319,17 +321,26 @@ TEST(StepHtmlBuilder, PreparedImagesBuildOnWorkerThreadWithoutReadingDisk)
     RecordedStep noImage = textStep(QStringLiteral("第二步"));
     const std::vector<RecordedStep> steps{step, noImage};
     const auto generatedAt = QDateTime::currentDateTime();
+    const auto guiThread   = std::this_thread::get_id();
+    const auto imageFilePath = std::filesystem::path{imagePath.toStdWString()};
+    ASSERT_TRUE(std::filesystem::exists(imageFilePath));
 
-    const auto prepared = prepareStepHtmlImages(steps);
+    // prepare 不得因为 findChild/标注画字而不在工作线程：在 worker 内记录线程并读图、标注
+    std::atomic<bool> prepareRanOnWorker{false};
+    const auto prepared = std::async(std::launch::async, [&] {
+        prepareRanOnWorker = std::this_thread::get_id() != guiThread;
+        return prepareStepHtmlImages(steps);
+    }).get();
+    ASSERT_TRUE(prepareRanOnWorker.load()) << "prepareStepHtmlImages 不应在 GUI 线程执行";
     ASSERT_EQ(prepared.size(), 2u);
-    ASSERT_FALSE(prepared[0].isNull());
+    ASSERT_FALSE(prepared[0].isNull()) << "worker 读图失败";
     EXPECT_TRUE(prepared[1].isNull());
     const auto html = buildStepHtml(steps, generatedAt, prepared);
     EXPECT_EQ(dataUriPayloads(html).size(), 1u);
     EXPECT_TRUE(html.contains(QStringLiteral("placeholder"))) << "无图步骤应显示占位";
 
     // 把截图文件删掉再在 worker 线程用预画图重载写盘：成功说明没有读盘，也没有在 worker 重新画标注
-    ASSERT_TRUE(std::filesystem::remove(std::filesystem::path{imagePath.toStdWString()}));
+    ASSERT_TRUE(std::filesystem::remove(imageFilePath));
     const auto path = std::filesystem::path{dir.path().toStdWString()} / L"worker.html";
     const auto result = std::async(std::launch::async, [&] { return writeStepHtml(path, steps, generatedAt, prepared); }).get();
     ASSERT_TRUE(result.has_value()) << result.error().message;

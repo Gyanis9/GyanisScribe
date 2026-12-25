@@ -86,7 +86,7 @@ namespace GyanisScribe::Gui
         /// 有图时注册资源并写 img，没有图时给占位
         [[nodiscard]] QString stepImageBlock(QTextDocument &document, const Core::RecordedStep &step, const int displayNumber, const QImage *prepared)
         {
-            // prepared 非空表示调用方已在 GUI 线程备好截图，这里只做纯缩放与资源注册，不再读盘或画字
+            // prepared 非空表示调用方已备好截图（可在工作线程准备），这里只做纯缩放与资源注册，不再读盘或画字
             const QImage annotated = prepared != nullptr ? *prepared : Core::annotatedStepImage(step, displayNumber);
             if (!annotated.isNull())
             {

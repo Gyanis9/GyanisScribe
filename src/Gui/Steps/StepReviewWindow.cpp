@@ -5,6 +5,7 @@
 #include "Core/Settings/ISettingsStore.h"
 #include "Core/Settings/SettingsKeys.h"
 #include "Core/Steps/StepHtmlBuilder.h"
+#include "Core/Steps/StepImageMarker.h"
 #include "Core/Steps/StepSession.h"
 #include "Gui/Controls/Button.h"
 #include "Gui/Controls/LineEdit.h"
@@ -406,7 +407,7 @@ namespace GyanisScribe::Gui
             return;
         }
 
-        m_description->setEnabled(true);
+        m_description->setEnabled(!m_exporting);
         const QString &description = m_session.steps()[*index].description;
         if (m_description->text() != description)
         {
@@ -419,18 +420,25 @@ namespace GyanisScribe::Gui
         const auto index    = selectedIndex();
         const bool hasSteps = m_session.count() > 0;
 
-        m_delete->setEnabled(index.has_value());
-        m_moveUp->setEnabled(index.has_value() && *index > 0);
-        m_moveDown->setEnabled(index.has_value() && *index + 1 < m_session.count());
+        // 导出快照的是开始那一刻的步骤集合：运行中禁用所有会改动步骤或说明的控件，
+        // 成功提示才始终对应当前内容；结束后按原规则恢复
+        m_delete->setEnabled(index.has_value() && !m_exporting);
+        m_moveUp->setEnabled(index.has_value() && *index > 0 && !m_exporting);
+        m_moveDown->setEnabled(index.has_value() && *index + 1 < m_session.count() && !m_exporting);
         // 后台导出一次只跑一个：运行中禁用两个导出按钮，结束后按步骤数恢复
         m_exportHtml->setEnabled(hasSteps && !m_exporting);
         m_exportPdf->setEnabled(hasSteps && !m_exporting);
-        m_addManual->setEnabled(m_session.count() < static_cast<std::size_t>(Core::kMaximumSteps));
-        m_description->setEnabled(index.has_value());
+        m_addManual->setEnabled(m_session.count() < static_cast<std::size_t>(Core::kMaximumSteps) && !m_exporting);
+        m_description->setEnabled(index.has_value() && !m_exporting);
     }
 
     void StepReviewWindow::applyDescription()
     {
+        // 导出中快照已经固定：禁用控件之外再挡一次程序化调用与已投递信号，避免改到会话后与提示不一致
+        if (m_exporting)
+        {
+            return;
+        }
         // 写回开始编辑时记下的那一行：期间选中项换了，这段文字也不会落到别的步骤上
         const auto index = m_editIndex ? m_editIndex : selectedIndex();
         m_editIndex.reset();
@@ -467,6 +475,10 @@ namespace GyanisScribe::Gui
 
     void StepReviewWindow::deleteSelected()
     {
+        if (m_exporting)
+        {
+            return;
+        }
         const auto index = selectedIndex();
         if (!index)
         {
@@ -487,6 +499,10 @@ namespace GyanisScribe::Gui
 
     void StepReviewWindow::moveSelected(const int offset)
     {
+        if (m_exporting)
+        {
+            return;
+        }
         const auto index = selectedIndex();
         if (!index)
         {
@@ -512,6 +528,10 @@ namespace GyanisScribe::Gui
 
     void StepReviewWindow::addManualStep()
     {
+        if (m_exporting)
+        {
+            return;
+        }
         if (!m_captureForManualStep)
         {
             setStatus(Base::uiText("无法补充步骤：没有可用的抓屏回调"), true);
@@ -582,22 +602,24 @@ namespace GyanisScribe::Gui
         {
             return;
         }
-        // 编辑、删除、调序或放弃会话都发生在 GUI 线程：在这里快照步骤并准备好标注图，
-        // worker 只拿到独立的值对象，不再读取 m_session.steps() 或临时截图目录
+        // 先提交尚未落库的说明编辑，保证导出的就是用户在界面上看到的文字；随后只在 GUI 线程
+        // 按值快照步骤，读截图、画点击标记也都交给 worker，调用立即返回，不阻塞事件循环
         try
         {
+            applyDescription();
             const std::vector<Core::RecordedStep> steps = m_session.steps();
-            const std::vector<QImage>             images = Core::prepareStepHtmlImages(steps);
             const QDateTime                       generatedAt = QDateTime::currentDateTime();
-            startExport(ExportKind::Html, filePath, steps, images, generatedAt);
+            startExport(ExportKind::Html, filePath, steps, generatedAt);
         } catch (const std::exception &error)
         {
             m_lastExportResult = std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败") + ": " + error.what()});
             setStatus(QString::fromStdString(m_lastExportResult->error().message), true);
+            updateActions();
         } catch (...)
         {
             m_lastExportResult = std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败")});
             setStatus(QString::fromStdString(m_lastExportResult->error().message), true);
+            updateActions();
         }
     }
 
@@ -609,25 +631,26 @@ namespace GyanisScribe::Gui
         }
         try
         {
+            applyDescription();
             const std::vector<Core::RecordedStep> steps = m_session.steps();
-            const std::vector<QImage>             images = prepareStepPdfImages(steps);
             const QDateTime                       generatedAt = QDateTime::currentDateTime();
-            startExport(ExportKind::Pdf, filePath, steps, images, generatedAt);
+            startExport(ExportKind::Pdf, filePath, steps, generatedAt);
         } catch (const std::exception &error)
         {
             m_lastExportResult = std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败") + ": " + error.what()});
             setStatus(QString::fromStdString(m_lastExportResult->error().message), true);
+            updateActions();
         } catch (...)
         {
             m_lastExportResult = std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败")});
             setStatus(QString::fromStdString(m_lastExportResult->error().message), true);
+            updateActions();
         }
     }
 
     void StepReviewWindow::startExport(const ExportKind kind,
                                        const std::filesystem::path &filePath,
                                        std::vector<Core::RecordedStep> steps,
-                                       std::vector<QImage> images,
                                        const QDateTime &generatedAt)
     {
         m_exporting = true;
@@ -642,15 +665,28 @@ namespace GyanisScribe::Gui
         QObject::disconnect(&m_exportWatcher, nullptr, this, nullptr);
         QObject::connect(&m_exportWatcher, &QFutureWatcher<Base::Expected<void>>::finished, this, &StepReviewWindow::handleExportFinished);
 
-        // worker 只做纯 IO / 编码 / 排版，不碰 QObject、QWidget、QGuiApplication 字体与 Session；
-        // 这里显式捕获 std::exception，避免异常被包进 QFuture 后在 result() 处意外逃逸
-        std::function<void()> hook = m_exportWorkerHookForTesting;
-        m_exportWatcher.setFuture(QtConcurrent::run([kind, filePath, steps = std::move(steps), images = std::move(images), generatedAt, hook = std::move(hook)]() -> Base::Expected<void> {
+        // worker 只拿到按值快照的步骤与路径，不捕获 this，不碰 QObject、QWidget、Session 或临时目录。
+        // Qt 6.12 起 QPainter 可跨线程绘制 QImage，QFont/QFontMetricsF 会在线程本地字体缓存中加载字形，
+        // worker 线程的缓存不启动定时器、随线程退出释放；这里显式捕获 std::exception，避免异常被包进
+        // QFuture 后在 result() 处意外逃逸
+        std::function<void()>                  hook = m_exportWorkerHookForTesting;
+        std::function<void(std::size_t)>       prepareHook = m_exportPrepareHookForTesting;
+        m_exportWatcher.setFuture(QtConcurrent::run([kind, filePath, steps = std::move(steps), generatedAt, hook = std::move(hook), prepareHook = std::move(prepareHook)]() -> Base::Expected<void> {
             try
             {
                 if (hook)
                 {
                     hook();
+                }
+                std::vector<QImage> images;
+                images.reserve(steps.size());
+                for (std::size_t position = 0; position < steps.size(); ++position)
+                {
+                    if (prepareHook)
+                    {
+                        prepareHook(position);
+                    }
+                    images.push_back(Core::annotatedStepImage(steps[position], static_cast<int>(position) + 1));
                 }
                 if (kind == ExportKind::Html)
                 {
@@ -712,6 +748,11 @@ namespace GyanisScribe::Gui
     void StepReviewWindow::setExportWorkerHookForTesting(std::function<void()> hook)
     {
         m_exportWorkerHookForTesting = std::move(hook);
+    }
+
+    void StepReviewWindow::setExportPrepareHookForTesting(std::function<void(std::size_t)> hook)
+    {
+        m_exportPrepareHookForTesting = std::move(hook);
     }
 
     void StepReviewWindow::waitForRunningExport()

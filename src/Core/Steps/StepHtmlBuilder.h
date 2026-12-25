@@ -40,18 +40,20 @@ namespace GyanisScribe::Core
     [[nodiscard]] QString buildStepHtml(const std::vector<RecordedStep> &steps, const QDateTime &generatedAt);
 
     /**
-     * @brief 在图形界面线程把每一步的截图读出并按最终显示序号画好点击标记
+     * @brief 把每一步的截图读出并按最终显示序号画好点击标记
      * @param steps 按显示顺序排列的步骤
      * @return 与 steps 一一对应的图像；读不出来的项为空图，导出时按该步没有截图显示占位
-     * @details 标注要用 QPainter 画字，必须在 GUI 线程准备；工作线程只拿这份纯 QImage 快照做缩放与编码。
+     * @details 可在工作线程直接调用（QGuiApplication 须已存在且调用期间不销毁）：Qt 6.12 允许跨线程
+     *          用 QPainter 画 QImage，QFont 字体缓存按线程隔离；导出 worker 就在自己的线程里逐张准备。
+     *          调用只读取 steps 并返回独立的值对象，不访问会话、控件或其它 GUI 线程对象。
      */
     [[nodiscard]] std::vector<QImage> prepareStepHtmlImages(const std::vector<RecordedStep> &steps);
 
     /**
-     * @brief 用 GUI 线程事先准备好的截图生成 HTML；工作线程可直接调用
+     * @brief 用事先准备好的截图生成 HTML；工作线程可直接调用
      * @param steps 按显示顺序排列的步骤
      * @param generatedAt 生成时刻，写进标题区
-     * @param preparedImages 与 steps 一一对应，来自 prepareStepHtmlImages；缺项或空图按没有截图处理，不读盘也不画字
+     * @param preparedImages 与 steps 一一对应，来自 prepareStepHtmlImages（可在工作线程准备）；缺项或空图按没有截图处理，不读盘也不画字
      * @return 含内联样式与 data URI 图片的完整文档；steps 为空时返回空串
      */
     [[nodiscard]] QString buildStepHtml(const std::vector<RecordedStep> &steps, const QDateTime &generatedAt, const std::vector<QImage> &preparedImages);
@@ -67,11 +69,11 @@ namespace GyanisScribe::Core
     [[nodiscard]] Base::Expected<void> writeStepHtml(const std::filesystem::path &filePath, const std::vector<RecordedStep> &steps, const QDateTime &generatedAt);
 
     /**
-     * @brief 用 GUI 线程事先准备好的截图写 HTML；工作线程可直接调用
+     * @brief 用事先准备好的截图写 HTML；工作线程可直接调用
      * @param filePath 目标文件，已存在则覆盖；父目录不存在时先创建
      * @param steps 按显示顺序排列的步骤
      * @param generatedAt 生成时刻，写进标题区
-     * @param preparedImages 与 steps 一一对应，来自 prepareStepHtmlImages；缺项或空图按没有截图处理
+     * @param preparedImages 与 steps 一一对应，来自 prepareStepHtmlImages（可在工作线程准备）；缺项或空图按没有截图处理
      * @return 同 writeStepHtml；本重载不读截图文件，适合在后台线程执行
      */
     [[nodiscard]] Base::Expected<void> writeStepHtml(const std::filesystem::path &filePath, const std::vector<RecordedStep> &steps, const QDateTime &generatedAt, const std::vector<QImage> &preparedImages);

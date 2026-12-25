@@ -104,6 +104,10 @@
             <translation>The canvas has changed. Click Privacy redaction again</translation>
         </message>
         <message>
+            <source>画布已更新，请重新识别二维码</source>
+            <translation>The canvas has changed. Scan for QR codes and barcodes again</translation>
+        </message>
+        <message>
             <source>未发现可打码的敏感信息。分享前请自行检查。</source>
             <translation>No sensitive information was found to redact. Still check the image yourself before sharing.</translation>
         </message>
@@ -5804,6 +5808,10 @@
             <translation>This window cannot be excluded from screen capture (Windows error {}): use freeze-frame selection instead</translation>
         </message>
         <message>
+            <source>这个 Windows 版本不支持把窗口排除在屏幕捕获之外（需要 Windows 10 2004 或更高版本）：请改用冻结画面框选</source>
+            <translation>This version of Windows cannot exclude windows from screen capture (Windows 10 version 2004 or newer is required): use freeze-frame selection instead</translation>
+        </message>
+        <message>
             <source>系统的 UI Automation 无法启动，不能识别界面元素。可继续使用悬停识别整个窗口，或直接框选目标区域。</source>
             <translation>The system's UI Automation failed to start, so UI elements can't be detected. Hovering can still recognise whole windows, or frame the part you want directly</translation>
         </message>
@@ -5830,6 +5838,22 @@
         <message>
             <source>系统没让装上全局输入监听：请检查安全软件或换一个桌面会话再试</source>
             <translation>The system did not allow the global input hook to be installed. Check security software or try another desktop session</translation>
+        </message>
+        <message>
+            <source>二维码/条形码识别失败：{}。请自行检查后在图像中手动确认</source>
+            <translation>QR code/barcode recognition failed: {}. Please check the image manually</translation>
+        </message>
+        <message>
+            <source>二维码/条形码识别失败。请自行检查后在图像中手动确认</source>
+            <translation>QR code/barcode recognition failed. Please check the image manually</translation>
+        </message>
+        <message>
+            <source>二维码识别过程中出现未知错误，请自行检查后再分享。</source>
+            <translation>An unknown error occurred during QR code recognition. Please check before sharing.</translation>
+        </message>
+        <message>
+            <source>二维码识别失败：{}。请自行检查后再分享。</source>
+            <translation>QR code recognition failed: {}. Please check before sharing.</translation>
         </message>
         <message>
             <source>本档没带二维码/条形码识别后端。请用随包发布的安装版，或让构建依赖里带上 zxing-cpp</source>

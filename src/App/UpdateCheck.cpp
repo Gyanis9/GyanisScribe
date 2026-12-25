@@ -24,6 +24,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
+#include <QUuid>
 #include <QUrl>
 #include <QVersionNumber>
 
@@ -53,6 +54,13 @@ namespace GyanisScribe::App
             std::filesystem::rename(source, target, error);
             return error;
 #endif
+        }
+
+        /// 替换失败的新包另存到一个不会被后续重试截断的名字；同目录改名，保留 exe 后缀供直接运行
+        [[nodiscard]] std::filesystem::path separateRetainedInstaller(const std::filesystem::path &finalPath)
+        {
+            const auto unique = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdWString();
+            return finalPath.parent_path() / std::filesystem::path{finalPath.stem().wstring() + L".verified-" + unique + finalPath.extension().wstring()};
         }
 
         /// 把网络错误枚举换成可读名：文案里塞一个数字用户没法照做
@@ -370,6 +378,11 @@ namespace GyanisScribe::App
         }
         m_finalPath = directory / std::filesystem::path{asset.name.toStdWString()};
         m_partPath  = std::filesystem::path{m_finalPath.wstring() + L".part"};
+        if (!m_retainedPath.empty() && m_partPath == m_retainedPath)
+        {
+            // 另存失败时只保住了原 .part；这次下载改成独立临时名，不能截断先前已验证的新包
+            m_partPath = std::filesystem::path{m_finalPath.wstring() + L"." + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdWString() + L".part"};
+        }
         m_asset     = asset;
         m_received  = 0;
         m_hash      = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha256);
@@ -563,15 +576,26 @@ namespace GyanisScribe::App
         if (replaceError)
         {
             m_reply = nullptr;
-            // 旧包可能正被占用或没有替换权限：保留新包给用户手动安装，不把两边一起清掉
+            // 旧包可能正被占用或没有替换权限：先把新包搬出重试会截断的临时路径，再清当前下载状态
+            const auto retainedPath = separateRetainedInstaller(finalPath);
+            std::error_code keepError;
+            std::filesystem::rename(partPath, retainedPath, keepError);
+            m_retainedPath = keepError ? partPath : retainedPath;
             discardPartial(true);
             reply->deleteLater();
-            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("无法保存更新包（{}）：旧安装包未改动，新包已保留在 {}。请重试，或手动运行保留的安装包"), replaceError.message(), Base::Paths::toDisplayText(partPath).toStdString()).c_str()));
+            emit failed(QString::fromUtf8(Base::uiFormat(Base::uiTextUtf8("无法保存更新包（{}）：旧安装包未改动，新包已保留在 {}。请重试，或手动运行保留的安装包"), replaceError.message(), Base::Paths::toDisplayText(m_retainedPath).toStdString()).c_str()));
             return;
         }
         // 先清在飞标记与临时态再发信号：槽里 isRunning() 为假，也可以立刻重试或再次 start()
         m_reply = nullptr;
         discardPartial();
+        if (!m_retainedPath.empty())
+        {
+            // 安装包已换成新的校验成品，上一份另存的副本不再需要
+            std::error_code ignored;
+            std::filesystem::remove(m_retainedPath, ignored);
+            m_retainedPath.clear();
+        }
         reply->deleteLater();
         emit progress(asset.size, asset.size);
         emit finished(Base::Paths::toDisplayText(finalPath));
@@ -602,7 +626,8 @@ namespace GyanisScribe::App
             m_file.reset();
         }
         m_hash.reset();
-        if (!keepVerifiedPart && !m_partPath.empty())
+        // m_retainedPath 是另存的成品，归下一次成功替换清理，不随下载失败或析构删掉
+        if (!keepVerifiedPart && !m_partPath.empty() && m_partPath != m_retainedPath)
         {
             std::error_code ignored;
             std::filesystem::remove(m_partPath, ignored);

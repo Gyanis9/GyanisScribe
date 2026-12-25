@@ -81,12 +81,15 @@ namespace GyanisScribe::App
         /**
          * @brief 跑一批
          * @param images 要处理的截图：文件路径与所在屏的缩放因子
-         * @param done 全部结束后的回调：扫了几张、打了几张、失败几张
-         * @details 回调可能同步触发（一张都没有、上一批还没跑完）也可能延后到后台一批做完；
+         * @param done 全部结束后的回调：扫了几张、打了几张、失败几张；前三次参数同步完成时
+         *             最后一次参数是原样属于该批次的命中下标（可能为空）
+         * @details 回调整批只触发一次：一张都没有或上一批没跑完时同步触发，否则在后台一批做完后
+         *          于本对象的线程触发。比对路径更省的是刷新缩略图只读命中下标；同步完成的批次
+         *          若只因上一批还在跑而没有扫出结果，命中下标为空，不能据此认定没有任何敏感信息。
          *          调用方不要在回调里销毁本对象。上一批没跑完时这一批不排队：当场收尾，
-         *          回调里的读数属于正在跑的那一批。
+         *          回调里的读数属于正在跑的那一批，不是新一批的执行结果。
          */
-        void run(std::vector<StepImage> images, std::function<void(int scanned, int redacted, int failed)> done);
+        void run(std::vector<StepImage> images, std::function<void(int scanned, int redacted, int failed, const std::vector<std::size_t> &redactedIndices)> done);
 
         /// 现在有没有一批在跑
         [[nodiscard]] bool isRunning() const noexcept;
@@ -98,6 +101,7 @@ namespace GyanisScribe::App
             int scanned  = 0; ///< 这一批共有几张
             int redacted = 0; ///< 打了几张
             int failed   = 0; ///< 失败几张
+            std::vector<std::size_t> redactedIndices; ///< 实际覆写的截图下标，供调用方只刷新这些缩略图
         };
 
         /// 后台一批做完了：取回计数并收尾
@@ -110,7 +114,8 @@ namespace GyanisScribe::App
         int                                           m_total    = 0;       ///< 这一批共有几张
         int                                           m_redacted = 0;       ///< 打了几张
         int                                           m_failed   = 0;       ///< 失败几张
-        std::function<void(int, int, int)>            m_done;               ///< 收尾回调
+        std::vector<std::size_t>                      m_redactedIndices;    ///< 本次实际覆写的下标
+        std::function<void(int, int, int, const std::vector<std::size_t> &)> m_done; ///< 收尾回调
         bool                                          m_running  = false;   ///< 是否在跑
     };
 

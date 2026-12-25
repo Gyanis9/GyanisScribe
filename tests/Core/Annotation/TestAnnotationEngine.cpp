@@ -324,6 +324,59 @@ TEST_F(EngineFixture, LoadCanvasClearsShapesAndHistory)
     EXPECT_EQ(m_engine.exportImage().pixelColor(100, 50), QColor(0, 255, 0));
 }
 
+TEST_F(EngineFixture, ContentRevisionChangesOnlyWhenCanvasContentChanges)
+{
+    const quint64 afterLoad = m_engine.contentRevision();
+    const auto selected = drawRectangle(QPoint(20, 20), QPoint(60, 50));
+    const quint64 afterDraw = m_engine.contentRevision();
+    EXPECT_GT(afterDraw, afterLoad);
+
+    ASSERT_TRUE(m_engine.select(selected).has_value());
+    m_engine.clearSelection();
+    ASSERT_TRUE(m_engine.select(selected).has_value());
+    EXPECT_EQ(m_engine.contentRevision(), afterDraw) << "选中变化不是画布内容变化";
+
+    ASSERT_TRUE(m_engine.undo().has_value());
+    const quint64 afterUndo = m_engine.contentRevision();
+    ASSERT_TRUE(m_engine.redo().has_value());
+    EXPECT_GT(m_engine.contentRevision(), afterUndo);
+
+    const std::array redactions{RedactionRequest{.logicalRect = QRect(100, 20, 40, 30)}};
+    ASSERT_TRUE(m_engine.addRedactions(redactions, ToolKind::Mosaic).has_value());
+    const quint64 afterRedact = m_engine.contentRevision();
+    ASSERT_TRUE(m_engine.undo().has_value());
+    const quint64 afterFirstUndo = m_engine.contentRevision();
+    EXPECT_GT(afterFirstUndo, afterRedact);
+    ASSERT_TRUE(m_engine.undo().has_value());
+    const quint64 afterSecondUndo = m_engine.contentRevision();
+    EXPECT_GT(afterSecondUndo, afterFirstUndo);
+    ASSERT_TRUE(m_engine.redo().has_value());
+    const quint64 afterFirstRedo = m_engine.contentRevision();
+    EXPECT_GT(afterFirstRedo, afterSecondUndo);
+    ASSERT_TRUE(m_engine.redo().has_value());
+    EXPECT_GT(m_engine.contentRevision(), afterFirstRedo) << "回到同一历史位置仍要作废旧识别结果";
+
+    CapturedImage fresh;
+    fresh.image = QImage(200, 100, QImage::Format_ARGB32_Premultiplied);
+    fresh.image.fill(QColor(0, 255, 0));
+    fresh.logicalSize      = QSize(200, 100);
+    fresh.devicePixelRatio = 1.0;
+    m_engine.refreshCanvas(fresh);
+    const quint64 afterRefresh = m_engine.contentRevision();
+    EXPECT_GT(afterRefresh, afterRedact);
+    m_engine.refreshCanvas(fresh);
+    EXPECT_GT(m_engine.contentRevision(), afterRefresh) << "同图重新抓取也必须让旧识别结果失效";
+    const quint64 beforeRecrop = m_engine.contentRevision();
+    m_engine.recropCanvas(fresh, QPoint(0, 0));
+    const quint64 afterRecrop = m_engine.contentRevision();
+    EXPECT_GT(afterRecrop, beforeRecrop);
+
+    m_engine.loadCanvas(fresh);
+    EXPECT_GT(m_engine.contentRevision(), afterRecrop);
+    m_engine.loadCanvas(fresh);
+    EXPECT_GT(m_engine.contentRevision(), afterRecrop + 1) << "空历史换画布也必须让旧识别结果失效";
+}
+
 /**
  * @brief 钉住跨工具的命中顺序按层叠（后画的压在上面）
  * @details 层叠号在落定那一刻由引擎发：这条用例先画矩形再落序号牌，牌该压住矩形被点中。
@@ -2137,4 +2190,3 @@ TEST_F(EngineFixture, MagnifierBackdropRebuildsAfterRefreshRecropAndReload)
     EXPECT_EQ(m_engine.exportImage().pixelColor(inset.center()), expectedCenterPixel(firstFrame));
     EXPECT_EQ(m_engine.backdropBuildCountForTesting(), builds) << "重载后的静止重绘又多烘了一次背景";
 }
-

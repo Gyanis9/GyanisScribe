@@ -9,6 +9,7 @@
 #include "Core/Settings/ISettingsStore.h"
 #include "Core/Settings/SettingsKeys.h"
 #include "Gui/Controls/AppShortcuts.h"
+#include "Gui/Annotation/AnnotationWindow.h"
 #include "Gui/Theme/CornerStyle.h"
 #include "Gui/Theme/DesignTokens.h"
 #include "Gui/Controls/Button.h"
@@ -19,6 +20,7 @@
 
 #include <QApplication>
 #include <QAction>
+#include <QAbstractButton>
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QFontComboBox>
@@ -26,7 +28,10 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QKeyEvent>
 #include <QMenu>
+#include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
@@ -35,6 +40,7 @@
 #include <QSlider>
 #include <QString>
 #include <QToolButton>
+#include <QTextEdit>
 #include <QWheelEvent>
 #include <QWidgetAction>
 
@@ -140,6 +146,70 @@ namespace
 
 namespace GyanisScribe::Gui
 {
+    ToolbarKeyRoute toolbarKeyRoute(QObject *watched, const QKeyEvent *event, const Core::ToolKind activeTool, const Core::ISettingsStore &settings)
+    {
+        if (event == nullptr || (event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease))
+        {
+            return ToolbarKeyRoute::PassThrough;
+        }
+        // 弹层（下拉列表、颜色与线型菜单）打开时键盘归它：导航、搜索与确认不能被界面快捷键截走
+        if (QApplication::activePopupWidget() != nullptr)
+        {
+            return ToolbarKeyRoute::PassThrough;
+        }
+        // 文本输入时按键归编辑框：字母、撤销与空格都不能被窗口快捷键截走
+        if (qobject_cast<QLineEdit *>(watched) != nullptr || qobject_cast<QTextEdit *>(watched) != nullptr || qobject_cast<QPlainTextEdit *>(watched) != nullptr)
+        {
+            return ToolbarKeyRoute::PassThrough;
+        }
+        const auto *button = qobject_cast<QAbstractButton *>(watched);
+        if (event->key() == Qt::Key_Space && event->modifiers() == Qt::NoModifier)
+        {
+            // 按钮的空格就是按按钮：切换工具、打开菜单，不是临时抓手
+            if (button != nullptr)
+            {
+                return ToolbarKeyRoute::PassThrough;
+            }
+            return event->type() == QEvent::KeyPress ? ToolbarKeyRoute::ForwardPress : ToolbarKeyRoute::ForwardRelease;
+        }
+        if (event->type() != QEvent::KeyPress)
+        {
+            return ToolbarKeyRoute::PassThrough;
+        }
+        const auto action = shortcutActionFor(event->key(), event->modifiers());
+        const auto numberTool = activeTool == Core::ToolKind::Number && event->modifiers() == Qt::NoModifier
+                                && (event->key() == Qt::Key_Plus || event->key() == Qt::Key_Equal || event->key() == Qt::Key_Minus || event->key() == Qt::Key_0);
+        if (action == ShortcutAction::None && !numberTool && !toolShortcutFor(event->key(), event->modifiers(), settings))
+        {
+            return ToolbarKeyRoute::PassThrough;
+        }
+        // 不带 Ctrl 的方向、翻页与首尾键是焦点控件自己的调档键：滑条改线宽、下拉改字号、按钮走焦点。
+        // Ctrl+Shift 的方向/Home/End 层序与置顶置底仍回窗口
+        if (!event->modifiers().testFlag(Qt::ControlModifier))
+        {
+            switch (event->key())
+            {
+                case Qt::Key_Left:
+                case Qt::Key_Right:
+                case Qt::Key_Up:
+                case Qt::Key_Down:
+                case Qt::Key_Home:
+                case Qt::Key_End:
+                case Qt::Key_PageUp:
+                case Qt::Key_PageDown:
+                    return ToolbarKeyRoute::PassThrough;
+                default:
+                    break;
+            }
+        }
+        // 正按着的按钮先用 Esc 收掉自己的按下态，再按一次才关窗
+        if (action == ShortcutAction::Close && button != nullptr && button->isDown())
+        {
+            return ToolbarKeyRoute::PassThrough;
+        }
+        return ToolbarKeyRoute::ForwardPress;
+    }
+
     AnnotationToolbar::AnnotationToolbar(Core::ISettingsStore &settings, const Gui::IconProvider &icons, QWidget *parent) :
         QWidget(parent), m_settings(settings), m_icons(icons), m_activeTool(Core::ToolKind::Select)
     {

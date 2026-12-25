@@ -425,6 +425,8 @@ namespace GyanisScribe::Core
         QObject::connect(&m_undoStack, &QUndoStack::indexChanged, this,
                          [this]
                          {
+                             // 增删、撤销、重做与宏提交都经这里；宏只在起止边界发一次，选择操作不碰撤销栈
+                             ++m_contentRevision;
                              // 增删、撤销与重做都会改图形集合：层序表下一次用时重建，放大镜的下层背景也跟着过期
                              m_zCacheDirty = true;
                              m_backdropDirty = true;
@@ -455,6 +457,8 @@ namespace GyanisScribe::Core
                 static_cast<void>(tool->takeShapeAt(0));
             }
         }
+        // 撤销栈本来就空时 clear() 不会发 indexChanged，换底图必须自己作废异步结果
+        ++m_contentRevision;
         emit canvasChanged();
     }
 
@@ -465,6 +469,8 @@ namespace GyanisScribe::Core
         m_canvas = std::move(image);
         // 放大镜的下层背景缓存是按底图烘出来的，换帧必须作废
         m_backdropDirty = true;
+        // 同一张图重新抓取后 cacheKey 可能不变，内容修订号仍要换：后台识别不能把旧结果落到新帧上
+        ++m_contentRevision;
         emit canvasChanged();
     }
 
@@ -486,12 +492,19 @@ namespace GyanisScribe::Core
         // 图形被整体平移而层叠号不变：这里仍统一标脏，让下一次绘制从当前图形集合重取一份
         m_zCacheDirty = true;
         m_backdropDirty = true;
+        // 撤销栈清空后索引可能还是 0，裁掉边框也未必换 cacheKey；重裁必须自己推进内容修订号
+        ++m_contentRevision;
         emit canvasChanged();
     }
 
     const Base::CapturedImage &AnnotationEngine::canvas() const noexcept
     {
         return m_canvas;
+    }
+
+    quint64 AnnotationEngine::contentRevision() const noexcept
+    {
+        return m_contentRevision;
     }
 
     QImage AnnotationEngine::exportImage() const

@@ -52,6 +52,7 @@
 #include "Platform/IPlatformIntegration.h"
 #include "Platform/IStepEventSource.h"
 #include "Platform/PlatformCapabilities.h"
+#include "Plugins/Barcode/BarcodeDecoder.h"
 #include "Core/Settings/SettingsKeys.h"
 #include "Core/Settings/SettingsStore.h"
 
@@ -85,9 +86,12 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QVector>
+#include <QScopeGuard>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -95,6 +99,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -943,6 +948,103 @@ namespace GyanisScribe
             std::filesystem::path                m_memoryStoragePath;                                       ///< 记忆索引落点；空 = 临时目录下的 memory.sqlite
             std::optional<QString>               m_themeMode;                                              ///< 主题档位；空 = 用应用默认
         };
+
+        /// 码识别替身的闸门：用例等到识别体进入后改画布，再统一放行
+        struct BarcodeGate
+        {
+            std::atomic<bool>       entered{false};
+            std::mutex              mutex;
+            std::condition_variable condition;
+            bool                    released = false;
+
+            void release()
+            {
+                {
+                    std::scoped_lock lock(mutex);
+                    released = true;
+                }
+                condition.notify_all();
+            }
+        };
+
+        [[nodiscard]] App::CaptureCoordinator::BarcodeReader gatedBarcodeReader(const std::shared_ptr<BarcodeGate> &gate, const std::optional<QString> &payload)
+        {
+            return [gate, payload](const QImage &) -> App::CaptureCoordinator::BarcodeOutcome
+            {
+                gate->entered.store(true);
+                std::unique_lock lock(gate->mutex);
+                gate->condition.wait(lock, [gate] { return gate->released; });
+                std::vector<Plugins::BarcodeReading> readings;
+                if (payload)
+                {
+                    readings.push_back(Plugins::BarcodeReading{*payload, QStringLiteral("QR Code"), true, QRect{2, 2, 10, 10}});
+                }
+                return App::CaptureCoordinator::BarcodeOutcome{std::move(readings)};
+            };
+        }
+
+        [[nodiscard]] App::CaptureCoordinator::BarcodeReader barcodeReaderReturning(const QString &payload)
+        {
+            return [payload](const QImage &) -> App::CaptureCoordinator::BarcodeOutcome
+            {
+                return App::CaptureCoordinator::BarcodeOutcome{std::vector<Plugins::BarcodeReading>{
+                        Plugins::BarcodeReading{payload, QStringLiteral("QR Code"), true, QRect{2, 2, 10, 10}}}};
+            };
+        }
+
+        [[nodiscard]] Core::OcrResult phoneOcrResult()
+        {
+            Core::OcrResult result;
+            Core::OcrLine         line;
+            const QRect           box{4, 4, 40, 12};
+            line.words.append(Core::OcrWord{QStringLiteral("13800138000"), box});
+            line.boundingBox = box;
+            result.lines.append(line);
+            return result;
+        }
+
+        [[nodiscard]] QToolButton *undoButton(Gui::AnnotationWindow &window)
+        {
+            for (auto *button: window.toolbar().findChildren<QToolButton *>())
+            {
+                if (button->accessibleName() == Base::uiText("撤销（Ctrl+Z）"))
+                {
+                    return button;
+                }
+            }
+            return nullptr;
+        }
+
+        /// 通过真实键盘与鼠标事件画一个矩形，返回可观察的撤销按钮
+        [[nodiscard]] QToolButton *drawRectangle(Gui::AnnotationWindow &window)
+        {
+            auto *view = window.findChild<Gui::AnnotationView *>();
+            if (view == nullptr)
+            {
+                return nullptr;
+            }
+            QKeyEvent key{QEvent::KeyPress, Qt::Key_R, Qt::KeyboardModifiers{}};
+            QApplication::sendEvent(&window, &key);
+            const QPointF pressLocal{12, 18};
+            const QPointF moveLocal{46, 34};
+            const QPointF pressGlobal = view->mapToGlobal(pressLocal.toPoint());
+            const QPointF moveGlobal  = view->mapToGlobal(moveLocal.toPoint());
+            QMouseEvent press{QEvent::MouseButtonPress, pressLocal, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+            QApplication::sendEvent(view, &press);
+            QMouseEvent move{QEvent::MouseMove, moveLocal, moveGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+            QApplication::sendEvent(view, &move);
+            QMouseEvent release{QEvent::MouseButtonRelease, moveLocal, moveGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+            QApplication::sendEvent(view, &release);
+            QCoreApplication::processEvents();
+            return undoButton(window);
+        }
+
+        void pressUndo(Gui::AnnotationWindow &window)
+        {
+            QKeyEvent key{QEvent::KeyPress, Qt::Key_Z, Qt::ControlModifier};
+            QApplication::sendEvent(&window, &key);
+            QCoreApplication::processEvents();
+        }
     } // namespace
 
     /**
@@ -3194,6 +3296,7 @@ namespace GyanisScribe
         // 纯色替身帧里没有文字也没有码：检测器给空清单
         m_controller->capture().handlePrivacyScan(window.canvas().image, Core::OcrResult{});
 
+        EXPECT_TRUE(waitUntil([&messages] { return messages >= 1; })) << "后台条码识别完成后没有给出结果提示";
         EXPECT_EQ(messages, 1) << "无命中该只说一句结果";
         EXPECT_EQ(said, Base::uiText("未发现可打码的敏感信息。分享前请自行检查。")) << said.toStdString();
         EXPECT_TRUE(window.isVisible()) << "无命中提示之后标注窗被收掉了";
@@ -3355,18 +3458,23 @@ namespace GyanisScribe
                              said = message;
                          });
 
-        // 进入 handlePrivacyScan 之后对话框才 exec：定时器在嵌套事件循环里按下「应用打码」
-        QTimer::singleShot(0,
-                           []
-                           {
-                               if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
-                               {
-                                   dialog->accept();
-                               }
-                           });
+        // 识别在后台线程，对话框要等结果回来才 exec：轮询活动模态框，出现后再按下「应用打码」
+        QTimer driver;
+        driver.setInterval(1);
+        QObject::connect(&driver, &QTimer::timeout, &driver,
+                         [&driver]
+                         {
+                             if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+                             {
+                                 driver.stop();
+                                 dialog->accept();
+                             }
+                         });
+        driver.start();
 
         m_controller->capture().handlePrivacyScan(scanned, result);
 
+        EXPECT_TRUE(waitUntil([&messages] { return messages >= 1; })) << "审核确认后没有给出成功提示";
         EXPECT_EQ(messages, 1) << "有命中时既没落笔也没给成功提示";
         EXPECT_EQ(said, Base::uiText("已打码 2 处；请自行检查后再分享。")) << said.toStdString();
         EXPECT_TRUE(window.isVisible()) << "应用打码把标注窗收了";
@@ -3415,18 +3523,24 @@ namespace GyanisScribe
                          });
 
         // 审核框还开着时收场，再按下「应用打码」：这一步只有落笔前的复核能挡住
-        QTimer::singleShot(0,
-                           [closeButton]
-                           {
-                               closeButton->click();
-                               if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
-                               {
-                                   dialog->accept();
-                               }
-                           });
+        // 识别在后台线程，轮询等模态框出现后再关窗并确认
+        QTimer driver;
+        driver.setInterval(1);
+        QObject::connect(&driver, &QTimer::timeout, &driver,
+                         [&driver, closeButton]
+                         {
+                             if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+                             {
+                                 driver.stop();
+                                 closeButton->click();
+                                 dialog->accept();
+                             }
+                         });
+        driver.start();
 
         m_controller->capture().handlePrivacyScan(scanned, result);
 
+        EXPECT_TRUE(waitUntil([&messages] { return messages >= 1; })) << "审核期间收场后没有提示";
         EXPECT_EQ(messages, 1) << "审核期间收场后既没落笔也没说清原因";
         EXPECT_EQ(said, Base::uiText("当前没有正在编辑的标注，请重新截图后再试")) << said.toStdString();
         EXPECT_FALSE(window.isVisible()) << "一扇已经关掉的窗被重新摆出来了";
@@ -3478,8 +3592,184 @@ namespace GyanisScribe
 
         // 直接发一条成功结果：逐带识别由 TestTiledPrivacyScanner 的假引擎驱动，这里判的是这根线
         scanner.scanSucceeded(window.canvas().image, Core::OcrResult{});
+        EXPECT_TRUE(waitUntil([&canvasMessages] { return canvasMessages >= 1; })) << "扫描器的结果没有落到画布那一层";
         EXPECT_EQ(canvasMessages, 1) << "扫描器的结果没有落到画布那一层";
         EXPECT_EQ(said, Base::uiText("未发现可打码的敏感信息。分享前请自行检查。")) << said.toStdString();
+    }
+
+    TEST_F(AppControllerFixture, DelayedBarcodeResultIsDiscardedAfterRefreshAndLaterScanCopies)
+    {
+        m_frameScreenName = m_realScreenName;
+        m_frameColor      = QColor(220, 0, 0);
+        m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+        m_afterAction     = App::CaptureIntent::Annotate;
+        makeController();
+
+        auto &capture = m_controller->capture();
+        capture.captureForegroundWindow();
+        auto &window = capture.annotationWindow();
+        ASSERT_TRUE(window.isVisible());
+        ASSERT_EQ(window.canvas().image.size(), QSize(kFrameWidth, kFrameHeight));
+        const QRect region{0, 0, kFrameWidth, kFrameHeight};
+        const QColor green(0, 200, 0);
+        QGuiApplication::clipboard()->setText(QStringLiteral("keep-me"));
+        int     messages = 0;
+        QString said;
+        QObject::connect(&capture, &App::CaptureCoordinator::messageForUser, &capture,
+                         [&messages, &said](const QString &message, Gui::ToastKind)
+                         {
+                             ++messages;
+                             said = message;
+                         });
+
+        auto gate    = std::make_shared<BarcodeGate>();
+        auto cleanup = qScopeGuard([gate] { gate->release(); });
+        capture.setBarcodeReaderForTesting(gatedBarcodeReader(gate, QStringLiteral("old-payload")));
+        window.scanRequested(window.canvas().image);
+        ASSERT_TRUE(waitUntil([gate] { return gate->entered.load(); }));
+        m_source->setFrame(makeFrame(m_realScreenName, region, green));
+        window.refreshRequested();
+        ASSERT_EQ(window.canvas().image.pixelColor(kFrameWidth / 2, kFrameHeight / 2), green) << "测试前提：F5 没有换底图";
+        gate->release();
+        ASSERT_TRUE(waitUntil([&messages] { return messages >= 1; }));
+        EXPECT_EQ(messages, 1);
+        EXPECT_EQ(said, Base::uiText("画布已更新，请重新识别二维码")) << said.toStdString();
+        EXPECT_EQ(QGuiApplication::clipboard()->text(), QStringLiteral("keep-me"));
+
+        capture.setBarcodeReaderForTesting(barcodeReaderReturning(QStringLiteral("fresh-payload")));
+        window.scanRequested(window.canvas().image);
+        ASSERT_TRUE(waitUntil([] { return QGuiApplication::clipboard()->text() == QStringLiteral("fresh-payload"); }));
+        EXPECT_EQ(messages, 2);
+        EXPECT_EQ(said, Base::uiText("已复制识别结果（%1 个字符）").arg(QStringLiteral("fresh-payload").size())) << said.toStdString();
+    }
+
+    TEST_F(AppControllerFixture, UndoneShapeInvalidatesInFlightBarcodeScan)
+    {
+        m_frameScreenName = m_realScreenName;
+        m_frameColor      = QColor(220, 0, 0);
+        m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+        m_afterAction     = App::CaptureIntent::Annotate;
+        makeController();
+
+        auto &capture = m_controller->capture();
+        capture.captureForegroundWindow();
+        auto &window = capture.annotationWindow();
+        ASSERT_TRUE(window.isVisible());
+        QToolButton *undo = drawRectangle(window);
+        ASSERT_NE(undo, nullptr);
+        ASSERT_TRUE(undo->isEnabled()) << "测试前提：真实鼠标事件没有画成矩形";
+        QGuiApplication::clipboard()->setText(QStringLiteral("keep-me"));
+        int     messages = 0;
+        QString said;
+        QObject::connect(&capture, &App::CaptureCoordinator::messageForUser, &capture,
+                         [&messages, &said](const QString &message, Gui::ToastKind)
+                         {
+                             ++messages;
+                             said = message;
+                         });
+
+        auto gate    = std::make_shared<BarcodeGate>();
+        auto cleanup = qScopeGuard([gate] { gate->release(); });
+        capture.setBarcodeReaderForTesting(gatedBarcodeReader(gate, QStringLiteral("old-payload")));
+        window.scanRequested(window.canvas().image);
+        ASSERT_TRUE(waitUntil([gate] { return gate->entered.load(); }));
+        pressUndo(window);
+        ASSERT_FALSE(undo->isEnabled()) << "测试前提：Ctrl+Z 没有撤销矩形";
+        gate->release();
+        ASSERT_TRUE(waitUntil([&messages] { return messages >= 1; }));
+        EXPECT_EQ(messages, 1);
+        EXPECT_EQ(said, Base::uiText("画布已更新，请重新识别二维码")) << said.toStdString();
+        EXPECT_EQ(QGuiApplication::clipboard()->text(), QStringLiteral("keep-me"));
+    }
+
+    TEST_F(AppControllerFixture, PrivateDataScanIsDiscardedAfterRefresh)
+    {
+        m_frameScreenName = m_realScreenName;
+        m_frameColor      = QColor(220, 0, 0);
+        m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+        m_afterAction     = App::CaptureIntent::Annotate;
+        makeController();
+
+        auto &capture = m_controller->capture();
+        capture.captureForegroundWindow();
+        auto &window = capture.annotationWindow();
+        ASSERT_TRUE(window.isVisible());
+        int     messages = 0;
+        QString said;
+        QObject::connect(&capture, &App::CaptureCoordinator::messageForUser, &capture,
+                         [&messages, &said](const QString &message, Gui::ToastKind)
+                         {
+                             ++messages;
+                             said = message;
+                         });
+
+        auto gate    = std::make_shared<BarcodeGate>();
+        auto cleanup = qScopeGuard([gate] { gate->release(); });
+        capture.setBarcodeReaderForTesting(gatedBarcodeReader(gate, std::nullopt));
+        capture.handlePrivacyScan(window.canvas().image, phoneOcrResult());
+        ASSERT_TRUE(waitUntil([gate] { return gate->entered.load(); }));
+        m_source->setFrame(makeFrame(m_realScreenName, QRect{0, 0, kFrameWidth, kFrameHeight}, QColor(0, 200, 0)));
+        window.refreshRequested();
+        const QImage refreshed = window.canvas().image;
+        ASSERT_EQ(refreshed.pixelColor(kFrameWidth / 2, kFrameHeight / 2), QColor(0, 200, 0)) << "测试前提：F5 没有换底图";
+        gate->release();
+        ASSERT_TRUE(waitUntil([&messages] { return messages >= 1; }));
+        EXPECT_EQ(messages, 1);
+        EXPECT_EQ(said, Base::uiText("画布已更新，请重新执行隐私打码")) << said.toStdString();
+        EXPECT_EQ(window.canvas().image, refreshed) << "过期的隐私结果改动了刷新后的画布";
+        auto *undo = undoButton(window);
+        ASSERT_NE(undo, nullptr);
+        EXPECT_FALSE(undo->isEnabled()) << "过期结果仍往画布压了打码命令";
+    }
+
+    TEST_F(AppControllerFixture, PrivacyReviewDiscardsConfirmationWhenCanvasIsUndone)
+    {
+        m_frameScreenName = m_realScreenName;
+        m_frameColor      = QColor(220, 0, 0);
+        m_frameRegion     = QRect{0, 0, kFrameWidth, kFrameHeight};
+        m_afterAction     = App::CaptureIntent::Annotate;
+        makeController();
+
+        auto &capture = m_controller->capture();
+        capture.captureForegroundWindow();
+        auto &window = capture.annotationWindow();
+        ASSERT_TRUE(window.isVisible());
+        QToolButton *undo = drawRectangle(window);
+        ASSERT_NE(undo, nullptr);
+        ASSERT_TRUE(undo->isEnabled()) << "测试前提：真实鼠标事件没有画成矩形";
+        int     messages = 0;
+        QString said;
+        QObject::connect(&capture, &App::CaptureCoordinator::messageForUser, &capture,
+                         [&messages, &said](const QString &message, Gui::ToastKind)
+                         {
+                             ++messages;
+                             said = message;
+                         });
+
+        auto gate    = std::make_shared<BarcodeGate>();
+        auto cleanup = qScopeGuard([gate] { gate->release(); });
+        capture.setBarcodeReaderForTesting(gatedBarcodeReader(gate, std::nullopt));
+        QTimer driver;
+        driver.setInterval(1);
+        QObject::connect(&driver, &QTimer::timeout, &driver,
+                         [&driver, &window, &undo]
+                         {
+                             if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+                             {
+                                 driver.stop();
+                                 pressUndo(window);
+                                 EXPECT_FALSE(undo->isEnabled()) << "测试前提：模态审核期间 Ctrl+Z 没有撤销矩形";
+                                 dialog->accept();
+                             }
+                         });
+        driver.start();
+        capture.handlePrivacyScan(window.canvas().image, phoneOcrResult());
+        ASSERT_TRUE(waitUntil([gate] { return gate->entered.load(); }));
+        gate->release();
+        ASSERT_TRUE(waitUntil([&messages] { return messages >= 1; })) << "审核确认后没有结算提示";
+        EXPECT_EQ(messages, 1);
+        EXPECT_EQ(said, Base::uiText("画布已更新，请重新执行隐私打码")) << said.toStdString();
+        EXPECT_FALSE(undo->isEnabled()) << "审核期间撤销后仍往画布压了打码命令";
     }
 
     /**

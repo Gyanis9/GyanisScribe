@@ -10,7 +10,10 @@
 
 #include <gtest/gtest.h>
 
+#include <future>
 #include <memory>
+#include <thread>
+#include <vector>
 
 using GyanisScribe::Core::annotatedStepImage;
 using GyanisScribe::Core::annotateStepClick;
@@ -200,6 +203,58 @@ TEST(StepImageMarker, AnnotatedStepImageMarksClicksAndLeavesOtherKindsAlone)
     auto noImage = clickStep;
     noImage.imagePath.clear();
     EXPECT_TRUE(annotatedStepImage(noImage, 9).isNull());
+}
+
+
+/// 读图与画标记可在工作线程进行，QGuiApplication 仍存在；多个 worker 并发标注结果一致且不改源图
+TEST(StepImageMarker, AnnotatesImagesOnWorkerThreads)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QImage source{400, 300, QImage::Format_ARGB32_Premultiplied};
+    source.fill(Qt::white);
+    const auto path = QDir{dir.path()}.filePath(QStringLiteral("worker-shot.png"));
+    ASSERT_TRUE(source.save(path, "PNG"));
+    const auto guiThread = std::this_thread::get_id();
+
+    RecordedStep clickStep;
+    clickStep.kind              = StepKind::Click;
+    clickStep.imagePath         = path;
+    clickStep.clickPointInImage = QPoint{200, 150};
+    const auto expected = annotatedStepImage(clickStep, 9);
+    QImage baseline;
+    ASSERT_TRUE(baseline.load(path));
+    auto windowStep = clickStep;
+    windowStep.kind = StepKind::WindowChange;
+
+    // 各 worker 的字体缓存与绘制仅在本线程：读盘后画序号，再与 GUI 线程的同一份结果逐像素对照
+    std::vector<std::future<QImage>> results;
+    for (int worker = 0; worker < 2; ++worker)
+    {
+        results.push_back(std::async(std::launch::async, [&] {
+            const auto workerThread = std::this_thread::get_id();
+            if (workerThread == guiThread)
+            {
+                return QImage{};
+            }
+            const auto marked = annotatedStepImage(clickStep, 9);
+            const auto plain  = annotatedStepImage(windowStep, 9);
+            if (marked.size() != expected.size() || plain != baseline || !hasRedRingAt(marked, QPoint{200, 150}) || !containsNonColor(marked, QRect{216, 116, 12, 12}, QColor(Qt::white)))
+            {
+                return QImage{};
+            }
+            return marked;
+        }));
+    }
+    for (auto &result : results)
+    {
+        const auto marked = result.get();
+        ASSERT_FALSE(marked.isNull()) << "worker 读图、画点击环或序号失败，或非点击步骤被改动";
+        EXPECT_EQ(marked, expected) << "worker 标注结果与 GUI 线程绘制不一致或并发互相污染";
+    }
+    QImage stored;
+    ASSERT_TRUE(stored.load(path));
+    EXPECT_EQ(stored, baseline) << "导出标注改动了原始截图文件";
 }
 
 /// 标记画在新图上，入参原图一个像素都不改

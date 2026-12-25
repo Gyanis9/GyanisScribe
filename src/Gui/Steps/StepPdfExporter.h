@@ -43,19 +43,21 @@ namespace GyanisScribe::Gui
     [[nodiscard]] Base::Expected<void> writeStepPdf(const std::filesystem::path &filePath, const std::vector<Core::RecordedStep> &steps, const QDateTime &generatedAt);
 
     /**
-     * @brief 在图形界面线程把每一步的截图读出并按最终显示序号画好点击标记
+     * @brief 把每一步的截图读出并按最终显示序号画好点击标记
      * @param steps 按显示顺序排列的步骤
      * @return 与 steps 一一对应的图像；读不出来的项为空图，导出时按该步没有截图显示占位
-     * @details 标注要用 QPainter 画字，必须在 GUI 线程准备；工作线程只拿这份纯 QImage 快照做缩放与打印。
+     * @details 可在工作线程直接调用（QGuiApplication 须已存在且调用期间不销毁）：Qt 6.12 允许跨线程
+     *          用 QPainter 画 QImage，QFont 字体缓存按线程隔离；导出 worker 就在自己的线程里逐张准备。
+     *          调用只读取 steps 并返回独立的值对象，不访问会话、控件或其它 GUI 线程对象。
      */
     [[nodiscard]] std::vector<QImage> prepareStepPdfImages(const std::vector<Core::RecordedStep> &steps);
 
     /**
-     * @brief 用 GUI 线程事先准备好的截图写 PDF；工作线程可直接调用
+     * @brief 用事先准备好的截图写 PDF；工作线程可直接调用
      * @param filePath 目标文件，已存在则覆盖；父目录不存在时先创建
      * @param steps 按显示顺序排列的步骤；编号按位置从 1 起，不看 RecordedStep::index
      * @param generatedAt 生成时刻，写进标题区
-     * @param preparedImages 与 steps 一一对应，来自 prepareStepPdfImages；缺项或空图按没有截图处理，不读盘也不画字
+     * @param preparedImages 与 steps 一一对应，来自 prepareStepPdfImages（可在工作线程准备）；缺项或空图按没有截图处理，不读盘也不画字
      * @return 同 writeStepPdf；排版与打印在调用线程执行，落盘规则和旧目标保护完全一致
      * @details 在调用线程创建 QPrinter 与 QTextDocument；Qt 6.12 中它们的打印排版不要求 GUI 线程，
      *          但必须与创建它们的线程同一线程使用，worker 每次导出在自己的线程里创建并销毁。

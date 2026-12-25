@@ -433,12 +433,14 @@ TEST_F(StepsAutoRedactorFixture, RedactsHitsAndCountsFailures)
     int  redacted = 0;
     int  failed   = 0;
     bool finished = false;
+    std::vector<std::size_t> redactedIndices;
     redactor.run({StepsAutoRedactor::StepImage{first, 1.0}, StepsAutoRedactor::StepImage{second, 1.0}, StepsAutoRedactor::StepImage{broken, 1.0}},
-                 [&](const int scannedCount, const int redactedCount, const int failedCount)
+                 [&](const int scannedCount, const int redactedCount, const int failedCount, const std::vector<std::size_t> &indices)
                  {
                      scanned  = scannedCount;
                      redacted = redactedCount;
                      failed   = failedCount;
+                     redactedIndices = indices;
                      finished = true;
                  });
 
@@ -447,6 +449,7 @@ TEST_F(StepsAutoRedactorFixture, RedactsHitsAndCountsFailures)
     EXPECT_EQ(scanned, 3) << "三张都要过一遍";
     EXPECT_EQ(redacted, 2) << "两张命中应当被抓出来";
     EXPECT_EQ(failed, 1) << "零字节那张应当记成失败";
+    EXPECT_EQ(redactedIndices, (std::vector<std::size_t>{0, 1})) << "只回报实际覆写的原下标";
     EXPECT_EQ(fake->calls, 2) << "坏图不该送到引擎";
 
     // 命中的两张真的被覆写；坏图一个字节都没动
@@ -489,21 +492,24 @@ TEST_F(StepsAutoRedactorFixture, FinishesTheSecondRunImmediately)
 
     int  redacted = 0;
     bool finished = false;
+    std::vector<std::size_t> redactedIndices;
     redactor.run({StepsAutoRedactor::StepImage{first, 1.0}, StepsAutoRedactor::StepImage{second, 1.0}},
-                 [&](const int, const int redactedCount, const int)
+                 [&](const int, const int redactedCount, const int, const std::vector<std::size_t> &indices)
                  {
                      redacted = redactedCount;
+                     redactedIndices = indices;
                      finished = true;
                  });
 
     bool secondDone = false;
-    redactor.run({StepsAutoRedactor::StepImage{first, 1.0}}, [&](const int, const int, const int) { secondDone = true; });
+    redactor.run({StepsAutoRedactor::StepImage{first, 1.0}}, [&](const int, const int, const int, const std::vector<std::size_t> &indices) { secondDone = indices.empty(); });
     // 调用方拿这一次的回调去开审核窗：不同步收尾就会让那扇窗永远等下去
     EXPECT_TRUE(secondDone) << "第二批的调用方没有被当场收尾";
     EXPECT_TRUE(redactor.isRunning()) << "第一批还在跑";
 
     ASSERT_TRUE(waitUntil([&] { return finished; })) << "第一批没有收尾";
     EXPECT_EQ(redacted, 2) << "第一批的图不该被第二批顶掉";
+    EXPECT_EQ(redactedIndices, (std::vector<std::size_t>{0, 1}));
     EXPECT_FALSE(redactor.isRunning());
 }
 
@@ -528,12 +534,14 @@ TEST_F(StepsAutoRedactorFixture, RecognitionLeavesGuiResponsiveAndSecondRunKeeps
     int  redacted = 0;
     int  failed   = 0;
     bool finished = false;
+    std::vector<std::size_t> redactedIndices;
     redactor.run({StepsAutoRedactor::StepImage{shot, 1.0}},
-                 [&](const int scannedCount, const int redactedCount, const int failedCount)
+                 [&](const int scannedCount, const int redactedCount, const int failedCount, const std::vector<std::size_t> &indices)
                  {
                      scanned  = scannedCount;
                      redacted = redactedCount;
                      failed   = failedCount;
+                     redactedIndices = indices;
                      finished = true;
                  });
     ASSERT_TRUE(redactor.isRunning());
@@ -549,18 +557,21 @@ TEST_F(StepsAutoRedactorFixture, RecognitionLeavesGuiResponsiveAndSecondRunKeeps
     int  busyRedacted = -1;
     int  busyFailed   = -1;
     bool busyFinished = false;
+    std::vector<std::size_t> busyIndices{99};
     redactor.run({StepsAutoRedactor::StepImage{root / "not-read.png", 1.0}},
-                 [&](const int scannedCount, const int redactedCount, const int failedCount)
+                 [&](const int scannedCount, const int redactedCount, const int failedCount, const std::vector<std::size_t> &indices)
                  {
                      busyScanned  = scannedCount;
                      busyRedacted = redactedCount;
                      busyFailed   = failedCount;
+                     busyIndices  = indices;
                      busyFinished = true;
                  });
     EXPECT_TRUE(busyFinished) << "上一批没跑完时应当当场收尾";
     EXPECT_EQ(busyScanned, 1) << "读数应当属于正在跑的第一批";
     EXPECT_EQ(busyRedacted, 0);
     EXPECT_EQ(busyFailed, 0);
+    EXPECT_TRUE(busyIndices.empty()) << "还没扫出新结果时不能把旧命中下标当成本批结果";
     EXPECT_TRUE(redactor.isRunning());
     EXPECT_FALSE(finished) << "放行之前第一批不该被第二批顶掉";
     EXPECT_EQ(readBytes(shot), before) << "识别还没回来不该覆写原图";
@@ -571,6 +582,7 @@ TEST_F(StepsAutoRedactorFixture, RecognitionLeavesGuiResponsiveAndSecondRunKeeps
     EXPECT_EQ(scanned, 1);
     EXPECT_EQ(redacted, 1);
     EXPECT_EQ(failed, 0);
+    EXPECT_EQ(redactedIndices, (std::vector<std::size_t>{0}));
     EXPECT_EQ(gate->callCount(), 1) << "第二批不排队，不该再调用识别";
     EXPECT_EQ(fake->name(), QStringLiteral("闸门替身"));
     EXPECT_TRUE(readBytes(shot) != before) << "识别回来后第一批应当打码覆写";
@@ -599,12 +611,14 @@ TEST_F(StepsAutoRedactorFixture, EngineExceptionCountsEachImageAsFailedWithoutBl
     int  redacted = 0;
     int  failed   = 0;
     bool finished = false;
+    std::vector<std::size_t> redactedIndices{99};
     redactor.run({StepsAutoRedactor::StepImage{first, 1.0}, StepsAutoRedactor::StepImage{second, 1.0}},
-                 [&](const int scannedCount, const int redactedCount, const int failedCount)
+                 [&](const int scannedCount, const int redactedCount, const int failedCount, const std::vector<std::size_t> &indices)
                  {
                      scanned  = scannedCount;
                      redacted = redactedCount;
                      failed   = failedCount;
+                     redactedIndices = indices;
                      finished = true;
                  });
     ASSERT_TRUE(waitUntil([&] { return gate->hasEntered(); }));
@@ -614,6 +628,7 @@ TEST_F(StepsAutoRedactorFixture, EngineExceptionCountsEachImageAsFailedWithoutBl
     EXPECT_EQ(scanned, 2);
     EXPECT_EQ(redacted, 0);
     EXPECT_EQ(failed, 2);
+    EXPECT_TRUE(redactedIndices.empty()) << "失败的不是本次覆写的命中下标";
     EXPECT_EQ(gate->callCount(), 2) << "第一张抛异常后第二张仍应当送识别";
     EXPECT_EQ(readBytes(first), beforeFirst) << "抛异常的图应当原样保留";
     EXPECT_EQ(readBytes(second), beforeSecond) << "抛异常的图应当原样保留";
@@ -641,12 +656,14 @@ TEST_F(StepsAutoRedactorFixture, UnavailableEngineFailsEveryImageWithoutRecogniz
     int  redacted = 0;
     int  failed   = 0;
     bool finished = false;
+    std::vector<std::size_t> redactedIndices{99};
     redactor.run({StepsAutoRedactor::StepImage{first, 1.0}, StepsAutoRedactor::StepImage{second, 1.0}},
-                 [&](const int scannedCount, const int redactedCount, const int failedCount)
+                 [&](const int scannedCount, const int redactedCount, const int failedCount, const std::vector<std::size_t> &indices)
                  {
                      scanned  = scannedCount;
                      redacted = redactedCount;
                      failed   = failedCount;
+                     redactedIndices = indices;
                      finished = true;
                  });
     ASSERT_TRUE(waitUntil([&] { return finished; })) << "一批没有收尾";
@@ -654,6 +671,7 @@ TEST_F(StepsAutoRedactorFixture, UnavailableEngineFailsEveryImageWithoutRecogniz
     EXPECT_EQ(scanned, 2);
     EXPECT_EQ(redacted, 0);
     EXPECT_EQ(failed, 2);
+    EXPECT_TRUE(redactedIndices.empty());
     EXPECT_EQ(fake->calls, 0) << "不可用的后端不该被调用";
     EXPECT_EQ(readBytes(first), beforeFirst);
     EXPECT_EQ(readBytes(second), beforeSecond);
@@ -675,7 +693,7 @@ TEST_F(StepsAutoRedactorFixture, DestroyingWhileRecognizingWaitsAndDoesNotDelive
     auto             redactor = std::make_unique<StepsAutoRedactor>(*m_settings, std::move(engine));
     bool             finished = false;
     redactor->run({StepsAutoRedactor::StepImage{shot, 1.0}},
-                  [&](const int, const int, const int) { finished = true; });
+                  [&](const int, const int, const int, const std::vector<std::size_t> &) { finished = true; });
     ASSERT_TRUE(waitUntil([&] { return gate->hasEntered(); }));
 
     // 析构会阻塞等这批收尾，所以必须由另一条线程放行；稍等一会确保析构已经开始等
@@ -713,7 +731,7 @@ TEST_F(StepsAutoRedactorFixture, HighDpiMosaicUsesLogicalSize)
     int  redacted = -1;
     bool finished = false;
     redactor.run({StepsAutoRedactor::StepImage{shot, 2.0}},
-                 [&](const int, const int redactedCount, const int)
+                 [&](const int, const int redactedCount, const int, const std::vector<std::size_t> &)
                  {
                      redacted = redactedCount;
                      finished = true;
@@ -794,7 +812,7 @@ TEST_F(StepsAutoRedactorFixture, HighDpiBarcodeScanlineUsesLogicalSize)
     int               redacted = -1;
     bool              finished = false;
     redactor.run({StepsAutoRedactor::StepImage{shot, 2.0}},
-                 [&](const int, const int redactedCount, const int)
+                 [&](const int, const int redactedCount, const int, const std::vector<std::size_t> &)
                  {
                      redacted = redactedCount;
                      finished = true;

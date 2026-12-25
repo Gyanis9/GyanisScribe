@@ -1120,6 +1120,12 @@ namespace GyanisScribe::Gui
             m_annotateToolbar->setBugReportAvailable(false);
             // 与标注窗同一条摆法：工具栏是独立浮窗，摆在贴图旁边
             m_annotateToolbar->setParent(this, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+            // 与标注窗同一条：工具栏是顶层浮窗，焦点落在子控件后按键需要过滤器接回标注路由
+            m_annotateToolbar->installEventFilter(this);
+            for (QWidget *child: m_annotateToolbar->findChildren<QWidget *>())
+            {
+                child->installEventFilter(this);
+            }
             m_annotateBridge = std::make_unique<Gui::AnnotationToolbarBridge>(*m_annotateToolbar, *m_annotateEngine, this);
             // 可见段收放让工具栏尺寸变了就重摆一次，钉子仍贴着贴图中心
             QObject::connect(m_annotateToolbar, &Gui::AnnotationToolbar::contextLayoutChanged, this, [this] { placeAnnotateToolbar(); });
@@ -1209,6 +1215,10 @@ namespace GyanisScribe::Gui
         {
             m_annotateToolbar->hide();
         }
+        if (m_annotateView != nullptr)
+        {
+            m_annotateView->setSpacePanActive(false);
+        }
 
         // 恢复进标注前的那一档：旋转角、翻转与贴边收起态
         m_dockCollapsed = m_dockCollapsedBeforeAnnotate;
@@ -1272,6 +1282,10 @@ namespace GyanisScribe::Gui
     void PinWindow::cancelInterruptedDrag()
     {
         // 失活或无按键移动：丢掉进行中的手势，但已完成的状态（缩放、位置、裁剪模式与已裁像素）不动
+        if (m_annotateView != nullptr)
+        {
+            m_annotateView->setSpacePanActive(false);
+        }
         m_draggedHandle.reset();
         m_dragMoved = false;
         m_dragCandidates.clear();
@@ -1298,6 +1312,39 @@ namespace GyanisScribe::Gui
     {
         cancelInterruptedDrag();
         QWidget::focusOutEvent(event);
+    }
+
+    void PinWindow::keyReleaseEvent(QKeyEvent *event)
+    {
+        if (m_annotating && event->key() == Qt::Key_Space && !event->isAutoRepeat() && m_annotateView != nullptr)
+        {
+            m_annotateView->setSpacePanActive(false);
+        }
+        QWidget::keyReleaseEvent(event);
+    }
+
+    bool PinWindow::eventFilter(QObject *watched, QEvent *event)
+    {
+        if (!m_annotating || m_annotateEngine == nullptr || m_annotateView == nullptr
+            || (event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease))
+        {
+            return QWidget::eventFilter(watched, event);
+        }
+        auto *keyEvent = static_cast<QKeyEvent *>(event);
+        const auto route = toolbarKeyRoute(watched, keyEvent, m_annotateEngine->activeTool(), m_settings);
+        if (route == ToolbarKeyRoute::PassThrough)
+        {
+            return QWidget::eventFilter(watched, event);
+        }
+        QKeyEvent forwarded{event->type(), keyEvent->key(), keyEvent->modifiers(), keyEvent->text(), keyEvent->isAutoRepeat(), static_cast<quint16>(keyEvent->count())};
+        if (route == ToolbarKeyRoute::ForwardRelease)
+        {
+            keyReleaseEvent(&forwarded);
+        } else
+        {
+            keyPressEvent(&forwarded);
+        }
+        return true;
     }
 
     void PinWindow::finishCropping(const bool commit)
@@ -1368,6 +1415,15 @@ namespace GyanisScribe::Gui
 
     void PinWindow::routeAnnotationKey(QKeyEvent *event)
     {
+        if (event->key() == Qt::Key_Space && event->modifiers() == Qt::NoModifier)
+        {
+            if (!event->isAutoRepeat() && m_annotateView != nullptr)
+            {
+                m_annotateView->setSpacePanActive(true);
+            }
+            event->accept();
+            return;
+        }
         // 序号工具在用时的 `+`/`-`/`0`：与标注窗同一口径（改的是「下一个号」，不动画布）
         if (m_annotateEngine->activeTool() == Core::ToolKind::Number && event->modifiers() == Qt::NoModifier)
         {

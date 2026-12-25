@@ -20,6 +20,7 @@
 
 #include <QApplication>
 #include <QByteArray>
+#include <QColor>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QDateTime>
@@ -241,6 +242,64 @@ namespace
             result.lines = {line};
             return result;
         }
+    };
+
+    /// 只给渐变图命中、并在命中时停住：让用例在第二张被读取前改动它的盘上文件
+    class SelectiveBlockingOcrEngine final : public IOcrEngine
+    {
+    public:
+        explicit SelectiveBlockingOcrEngine(std::shared_ptr<BlockingOcrState> state) : m_state(std::move(state))
+        {
+        }
+
+        [[nodiscard]] QString name() const override
+        {
+            return QStringLiteral("选择性命中替身");
+        }
+
+        [[nodiscard]] bool isAvailable() const override
+        {
+            return true;
+        }
+
+        [[nodiscard]] QString unavailableReason() const override
+        {
+            return {};
+        }
+
+        [[nodiscard]] QStringList supportedLanguages() const override
+        {
+            return {QStringLiteral("zh-Hans")};
+        }
+
+        [[nodiscard]] Expected<OcrResult> recognize(const QImage &image, const QString &) override
+        {
+            if (image.isNull())
+            {
+                return std::unexpected(Error{ErrorCode::InvalidArgument, "测试替身：空图"});
+            }
+            if (image.pixelColor(0, 0).red() != 0)
+            {
+                return OcrResult{};
+            }
+            {
+                std::unique_lock lock{m_state->mutex};
+                m_state->entered = true;
+                m_state->condition.notify_all();
+                m_state->condition.wait(lock, [this] { return m_state->release; });
+            }
+            const QRect hit{10, 10, 120, 20};
+            OcrLine line;
+            line.words = {OcrWord{QStringLiteral("13800138000"), hit}};
+            line.boundingBox = hit;
+            OcrResult result;
+            result.language = QStringLiteral("zh-Hans");
+            result.lines = {line};
+            return result;
+        }
+
+    private:
+        std::shared_ptr<BlockingOcrState> m_state;
     };
 
     class FakeStepEventSource final : public IStepEventSource
@@ -1389,6 +1448,74 @@ TEST_F(StepRecorderCoordinatorFixture, RedactedImageRefreshesSessionAndReviewThu
     const QImage iconImage = item->icon().pixmap(expectedThumbnail.size()).toImage();
     ASSERT_FALSE(iconImage.isNull());
     EXPECT_EQ(iconImage.pixelColor(thumbnailPoint), expectedThumbnail.pixelColor(thumbnailPoint)) << "审核窗仍显示打码前的缩略图";
+    review->discardWithoutConfirmationForTesting();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+/// 自动脱敏只刷新实际被覆写的缩略图；未命中的步骤即使盘上文件后来变了也不在界面线程重读
+TEST_F(StepRecorderCoordinatorFixture, RedactionRefreshesOnlyRewrittenThumbnails)
+{
+    static_cast<void>(m_settings->setValue(GyanisScribe::Core::kStepsAutoRedact, true));
+    m_capture->gradient = true;
+    auto state = std::make_shared<BlockingOcrState>();
+    auto dependencies = this->dependencies();
+    dependencies.autoRedactorFactory = [this, state]
+    {
+        return std::make_unique<StepsAutoRedactor>(*m_settings, std::make_unique<SelectiveBlockingOcrEngine>(state));
+    };
+    auto coordinator = std::make_unique<StepRecorderCoordinator>(std::move(dependencies));
+    BlockingOcrReleaseGuard release{state};
+    coordinator->toggleRecording();
+    ASSERT_TRUE(coordinator->isRecording());
+    m_source->emitClick(kClickPoint);
+    coordinator->flushPendingForTesting();
+    ASSERT_EQ(coordinator->stepCount(), 1);
+    m_capture->gradient = false;
+    m_source->emitClick(kClickPoint + QPoint(40, 40));
+    coordinator->flushPendingForTesting();
+    ASSERT_EQ(coordinator->stepCount(), 2);
+
+    auto *session = coordinator->sessionForTesting();
+    ASSERT_NE(session, nullptr);
+    const auto before = session->steps();
+    ASSERT_FALSE(before[0].imagePath.isEmpty());
+    ASSERT_FALSE(before[1].imagePath.isEmpty());
+    ASSERT_FALSE(before[0].thumbnail.isNull());
+    ASSERT_FALSE(before[1].thumbnail.isNull());
+    const QPoint thumbnailPoint{56, 20};
+    const QImage flatThumbnail = before[1].thumbnail.copy();
+    EXPECT_EQ(flatThumbnail.pixelColor(thumbnailPoint), m_capture->backgroundColor);
+
+    coordinator->toggleRecording();
+    ASSERT_FALSE(coordinator->isRecording());
+    ASSERT_TRUE(waitUntil([&]
+                          {
+                              std::lock_guard lock{state->mutex};
+                              return state->entered;
+                          }))
+            << "没有进入第一张的识别";
+
+    // 第一张命中后停在识别里：此时改写第二张的盘上文件，等它被读到时就应当不命中。
+    // 若收尾时把所有带图步骤都 refreshThumbnail，这张未命中的缩略图也会跟着变红。
+    QImage sentinel{QSize{400, 300}, QImage::Format_ARGB32_Premultiplied};
+    sentinel.fill(QColor{240, 20, 20});
+    ASSERT_TRUE(sentinel.save(before[1].imagePath, "PNG"));
+    {
+        std::lock_guard lock{state->mutex};
+        state->release = true;
+    }
+    state->condition.notify_all();
+    ASSERT_TRUE(waitUntil([&] { return coordinator->reviewWindowForTesting() != nullptr; })) << "打码完成没有打开审核窗";
+
+    const auto after = session->steps();
+    ASSERT_EQ(after.size(), 2);
+    EXPECT_NE(after[0].thumbnail.pixelColor(thumbnailPoint), before[0].thumbnail.pixelColor(thumbnailPoint)) << "命中的缩略图应当重读打码后的图";
+    EXPECT_EQ(after[1].thumbnail.pixelColor(thumbnailPoint), flatThumbnail.pixelColor(thumbnailPoint)) << "未命中的缩略图不该被重读刷新";
+    EXPECT_EQ(after[1].thumbnail.size(), flatThumbnail.size());
+    const QImage diskAfter{after[1].imagePath};
+    ASSERT_FALSE(diskAfter.isNull());
+    EXPECT_EQ(diskAfter.pixelColor(thumbnailPoint), sentinel.pixelColor(thumbnailPoint)) << "未命中的盘上文件不该被改写";
+    auto *review = coordinator->reviewWindowForTesting();
     review->discardWithoutConfirmationForTesting();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }

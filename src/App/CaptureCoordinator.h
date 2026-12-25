@@ -14,8 +14,12 @@
 #include "Base/Types.h"
 #include "Core/Capture/CaptureRegion.h"
 #include "Core/Capture/SourceInfo.h"
+#include "Core/Ocr/OcrTypes.h"
 #include "Gui/Controls/Toast.h"
+#include "Plugins/Barcode/BarcodeDecoder.h"
 
+#include <QFutureWatcher>
+#include <QImage>
 #include <QObject>
 #include <QPoint>
 #include <QPointer>
@@ -27,6 +31,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
 
 class QScreen;
 class QTimer;
@@ -36,7 +41,6 @@ namespace GyanisScribe::Core
     class AnnotationEngine;
     class IScreenCaptureSource;
     class ISettingsStore;
-    struct OcrResult;
 } // namespace GyanisScribe::Core
 
 namespace GyanisScribe::Gui
@@ -137,6 +141,17 @@ namespace GyanisScribe::App
          *          不弹空清单。用户确认后才落笔，选中项按画布逻辑坐标换算并四周留边，整批可一次撤销。
          */
         void handlePrivacyScan(const QImage &image, const GyanisScribe::Core::OcrResult &result);
+
+        /// 码识别结果：Expected 的错误通道承载后端缺席或异常，调用方不再需要自己的捕获边界
+        using BarcodeOutcome = GyanisScribe::Base::Expected<std::vector<GyanisScribe::Plugins::BarcodeReading>>;
+        /// 码识别函数：生产走 zxing，用例可注入闸门或抛异常的替身
+        using BarcodeReader = std::function<BarcodeOutcome(const QImage &)>;
+
+        /**
+         * @brief 换掉码识别函数（仅用例）：替换后立即生效，包括已排队的请求
+         * @param reader 识别函数；空函数回落到生产实现
+         */
+        void setBarcodeReaderForTesting(BarcodeReader reader);
 
         /**
          * @brief 这一刻有没有一轮从框选或长截图起头的流程在跑
@@ -328,6 +343,30 @@ namespace GyanisScribe::App
         /// 标注意图在抓取前暂留遮罩，等标注层首帧再收
         void holdOverlaysForAnnotationIntent();
 
+        /// 后台码识别的一项请求：结果回来时按发起时的轮次与画布对号入座
+        enum class BarcodeJobKind
+        {
+            ScanImage,
+            PrivacyScan,
+        };
+        struct BarcodeJob
+        {
+            QImage                                image;
+            GyanisScribe::Core::OcrResult         ocrResult;
+            QSize                                 logicalSize;
+            quint64                               canvasKey  = 0;
+            quint64                               generation = 0;
+            quint64                               contentRevision = 0;
+            BarcodeJobKind                        kind       = BarcodeJobKind::ScanImage;
+        };
+
+        /// 把一项码识别交给线程池：一次只跑一项，函数与图按值带走，任务体不碰本对象
+        void launchBarcodeJob(BarcodeJob job);
+        /// 后台码识别回来了（界面线程）：处理或丢弃结果，再把排队的下一项放出去
+        void finishBarcodeJob();
+        /// 放行排队中的下一项；已过期、已收场或画布已换的项直接丢掉
+        void launchNextBarcodeJob();
+
         Dependencies                                          m_dependencies;
         std::unique_ptr<GyanisScribe::Gui::CaptureService>    m_capture;                                             ///< 截图编排
         std::unique_ptr<GyanisScribe::Core::AnnotationEngine> m_annotation;                                          ///< 标注引擎，跨轮次保留（载入新帧会清空）
@@ -349,6 +388,13 @@ namespace GyanisScribe::App
         QRect                                                 m_lastSelection;                       ///< 本轮选区（全局逻辑坐标），标注窗与贴图的位置来源
         GyanisScribe::Core::CaptureKind                       m_captureKind = GyanisScribe::Core::CaptureKind::InteractiveRegion; ///< 这一轮怎么截的：决定选区与能否刷新
         QPointer<GyanisScribe::Gui::ShareDialog>              m_shareDialog;                         ///< 美化对话框，关掉即自毁，不拥有
+        BarcodeReader                                         m_barcodeReader;                       ///< 码识别函数：生产走 zxing，用例可换成闸门或抛异常的替身
+        QFutureWatcher<BarcodeOutcome>                        m_barcodeWatcher;                      ///< 把后台码识别结果送回界面线程
+        std::optional<BarcodeJob>                             m_runningBarcodeJob;                   ///< 正在线程池里跑的那一项
+        std::optional<BarcodeJob>                             m_pendingScanJob;                      ///< 忙时排队的「识别二维码」
+        std::optional<BarcodeJob>                             m_pendingPrivacyJob;                   ///< 忙时排队的隐私扫描
+        quint64                                               m_roundGeneration           = 0;       ///< 标注轮次：每开一轮加一，迟到结果按它认门
+        bool                                                  m_dispatchingBarcode        = false;   ///< 正在界面线程处理结果/跑模态审核：期间新请求只排队
     };
 
 } // namespace GyanisScribe::App

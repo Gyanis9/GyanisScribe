@@ -109,7 +109,7 @@ main { max-width: 960px; margin: 0 auto; }
         }
 
         /// 有图时内嵌 data URI，没有图时给占位；抓屏失败原因一并写出来。
-        /// prepared 非空表示调用方已在 GUI 线程备好截图，此时这里只做纯图像编码，不再读盘或画字
+        /// prepared 非空表示调用方已备好截图（可在工作线程准备），此时这里只做纯图像编码，不再读盘或画字
         [[nodiscard]] QString stepImageBlock(const RecordedStep &step, const QString &number, const int displayNumber, const QImage *prepared)
         {
             const QImage annotated = prepared != nullptr ? *prepared : annotatedStepImage(step, displayNumber);

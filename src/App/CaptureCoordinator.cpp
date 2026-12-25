@@ -44,9 +44,13 @@
 #include <QPainter>
 #include <QPrintDialog>
 #include <QPrinter>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QTimer>
+#include <QtConcurrent/QtConcurrentRun>
+#include <QtCore/qexception.h>
 
+#include <exception>
 #include <format>
 #include <utility>
 #include <vector>
@@ -101,7 +105,8 @@ namespace GyanisScribe::App
         return GyanisScribe::Base::uiText("先完成当前截图或标注，再打开回溯。");
     }
 
-    CaptureCoordinator::CaptureCoordinator(Dependencies dependencies, QObject *parent) : QObject(parent), m_dependencies(dependencies)
+    CaptureCoordinator::CaptureCoordinator(Dependencies dependencies, QObject *parent) :
+        QObject(parent), m_dependencies(dependencies), m_barcodeReader([](const QImage &image) { return GyanisScribe::Plugins::readBarcodes(image); })
     {
         m_annotation = std::make_unique<GyanisScribe::Core::AnnotationEngine>();
         m_capture    = std::make_unique<GyanisScribe::Gui::CaptureService>(m_dependencies.captureSource, m_dependencies.settings, m_dependencies.integration);
@@ -159,11 +164,38 @@ namespace GyanisScribe::App
         // 全屏层画出第一帧之后才收框选遮罩：中间不露实时桌面，交接看不出接缝
         QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::firstFramePainted, this,
                          [this] { m_capture->releaseOverlays(); });
-        // 标注窗一关就是这一轮流程的终点：回溯协调器要在这里恢复抓帧
-        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::closed, this, &CaptureCoordinator::finishCaptureFlow);
+        // 标注窗一关就是这一轮流程的终点：回溯协调器要在这里恢复抓帧。
+        // 同时让标注轮次加一：还在后台跑着的码识别回来时不能落进下一轮
+        QObject::connect(m_annotationWindow.get(), &GyanisScribe::Gui::AnnotationWindow::closed, this,
+                         [this]
+                         {
+                             ++m_roundGeneration;
+                             finishCaptureFlow();
+                         });
+        QObject::connect(&m_barcodeWatcher, &QFutureWatcher<BarcodeOutcome>::finished, this, &CaptureCoordinator::finishBarcodeJob);
     }
 
-    CaptureCoordinator::~CaptureCoordinator() = default;
+    CaptureCoordinator::~CaptureCoordinator()
+    {
+        // 先拆回接的线再等：任务体只持有码识别函数的副本与图的读数，不碰本对象，等到它返回即可
+        QObject::disconnect(&m_barcodeWatcher, nullptr, this, nullptr);
+        try
+        {
+            m_barcodeWatcher.waitForFinished();
+        } catch (...)
+        {
+            // 任务体已把异常转成 Expected，这里只防未来改动让异常留在 QFuture 里逃出析构
+        }
+    }
+
+    void CaptureCoordinator::setBarcodeReaderForTesting(BarcodeReader reader)
+    {
+        if (!reader)
+        {
+            reader = [](const QImage &image) { return GyanisScribe::Plugins::readBarcodes(image); };
+        }
+        m_barcodeReader = std::move(reader);
+    }
 
     GyanisScribe::Gui::AnnotationWindow &CaptureCoordinator::annotationWindow() const noexcept
     {
@@ -383,6 +415,7 @@ namespace GyanisScribe::App
         m_captureKind   = GyanisScribe::Core::CaptureKind::BlankCanvas;
         m_lastSelection = {};
         // 不碰抓帧那条链：没有帧、不记「上次选区」、也不触发音效/自动保存/历史——那一串都挂在「抓到了屏上的一块」上
+        ++m_roundGeneration;
         m_annotationWindow->startAnnotation(canvas, screen->geometry(), available, {});
         GyanisScribe::Base::Logger::info(std::format("空白画布已开：逻辑 {}×{}，物理 {}×{}，屏 {}，底{}", canvas.logicalSize.width(), canvas.logicalSize.height(),
                                                      canvas.image.width(), canvas.image.height(), canvas.screenName.toStdString(), transparentCanvas ? "透明" : "白"));
@@ -680,6 +713,7 @@ namespace GyanisScribe::App
         {
             m_annotationWindow->setAutoPrivacyOnLoad(true);
         }
+        ++m_roundGeneration;
         m_annotationWindow->startAnnotation(m_lastCapture, screen.geometry(), screen.availableGeometry(), m_lastSelection, m_sourceInfo);
     }
 
@@ -870,33 +904,235 @@ namespace GyanisScribe::App
 
     void CaptureCoordinator::scanImage(const QImage &image)
     {
-        const auto readings = GyanisScribe::Plugins::readBarcodes(image);
-        if (!readings)
+        if (!m_annotationWindow->isRoundActive())
         {
-            // 后端没编进来这类原因原样播出去：文案里已经写明出路
-            emit messageForUser(QString::fromStdString(readings.error().message), GyanisScribe::Gui::ToastKind::Danger);
             return;
         }
-        if (readings->empty())
+        BarcodeJob job;
+        job.image      = image;
+        job.generation = m_roundGeneration;
+        job.contentRevision = m_annotation->contentRevision();
+        job.kind       = BarcodeJobKind::ScanImage;
+        if (m_runningBarcodeJob || m_dispatchingBarcode)
         {
-            emit messageForUser(GyanisScribe::Base::uiText("未在图像中识别到二维码或条形码"), GyanisScribe::Gui::ToastKind::Information);
+            m_pendingScanJob = std::move(job);
+            return;
+        }
+        launchBarcodeJob(std::move(job));
+    }
+
+    void CaptureCoordinator::launchBarcodeJob(BarcodeJob job)
+    {
+        m_runningBarcodeJob = std::move(job);
+        const QImage image  = m_runningBarcodeJob->image;
+        const auto   reader = m_barcodeReader;
+        // 任务体只持有函数与图的副本：本对象先析构时它仍能把这一项跑完，再由析构等待收尾
+        m_barcodeWatcher.setFuture(QtConcurrent::run([reader, image] {
+            try
+            {
+                return reader(image);
+            } catch (const std::exception &failure)
+            {
+                return BarcodeOutcome{std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::InternalError, failure.what()})};
+            } catch (...)
+            {
+                return BarcodeOutcome{std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::InternalError, "unexpected exception"})};
+            }
+        }));
+    }
+
+    void CaptureCoordinator::finishBarcodeJob()
+    {
+        m_dispatchingBarcode = true;
+        // 审核对话框是模态的，期间新来的请求只进队列；收尾时（含异常退出）才放行下一项
+        const auto dispatchDone = qScopeGuard([this] {
+            m_dispatchingBarcode = false;
+            launchNextBarcodeJob();
+        });
+        BarcodeOutcome outcome{std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::InternalError, "unexpected exception"})};
+        try
+        {
+            outcome = m_barcodeWatcher.result();
+        } catch (const QUnhandledException &wrapped)
+        {
+            try
+            {
+                if (wrapped.exception())
+                {
+                    std::rethrow_exception(wrapped.exception());
+                }
+            } catch (const std::exception &failure)
+            {
+                outcome = BarcodeOutcome{std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::InternalError, failure.what()})};
+            } catch (...)
+            {
+            }
+        } catch (const std::exception &failure)
+        {
+            outcome = BarcodeOutcome{std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::InternalError, failure.what()})};
+        } catch (...)
+        {
+        }
+        auto job = std::exchange(m_runningBarcodeJob, std::nullopt);
+        if (!job || job->generation != m_roundGeneration || !m_annotationWindow->isRoundActive())
+        {
+            return; // 已收场或已换轮：迟到结果静默丢掉，不落到看不见的新画布上
+        }
+        if (job->kind == BarcodeJobKind::ScanImage)
+        {
+            // 刷新、裁剪、撤销和打码可能都不换底图 cacheKey；结果只能落到发起时的那份内容上
+            if (job->contentRevision != m_annotation->contentRevision())
+            {
+                emit messageForUser(GyanisScribe::Base::uiText("画布已更新，请重新识别二维码"), GyanisScribe::Gui::ToastKind::Information);
+                return;
+            }
+            if (!outcome)
+            {
+                emit messageForUser(QString::fromStdString(outcome.error().message), GyanisScribe::Gui::ToastKind::Danger);
+                return;
+            }
+            if (outcome->empty())
+            {
+                emit messageForUser(GyanisScribe::Base::uiText("未在图像中识别到二维码或条形码"), GyanisScribe::Gui::ToastKind::Information);
+                return;
+            }
+            // 认出多个就报第一个二维的（一维在二维码花纹里偶发假阳性，见 preferredReading）；
+            // 提示里说明数量
+            const auto preferred = GyanisScribe::Plugins::preferredReading(*outcome);
+            if (!preferred)
+            {
+                return;
+            }
+            QGuiApplication::clipboard()->setText(preferred->text);
+            if (outcome->size() == 1)
+            {
+                emit messageForUser(GyanisScribe::Base::uiText("已复制识别结果（%1 个字符）").arg(preferred->text.size()), GyanisScribe::Gui::ToastKind::Success);
+            } else
+            {
+                emit messageForUser(GyanisScribe::Base::uiText("识别到 %1 个条码，已复制第一条结果").arg(static_cast<int>(outcome->size())), GyanisScribe::Gui::ToastKind::Success);
+            }
             return;
         }
 
-        // 认出多个就报第一个二维的（一维在二维码花纹里偶发假阳性，见 preferredReading）；
-        // 提示里说明数量
-        const auto preferred = GyanisScribe::Plugins::preferredReading(*readings);
-        if (!preferred)
+        const auto &canvas = m_annotation->canvas();
+        if (canvas.image.isNull() || job->canvasKey != static_cast<quint64>(canvas.image.cacheKey())
+            || job->contentRevision != m_annotation->contentRevision())
         {
-            return; // 空列表在上面已经报过了，这里只是不变量兜底
+            emit messageForUser(GyanisScribe::Base::uiText("画布已更新，请重新执行隐私打码"), GyanisScribe::Gui::ToastKind::Information);
+            return;
         }
-        QGuiApplication::clipboard()->setText(preferred->text);
-        if (readings->size() == 1)
+        std::vector<QRect> barcodeBoxes;
+        if (outcome)
         {
-            emit messageForUser(GyanisScribe::Base::uiText("已复制识别结果（%1 个字符）").arg(preferred->text.size()), GyanisScribe::Gui::ToastKind::Success);
+            barcodeBoxes.reserve(outcome->size());
+            for (const auto &reading: *outcome)
+            {
+                const QRect box = reading.matrix ? reading.box.normalized().intersected(job->image.rect())
+                                                 : GyanisScribe::Core::Privacy::expandBarcodeScanline(reading.box, job->image.size(), job->logicalSize);
+                if (!box.isEmpty())
+                {
+                    barcodeBoxes.push_back(box);
+                }
+            }
         } else
         {
-            emit messageForUser(GyanisScribe::Base::uiText("识别到 %1 个条码，已复制第一条结果").arg(static_cast<int>(readings->size())), GyanisScribe::Gui::ToastKind::Success);
+            // 码识别后端不在场或这次异常都不该拖住文本检测：记下原因，清单里不出现二维码项
+            GyanisScribe::Base::Logger::warning(std::format("隐私扫描里的二维码识别已跳过：{}", outcome.error().message));
+        }
+
+        const auto items = GyanisScribe::Core::Privacy::detectPii(job->ocrResult, barcodeBoxes, job->image.size());
+        if (items.empty())
+        {
+            emit messageForUser(GyanisScribe::Base::uiText("未发现可打码的敏感信息。分享前请自行检查。"), GyanisScribe::Gui::ToastKind::Information);
+            return;
+        }
+
+        // 审核是用户确认这一步：默认全选也要按下「应用打码」才落笔，取消或一项不选都什么都不改
+        GyanisScribe::Gui::PrivacyReviewDialog dialog{items, m_annotationWindow.get()};
+        if (dialog.exec() != QDialog::Accepted)
+        {
+            return;
+        }
+        const auto selected = dialog.selectedItems();
+        if (selected.empty())
+        {
+            return;
+        }
+
+        // 模态期间这一轮可能已经收场，底图也可能被换掉：落笔前用同一对判据复核，不再信 exec 之前那份现场
+        if (!m_annotationWindow->isRoundActive())
+        {
+            emit messageForUser(noActiveAnnotationMessage(), GyanisScribe::Gui::ToastKind::Information);
+            return;
+        }
+        const auto &currentCanvas = m_annotation->canvas();
+        if (currentCanvas.image.isNull() || job->image.cacheKey() != currentCanvas.image.cacheKey()
+            || job->contentRevision != m_annotation->contentRevision())
+        {
+            emit messageForUser(GyanisScribe::Base::uiText("画布已更新，请重新执行隐私打码"), GyanisScribe::Gui::ToastKind::Information);
+            return;
+        }
+
+        // 物理框换到画布逻辑坐标：倍比、留边与夹取都在 Core 的纯函数里，单测按同一份算式钉住
+        std::vector<GyanisScribe::Core::RedactionRequest> requests;
+        requests.reserve(selected.size());
+        for (const auto &item: selected)
+        {
+            if (const auto rect = GyanisScribe::Core::Privacy::logicalRedactionRect(item.physicalBox, currentCanvas.image.size(), currentCanvas.logicalSize); rect)
+            {
+                requests.push_back(GyanisScribe::Core::RedactionRequest{.logicalRect = *rect});
+            }
+        }
+        // 全部框都被换算剔掉时不自己再写一句：引擎对空清单给的中文原因就是这里该说的那一句
+        if (auto added = m_annotation->addRedactions(requests, dialog.redactionTool()); !added)
+        {
+            emit messageForUser(QString::fromStdString(added.error().message), GyanisScribe::Gui::ToastKind::Danger);
+            return;
+        }
+        // 数的是实际交给引擎的框：换算后落在画布之外的那些已被剔除，不再算进成功提示
+        emit messageForUser(GyanisScribe::Base::uiText("已打码 %1 处；请自行检查后再分享。").arg(static_cast<int>(requests.size())), GyanisScribe::Gui::ToastKind::Success);
+    }
+
+    void CaptureCoordinator::launchNextBarcodeJob()
+    {
+        while (m_pendingPrivacyJob || m_pendingScanJob)
+        {
+            if (m_runningBarcodeJob || m_dispatchingBarcode)
+            {
+                return; // 提示的重入可能已经放行了一项
+            }
+            const bool takePrivacy = m_pendingPrivacyJob.has_value();
+            BarcodeJob job = std::move(takePrivacy ? *m_pendingPrivacyJob : *m_pendingScanJob);
+            if (takePrivacy)
+            {
+                m_pendingPrivacyJob.reset();
+            } else
+            {
+                m_pendingScanJob.reset();
+            }
+            if (job.generation != m_roundGeneration || !m_annotationWindow->isRoundActive())
+            {
+                continue;
+            }
+            if (job.contentRevision != m_annotation->contentRevision())
+            {
+                emit messageForUser(job.kind == BarcodeJobKind::PrivacyScan
+                                        ? GyanisScribe::Base::uiText("画布已更新，请重新执行隐私打码")
+                                        : GyanisScribe::Base::uiText("画布已更新，请重新识别二维码"),
+                                    GyanisScribe::Gui::ToastKind::Information);
+                continue;
+            }
+            if (job.kind == BarcodeJobKind::PrivacyScan)
+            {
+                const auto &canvas = m_annotation->canvas();
+                if (canvas.image.isNull() || job.canvasKey != static_cast<quint64>(canvas.image.cacheKey()))
+                {
+                    emit messageForUser(GyanisScribe::Base::uiText("画布已更新，请重新执行隐私打码"), GyanisScribe::Gui::ToastKind::Information);
+                    continue;
+                }
+            }
+            launchBarcodeJob(std::move(job));
+            return;
         }
     }
 
@@ -964,77 +1200,20 @@ namespace GyanisScribe::App
             return;
         }
 
-        std::vector<QRect> barcodeBoxes;
-        if (const auto readings = GyanisScribe::Plugins::readBarcodes(image); readings)
+        BarcodeJob job;
+        job.image       = image;
+        job.ocrResult   = result;
+        job.logicalSize = canvas.logicalSize;
+        job.canvasKey   = static_cast<quint64>(image.cacheKey());
+        job.contentRevision = m_annotation->contentRevision();
+        job.generation  = m_roundGeneration;
+        job.kind        = BarcodeJobKind::PrivacyScan;
+        if (m_runningBarcodeJob || m_dispatchingBarcode)
         {
-            // 一维码的定位框是一条近零高度的扫描线：撑到至少 32 逻辑像素高的算法在 Core 里单测，
-            // 这里只管按它把物理框并进清单；二维码的定位框本来就框住整个码，原样并入
-            barcodeBoxes.reserve(readings->size());
-            for (const auto &reading: *readings)
-            {
-                const QRect box = reading.matrix ? reading.box.normalized().intersected(image.rect())
-                                                 : GyanisScribe::Core::Privacy::expandBarcodeScanline(reading.box, image.size(), canvas.logicalSize);
-                if (!box.isEmpty())
-                {
-                    barcodeBoxes.push_back(box);
-                }
-            }
-        } else
-        {
-            // 码识别后端不在场不该拖住文本检测：记下原因，清单里不出现二维码项
-            GyanisScribe::Base::Logger::warning(std::format("隐私扫描里的二维码识别已跳过：{}", readings.error().message));
-        }
-
-        const auto items = GyanisScribe::Core::Privacy::detectPii(result, barcodeBoxes, image.size());
-        if (items.empty())
-        {
-            emit messageForUser(GyanisScribe::Base::uiText("未发现可打码的敏感信息。分享前请自行检查。"), GyanisScribe::Gui::ToastKind::Information);
+            m_pendingPrivacyJob = std::move(job);
             return;
         }
-
-        // 审核是用户确认这一步：默认全选也要按下「应用打码」才落笔，取消或一项不选都什么都不改
-        GyanisScribe::Gui::PrivacyReviewDialog dialog{items, m_annotationWindow.get()};
-        if (dialog.exec() != QDialog::Accepted)
-        {
-            return;
-        }
-        const auto selected = dialog.selectedItems();
-        if (selected.empty())
-        {
-            return;
-        }
-
-        // 模态期间这一轮可能已经收场，底图也可能被换掉：落笔前用同一对判据复核，不再信 exec 之前那份现场
-        if (!m_annotationWindow->isRoundActive())
-        {
-            emit messageForUser(noActiveAnnotationMessage(), GyanisScribe::Gui::ToastKind::Information);
-            return;
-        }
-        const auto &currentCanvas = m_annotation->canvas();
-        if (currentCanvas.image.isNull() || image.cacheKey() != currentCanvas.image.cacheKey())
-        {
-            emit messageForUser(GyanisScribe::Base::uiText("画布已更新，请重新执行隐私打码"), GyanisScribe::Gui::ToastKind::Information);
-            return;
-        }
-
-        // 物理框换到画布逻辑坐标：倍比、留边与夹取都在 Core 的纯函数里，单测按同一份算式钉住
-        std::vector<GyanisScribe::Core::RedactionRequest> requests;
-        requests.reserve(selected.size());
-        for (const auto &item: selected)
-        {
-            if (const auto rect = GyanisScribe::Core::Privacy::logicalRedactionRect(item.physicalBox, currentCanvas.image.size(), currentCanvas.logicalSize); rect)
-            {
-                requests.push_back(GyanisScribe::Core::RedactionRequest{.logicalRect = *rect});
-            }
-        }
-        // 全部框都被换算剔掉时不自己再写一句：引擎对空清单给的中文原因就是这里该说的那一句
-        if (auto added = m_annotation->addRedactions(requests, dialog.redactionTool()); !added)
-        {
-            emit messageForUser(QString::fromStdString(added.error().message), GyanisScribe::Gui::ToastKind::Danger);
-            return;
-        }
-        // 数的是实际交给引擎的框：换算后落在画布之外的那些已被剔除，不再算进成功提示
-        emit messageForUser(GyanisScribe::Base::uiText("已打码 %1 处；请自行检查后再分享。").arg(static_cast<int>(requests.size())), GyanisScribe::Gui::ToastKind::Success);
+        launchBarcodeJob(std::move(job));
     }
 
     GyanisScribe::App::CaptureIntent CaptureCoordinator::settingsCaptureIntent() const

@@ -24,6 +24,7 @@
 
 class QComboBox;
 class QFontComboBox;
+class QKeyEvent;
 class QMenu;
 class QToolButton;
 
@@ -63,6 +64,26 @@ namespace GyanisScribe::Gui
 
     /// 工具栏上的工具按钮数量，由登记表算出：加一档工具只改表，数组跟着长
     inline constexpr std::size_t kToolButtonCount = kToolTable.size();
+
+    /** @brief 工具栏子树按键的转交去向 */
+    enum class ToolbarKeyRoute
+    {
+        PassThrough,    ///< 留给焦点控件或当前弹层
+        ForwardPress,   ///< 交给宿主的按下分派
+        ForwardRelease, ///< 交给宿主的松开分派（临时抓手收手）
+    };
+
+    /**
+     * @brief 判定落在工具栏子树上的按键该由谁处理
+     * @param watched 接收按键的对象
+     * @param event 按键事件
+     * @param activeTool 标注引擎当前工具（序号键只在序号工具下归宿主）
+     * @param settings 配置存储（读取用户改过的工具键位）
+     * @return 放行给焦点控件还是转交宿主；工具栏自身的 Space 只在非按钮上转交
+     * @details 标注窗与贴图直接标注共用同一条规则：弹层、文本输入、按钮空格、滑条/下拉的方向与翻页键保留给自己的控件；
+     *          其余已登记的窗口快捷键与工具键转交宿主，避免两处各自维护一份规则后漂移。
+     */
+    [[nodiscard]] ToolbarKeyRoute toolbarKeyRoute(QObject *watched, const QKeyEvent *event, Core::ToolKind activeTool, const Core::ISettingsStore &settings);
 
     /**
      * @brief 标注工具栏控件

@@ -158,14 +158,15 @@ namespace GyanisScribe::App
         return m_running;
     }
 
-    void StepsAutoRedactor::run(std::vector<StepImage> images, std::function<void(int, int, int)> done)
+    void StepsAutoRedactor::run(std::vector<StepImage> images, std::function<void(int, int, int, const std::vector<std::size_t> &)> done)
     {
         if (m_running)
         {
             // 一批没跑完不可能再停一次录制：真发生了就当场收尾，不让调用方永远等那扇开不出来的审核窗
+            static const std::vector<std::size_t> noResults;
             if (done)
             {
-                done(m_total, m_redacted, m_failed);
+                done(m_total, m_redacted, m_failed, noResults);
             }
             return;
         }
@@ -173,6 +174,7 @@ namespace GyanisScribe::App
         m_total    = static_cast<int>(images.size());
         m_redacted = 0;
         m_failed   = 0;
+        m_redactedIndices.clear();
         m_done     = std::move(done);
         if (images.empty())
         {
@@ -180,7 +182,7 @@ namespace GyanisScribe::App
             m_done              = nullptr;
             if (finished)
             {
-                finished(0, 0, 0);
+                finished(0, 0, 0, m_redactedIndices);
             }
             return;
         }
@@ -211,8 +213,9 @@ namespace GyanisScribe::App
         {
             BatchOutcome outcome;
             outcome.scanned = static_cast<int>(images.size());
-            for (const auto &entry: images)
+            for (std::size_t index = 0; index < images.size(); ++index)
             {
+                const auto &entry = images[index];
                 try
                 {
                     if (!available)
@@ -225,6 +228,7 @@ namespace GyanisScribe::App
                     if (redaction == StepRedaction::Redacted)
                     {
                         ++outcome.redacted;
+                        outcome.redactedIndices.push_back(index);
                     } else if (redaction == StepRedaction::Failed)
                     {
                         ++outcome.failed;
@@ -253,6 +257,7 @@ namespace GyanisScribe::App
             m_total                    = outcome.scanned;
             m_redacted                 = outcome.redacted;
             m_failed                   = outcome.failed;
+            m_redactedIndices          = outcome.redactedIndices;
         } catch (const QUnhandledException &wrapped)
         {
             std::string detail = "unexpected exception";
@@ -271,23 +276,26 @@ namespace GyanisScribe::App
             Base::Logger::warning(std::format("步骤截图检查失败：{}", detail));
             m_redacted = 0;
             m_failed   = m_total;
+            m_redactedIndices.clear();
         } catch (const std::exception &failure)
         {
             Base::Logger::warning(std::format("步骤截图检查失败：{}", failure.what()));
             m_redacted = 0;
             m_failed   = m_total;
+            m_redactedIndices.clear();
         } catch (...)
         {
             Base::Logger::warning(std::format("步骤截图检查失败：{}", "unexpected exception"));
             m_redacted = 0;
             m_failed   = m_total;
+            m_redactedIndices.clear();
         }
 
         const auto finished = std::move(m_done);
         m_done              = nullptr;
         if (finished)
         {
-            finished(m_total, m_redacted, m_failed);
+            finished(m_total, m_redacted, m_failed, m_redactedIndices);
         }
     }
 } // namespace GyanisScribe::App

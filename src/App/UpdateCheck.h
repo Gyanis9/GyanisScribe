@@ -211,7 +211,7 @@ namespace GyanisScribe::App
         /// 下载、大小与 SHA-256 全部通过并原子替换最终文件之后发出
         void finished(const QString &installerPath);
 
-        /// 下载、校验或替换失败：正文是中文原因与下一步做法；替换失败时保留已验证的 .part
+        /// 下载、校验或替换失败：正文是中文原因与下一步做法；替换失败时保留已验证的新包
         void failed(const QString &message);
 
         /// 用户取消或析构中止了下载：.part 已清理
@@ -231,6 +231,7 @@ namespace GyanisScribe::App
         std::filesystem::path         m_directory;        ///< 用例指定的落盘目录；空表示默认缓存目录
         std::filesystem::path         m_partPath;         ///< 正在写的 .part 路径
         std::filesystem::path         m_finalPath;        ///< 校验通过后要改名到的最终路径
+        std::filesystem::path         m_retainedPath;     ///< 替换失败后保留的已验证新包；重试不得覆盖它
         std::unique_ptr<QFile>        m_file;             ///< 正在写的临时文件
         std::unique_ptr<QCryptographicHash> m_hash;       ///< 增量 SHA-256
         qint64                        m_received = 0;     ///< 已写盘的累计字节数

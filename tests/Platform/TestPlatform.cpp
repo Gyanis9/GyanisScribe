@@ -15,6 +15,7 @@
 
 #include "Platform/Windows/Win32Autostart.h"
 #include "Platform/Windows/Win32HotkeyMapping.h"
+#include "Platform/Windows/WindowsIntegration.h"
 
 #include <algorithm>
 #include <array>
@@ -28,6 +29,7 @@ using GyanisScribe::Platform::autostartCommandLine;
 using GyanisScribe::Platform::createPlatformIntegration;
 using GyanisScribe::Platform::hotkeyRegistrationFlags;
 using GyanisScribe::Platform::isAutostartDisabledByShell;
+using GyanisScribe::Platform::isCaptureExclusionSupported;
 using GyanisScribe::Platform::ScreenWindow;
 using GyanisScribe::Platform::UnsupportedHotkeyBackend;
 
@@ -687,4 +689,26 @@ TEST(PlatformIntegration, CaptureExclusionCapabilityMatchesTheOutcome)
     DWORD affinity = 0;
     ASSERT_TRUE(GetWindowDisplayAffinity(reinterpret_cast<HWND>(window.winId()), &affinity)) << "读不回窗口的显示亲和性";
     EXPECT_EQ(affinity, static_cast<DWORD>(WDA_EXCLUDEFROMCAPTURE));
+}
+
+/**
+ * @brief 钉住捕获排除的 OS build 门禁：Windows 10 2004（19041）起才把 WDA_EXCLUDEFROMCAPTURE 当排除
+ * @details 更老的系统上该 API 不报错却按 WDA_MONITOR 生效（窗口被拍成黑块），必须按版本提前拒绝；
+ *          Windows 11 仍报主版本 10、内部版本 22000+，所以内部版本必须单独覆盖。
+ */
+TEST(WindowsIntegration, CaptureExclusionRequiresWindows10Version2004OrNewer)
+{
+    EXPECT_FALSE(isCaptureExclusionSupported(6, 7601));
+    EXPECT_FALSE(isCaptureExclusionSupported(10, 10240));
+    EXPECT_FALSE(isCaptureExclusionSupported(10, 17763));
+    EXPECT_FALSE(isCaptureExclusionSupported(10, 18362));
+    EXPECT_FALSE(isCaptureExclusionSupported(10, 18363));
+    EXPECT_FALSE(isCaptureExclusionSupported(10, 19040));
+    EXPECT_TRUE(isCaptureExclusionSupported(10, 19041));
+    EXPECT_TRUE(isCaptureExclusionSupported(10, 19042));
+    EXPECT_TRUE(isCaptureExclusionSupported(10, 19045));
+    EXPECT_TRUE(isCaptureExclusionSupported(10, 22000));
+    EXPECT_TRUE(isCaptureExclusionSupported(10, 22631));
+    EXPECT_TRUE(isCaptureExclusionSupported(10, 26100));
+    EXPECT_TRUE(isCaptureExclusionSupported(11, 1));
 }

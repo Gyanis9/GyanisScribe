@@ -27,6 +27,8 @@
 #include <vector>
 
 class QMimeData;
+class QEvent;
+class QKeyEvent;
 
 namespace GyanisScribe::Core
 {
@@ -843,6 +845,23 @@ namespace GyanisScribe::Gui
          * @param event 键盘事件；带 Ctrl 的字母不归这里管，交回 Qt
          */
         void keyPressEvent(QKeyEvent *event) override;
+
+        /**
+         * @brief 标注态松开空格时收回临时抓手
+         * @param event 按键事件
+         * @details 按下空格后视图进入平移态；松开若在别处或从不复位，下一轮直接左拖就会继续平移。
+         */
+        void keyReleaseEvent(QKeyEvent *event) override;
+
+        /**
+         * @brief 工具栏子树上的按键：把窗口快捷键接回标注路由
+         * @param watched 被观察的工具栏或其子控件
+         * @param event 事件
+         * @return 已转交标注路由并处理掉返回 true
+         * @details 工具栏是独立顶层窗，焦点落在子控件时按键到不了 PinWindow::keyPressEvent；
+         *          这里与 AnnotationWindow 共用同一条筛选规则，保留弹层、文本输入与控件自己的按键。
+         */
+        bool eventFilter(QObject *watched, QEvent *event) override;
 
         /**
          * @brief 这一次按键落在贴图窗哪一档可换键上

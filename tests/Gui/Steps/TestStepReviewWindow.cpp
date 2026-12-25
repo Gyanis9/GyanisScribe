@@ -14,9 +14,13 @@
 #include <QColor>
 #include <QDateTime>
 #include <QDialog>
+#include <QFile>
 #include <QIcon>
 #include <QImage>
 #include <QKeyEvent>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QTimer>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -39,6 +43,7 @@
 #include <memory>
 #include <stdexcept>
 #include <thread>
+#include <sstream>
 
 using GyanisScribe::Base::Error;
 using GyanisScribe::Base::ErrorCode;
@@ -658,6 +663,170 @@ TEST_F(StepReviewWindow, WorkerExceptionIsReportedAndKeepsExistingFile)
     ASSERT_TRUE(window->lastExportResultForTesting().has_value());
     ASSERT_TRUE(window->lastExportResultForTesting()->has_value()) << window->lastExportResultForTesting()->error().message;
     ASSERT_TRUE(std::filesystem::file_size(htmlPath) > 23u);
+}
+
+
+/// 后台导出挂起时所有改步骤的入口都被挡住：步骤表与界面不变，成功提示只对应提交时的快照
+TEST_F(StepReviewWindow, ExportLocksEditsAndSuccessMatchesSubmittedSnapshot)
+{
+    appendStep(QStringLiteral("导出的第一步"));
+    appendStep(QStringLiteral("导出的第二步"));
+    auto window = makeWindow();
+
+    std::promise<void>       prepareEntered;
+    auto                     prepared = prepareEntered.get_future();
+    std::promise<void>       gatePromise;
+    std::shared_future<void> gate = gatePromise.get_future().share();
+    QThread *prepareThread = nullptr;
+    QThread *guiThread     = QThread::currentThread();
+    window->setExportPrepareHookForTesting([&](std::size_t position) {
+        if (position == 0)
+        {
+            prepareThread = QThread::currentThread();
+            prepareEntered.set_value();
+            gate.wait();
+        }
+    });
+
+    auto *list        = window->findChild<QListWidget *>(QStringLiteral("stepList"));
+    auto *description = window->findChild<QLineEdit *>(QStringLiteral("stepDescription"));
+    auto *remove      = window->findChild<QPushButton *>(QStringLiteral("stepDelete"));
+    auto *moveDown    = window->findChild<QPushButton *>(QStringLiteral("stepMoveDown"));
+    auto *addManual   = window->findChild<QPushButton *>(QStringLiteral("stepAddManual"));
+    auto *exportHtml  = window->findChild<QPushButton *>(QStringLiteral("stepExportHtml"));
+    auto *exportPdf   = window->findChild<QPushButton *>(QStringLiteral("stepExportPdf"));
+    ASSERT_NE(list, nullptr);
+    ASSERT_NE(description, nullptr);
+    ASSERT_NE(remove, nullptr);
+    ASSERT_NE(moveDown, nullptr);
+    ASSERT_NE(addManual, nullptr);
+    ASSERT_NE(exportHtml, nullptr);
+    ASSERT_NE(exportPdf, nullptr);
+
+    // 先实际键入一段尚未 editingFinished 的编辑，确保导出的快照包含用户正在看的文字
+    description->setText(QStringLiteral("最后一次提交"));
+    ASSERT_TRUE(description->isEnabled());
+    description->setCursorPosition(description->text().size());
+    QTest::keyClicks(description, QStringLiteral("X"));
+    ASSERT_EQ(description->text(), QStringLiteral("最后一次提交X")) << "前提没造出来：键入没有进编辑框";
+    const auto htmlPath = std::filesystem::path{m_root->path().toStdWString()} / L"snapshot.html";
+    window->exportHtml(htmlPath);
+    const bool enteredPrepare = prepared.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    if (!enteredPrepare)
+    {
+        gatePromise.set_value();
+    }
+    ASSERT_TRUE(enteredPrepare) << "worker 没有进入读图准备";
+    ASSERT_NE(prepareThread, nullptr);
+    EXPECT_NE(prepareThread, guiThread) << "读图与标注准备不应在 GUI 线程";
+
+    // 导出期间改步骤的控件全部禁用；即便程序化发完成信号或在禁用控件上敲键，也不得改动快照对应的会话
+    EXPECT_FALSE(description->isEnabled());
+    EXPECT_FALSE(remove->isEnabled());
+    EXPECT_FALSE(moveDown->isEnabled());
+    EXPECT_FALSE(addManual->isEnabled());
+    EXPECT_FALSE(exportHtml->isEnabled());
+    EXPECT_FALSE(exportPdf->isEnabled());
+    QTest::keyClicks(description, QStringLiteral("Y"));
+    description->editingFinished();
+    remove->click();
+    moveDown->click();
+    addManual->click();
+    exportPdf->click();
+    EXPECT_EQ(m_session->count(), 2u);
+    EXPECT_EQ(m_session->steps()[0].description, QStringLiteral("最后一次提交X")) << "导出前已提交的说明没进快照，或导出中被改到会话";
+    EXPECT_EQ(m_session->steps()[1].description, QStringLiteral("导出的第二步"));
+    EXPECT_EQ(list->count(), 2);
+    EXPECT_TRUE(window->isExportingForTesting());
+
+    gatePromise.set_value();
+    window->waitForExportForTesting();
+    EXPECT_FALSE(window->isExportingForTesting());
+    ASSERT_TRUE(window->lastExportResultForTesting().has_value());
+    ASSERT_TRUE(window->lastExportResultForTesting()->has_value()) << window->lastExportResultForTesting()->error().message;
+    EXPECT_TRUE(description->isEnabled());
+    EXPECT_TRUE(remove->isEnabled());
+    EXPECT_TRUE(moveDown->isEnabled());
+    EXPECT_TRUE(addManual->isEnabled());
+    EXPECT_TRUE(exportHtml->isEnabled());
+    EXPECT_TRUE(exportPdf->isEnabled());
+    EXPECT_EQ(description->text(), QStringLiteral("最后一次提交X"));
+
+    // 导出文件与完成后界面上的步骤、说明一致；旧快照文字不会出现在结果里
+    QFile file{QString::fromStdWString(htmlPath.wstring())};
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    const QString html = QString::fromUtf8(file.readAll());
+    EXPECT_TRUE(html.contains(QStringLiteral("最后一次提交X")));
+    EXPECT_TRUE(html.contains(QStringLiteral("导出的第二步")));
+    EXPECT_FALSE(html.contains(QStringLiteral("导出的第一步")));
+    EXPECT_TRUE(window->statusText().contains(QStringLiteral("HTML")));
+    EXPECT_FALSE(std::filesystem::exists(std::filesystem::path{m_root->path().toStdWString()} / L"ignored.pdf"));
+
+    // 导出结束后恢复编辑，再导出反映新的步骤集合，旧的成功提示不会被误当作新内容的导出结果
+    window->setExportPrepareHookForTesting({});
+    description->setText(QStringLiteral("完成后改的说明"));
+    description->editingFinished();
+    ASSERT_EQ(m_session->steps()[0].description, QStringLiteral("完成后改的说明"));
+    const auto secondPath = std::filesystem::path{m_root->path().toStdWString()} / L"snapshot-again.html";
+    window->exportHtml(secondPath);
+    window->waitForExportForTesting();
+    ASSERT_TRUE(window->lastExportResultForTesting().has_value());
+    ASSERT_TRUE(window->lastExportResultForTesting()->has_value()) << window->lastExportResultForTesting()->error().message;
+    QFile secondFile{QString::fromStdWString(secondPath.wstring())};
+    ASSERT_TRUE(secondFile.open(QIODevice::ReadOnly));
+    const QString secondHtml = QString::fromUtf8(secondFile.readAll());
+    EXPECT_TRUE(secondHtml.contains(QStringLiteral("完成后改的说明")));
+    EXPECT_FALSE(secondHtml.contains(QStringLiteral("最后一次提交X")));
+    EXPECT_TRUE(window->statusText().contains(QStringLiteral("HTML")));
+}
+
+/// 准备阶段阻塞在工作线程读盘时 GUI 事件循环仍在转；计时给宽裕余量，只验证不被同步等待
+TEST_F(StepReviewWindow, PrepareKeepsGuiEventLoopResponsive)
+{
+    appendStep(QStringLiteral("第一步"));
+    auto window = makeWindow();
+    std::promise<void>       prepareEntered;
+    auto                     prepared = prepareEntered.get_future();
+    std::promise<void>       gatePromise;
+    std::shared_future<void> gate = gatePromise.get_future().share();
+    QThread *prepareThread = nullptr;
+    QThread *guiThread     = QThread::currentThread();
+    window->setExportPrepareHookForTesting([&](std::size_t) {
+        prepareThread = QThread::currentThread();
+        prepareEntered.set_value();
+        gate.wait();
+    });
+
+    const auto htmlPath = std::filesystem::path{m_root->path().toStdWString()} / L"responsive.html";
+    // worker 阻塞时由 GUI 事件循环计时唤醒，再排空窗口事件：从真实 exportHtml 调用到定时器回调都在测
+    QEventLoop loop;
+    bool       timerFired = false;
+    QElapsedTimer timer;
+    timer.start();
+    QTimer::singleShot(150, &loop, [&] {
+        timerFired = true;
+        loop.quit();
+    });
+    window->exportHtml(htmlPath);
+    const bool enteredPrepare = prepared.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    if (!enteredPrepare)
+    {
+        gatePromise.set_value();
+    }
+    ASSERT_TRUE(enteredPrepare) << "worker 没有进入读图准备";
+    EXPECT_NE(prepareThread, guiThread) << "读图准备钩子或标注不应在 GUI 线程";
+    loop.exec();
+    EXPECT_TRUE(timerFired);
+    EXPECT_LT(timer.elapsed(), 1000) << "准备读图阶段阻塞了 GUI 事件循环";
+    EXPECT_TRUE(window->isExportingForTesting());
+    EXPECT_TRUE(window->statusText().contains(QStringLiteral("正在导出")));
+
+    gatePromise.set_value();
+    window->waitForExportForTesting();
+    ASSERT_TRUE(window->lastExportResultForTesting().has_value());
+    ASSERT_TRUE(window->lastExportResultForTesting()->has_value()) << window->lastExportResultForTesting()->error().message;
+    EXPECT_TRUE(std::filesystem::exists(htmlPath));
+    EXPECT_FALSE(window->isExportingForTesting());
 }
 
 /// 放弃时若导出仍在进行，先等后台写完再删临时目录，不留下正在被读取的已删目录
