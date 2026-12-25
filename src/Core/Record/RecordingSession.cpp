@@ -85,6 +85,19 @@ namespace GyanisScribe::Core
         return result;
     }
 
+    bool RecordingSession::needsFrame(const qint64 nowMs) const noexcept
+    {
+        if (m_state == RecordingState::Countdown)
+        {
+            return nowMs >= m_recordingStartMs;
+        }
+        if (m_state != RecordingState::Recording)
+        {
+            return false;
+        }
+        return m_firstFramePending || virtualTime(nowMs) >= m_clock.nextDueMs();
+    }
+
     void RecordingSession::pause(const qint64 nowMs)
     {
         if (m_state != RecordingState::Recording)

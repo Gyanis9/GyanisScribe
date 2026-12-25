@@ -1240,13 +1240,19 @@ TEST_F(StepRecorderCoordinatorFixture, ReviewExportWritesHtmlAndPdf)
     const auto root         = std::filesystem::path{m_tempRoot->path().toStdWString()};
     const auto htmlPath     = root / L"tutorial.html";
     const auto pdfPath      = root / L"tutorial.pdf";
-    const auto exportedHtml = review->exportHtml(htmlPath);
-    ASSERT_TRUE(exportedHtml.has_value()) << exportedHtml.error().message;
+    review->exportHtml(htmlPath);
+    review->waitForExportForTesting();
+    const auto exportedHtml = review->lastExportResultForTesting();
+    ASSERT_TRUE(exportedHtml.has_value()) << "HTML 导出没有结算";
+    ASSERT_TRUE(exportedHtml->has_value()) << exportedHtml->error().message;
     ASSERT_TRUE(std::filesystem::exists(htmlPath));
     EXPECT_GT(std::filesystem::file_size(htmlPath), 0U);
 
-    const auto exportedPdf = review->exportPdf(pdfPath);
-    ASSERT_TRUE(exportedPdf.has_value()) << exportedPdf.error().message;
+    review->exportPdf(pdfPath);
+    review->waitForExportForTesting();
+    const auto exportedPdf = review->lastExportResultForTesting();
+    ASSERT_TRUE(exportedPdf.has_value()) << "PDF 导出没有结算";
+    ASSERT_TRUE(exportedPdf->has_value()) << exportedPdf->error().message;
     ASSERT_TRUE(std::filesystem::exists(pdfPath));
     EXPECT_GT(std::filesystem::file_size(pdfPath), 0U);
     EXPECT_FALSE(review->statusText().isEmpty());

@@ -16,6 +16,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <set>
 #include <string>
@@ -313,4 +314,50 @@ TEST(StepPdfExporter, KeepsExistingPdfWhenTargetCannotBeReplaced)
     EXPECT_EQ(readBytes(target), oldPdfBytes());
     const std::set<std::filesystem::path> expected{target.filename()};
     EXPECT_EQ(directoryEntries(dir), expected) << "替换失败后留下了临时文件";
+}
+
+/// GUI 线程先准备带序号标注的截图，工作线程只用这份纯 QImage 排版打印并写盘，不再读盘或画字；两个 worker 可并发导出不同目标
+TEST(StepPdfExporter, PreparedImagesPrintOnWorkerThreadsWithoutReadingDisk)
+{
+    QTemporaryDir dir;
+    const auto imagePath = tempPath(dir, L"shot.png");
+    ASSERT_TRUE(noisyImage(320, 180).save(QString::fromStdWString(imagePath.wstring()), "PNG"));
+
+    RecordedStep step        = oneStep();
+    step.kind                = StepKind::Click;
+    step.imagePath           = QString::fromStdWString(imagePath.wstring());
+    step.clickPointInImage   = QPoint{100, 80};
+    const std::vector<RecordedStep> steps{step};
+    const auto generatedAt = QDateTime::currentDateTime();
+    const auto prepared = GyanisScribe::Gui::prepareStepPdfImages(steps);
+    ASSERT_EQ(prepared.size(), 1u);
+    ASSERT_FALSE(prepared[0].isNull());
+
+    // 删除源截图：worker 仍能导出说明用的是预画图而不是重读文件
+    ASSERT_TRUE(std::filesystem::remove(imagePath));
+    const auto firstTarget  = tempPath(dir, L"first.pdf");
+    const auto secondTarget = tempPath(dir, L"second.pdf");
+    auto first  = std::async(std::launch::async, [&] { return writeStepPdf(firstTarget, steps, generatedAt, prepared); });
+    auto second = std::async(std::launch::async, [&] { return writeStepPdf(secondTarget, steps, generatedAt, prepared); });
+    const auto firstResult  = first.get();
+    const auto secondResult = second.get();
+    ASSERT_TRUE(firstResult.has_value()) << firstResult.error().message;
+    ASSERT_TRUE(secondResult.has_value()) << secondResult.error().message;
+    EXPECT_GT(std::filesystem::file_size(firstTarget), 2048u);
+    EXPECT_GT(std::filesystem::file_size(secondTarget), 2048u);
+    const std::set<std::filesystem::path> expected{firstTarget.filename(), secondTarget.filename()};
+    EXPECT_EQ(directoryEntries(dir), expected) << "并发导出留下了临时文件";
+
+    // 预画图为空时按没有截图处理（占位），不回头去磁盘补读；用另起一步避免与带图 PDF 大小比较混入文字页变化
+    RecordedStep textOnly = oneStep();
+    textOnly.kind        = StepKind::Manual;
+    textOnly.description = QStringLiteral("只有说明");
+    const auto textTarget = tempPath(dir, L"text-only.pdf");
+    const auto textWritten = writeStepPdf(textTarget, {textOnly}, generatedAt);
+    ASSERT_TRUE(textWritten.has_value()) << textWritten.error().message;
+    const auto missingTarget = tempPath(dir, L"missing.pdf");
+    const auto missing = writeStepPdf(missingTarget, {textOnly}, generatedAt, std::vector<QImage>{});
+    ASSERT_TRUE(missing.has_value()) << missing.error().message;
+    EXPECT_EQ(std::filesystem::file_size(missingTarget), std::filesystem::file_size(textTarget));
+    EXPECT_LT(std::filesystem::file_size(missingTarget), std::filesystem::file_size(firstTarget));
 }

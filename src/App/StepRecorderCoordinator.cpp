@@ -82,6 +82,8 @@ namespace GyanisScribe::App
         {
             m_hud->hide();
         }
+        // 批扫可能还在读会话截图：先等它收尾，再删审核窗与清理临时目录
+        m_autoRedactor.reset();
         if (m_review)
         {
             // 直接删而不是 close：析构路径不该再弹放弃确认；临时目录随后由会话收掉

@@ -13,6 +13,7 @@
 #include "Core/Steps/StepTypes.h"
 
 #include <QDateTime>
+#include <QImage>
 
 #include <filesystem>
 #include <functional>
@@ -40,6 +41,29 @@ namespace GyanisScribe::Gui
      *          打印或替换失败时旧文件保持原样、临时文件被清掉，不在盘上留下半份 PDF。
      */
     [[nodiscard]] Base::Expected<void> writeStepPdf(const std::filesystem::path &filePath, const std::vector<Core::RecordedStep> &steps, const QDateTime &generatedAt);
+
+    /**
+     * @brief 在图形界面线程把每一步的截图读出并按最终显示序号画好点击标记
+     * @param steps 按显示顺序排列的步骤
+     * @return 与 steps 一一对应的图像；读不出来的项为空图，导出时按该步没有截图显示占位
+     * @details 标注要用 QPainter 画字，必须在 GUI 线程准备；工作线程只拿这份纯 QImage 快照做缩放与打印。
+     */
+    [[nodiscard]] std::vector<QImage> prepareStepPdfImages(const std::vector<Core::RecordedStep> &steps);
+
+    /**
+     * @brief 用 GUI 线程事先准备好的截图写 PDF；工作线程可直接调用
+     * @param filePath 目标文件，已存在则覆盖；父目录不存在时先创建
+     * @param steps 按显示顺序排列的步骤；编号按位置从 1 起，不看 RecordedStep::index
+     * @param generatedAt 生成时刻，写进标题区
+     * @param preparedImages 与 steps 一一对应，来自 prepareStepPdfImages；缺项或空图按没有截图处理，不读盘也不画字
+     * @return 同 writeStepPdf；排版与打印在调用线程执行，落盘规则和旧目标保护完全一致
+     * @details 在调用线程创建 QPrinter 与 QTextDocument；Qt 6.12 中它们的打印排版不要求 GUI 线程，
+     *          但必须与创建它们的线程同一线程使用，worker 每次导出在自己的线程里创建并销毁。
+     */
+    [[nodiscard]] Base::Expected<void> writeStepPdf(const std::filesystem::path &filePath,
+                                                    const std::vector<Core::RecordedStep> &steps,
+                                                    const QDateTime &generatedAt,
+                                                    const std::vector<QImage> &preparedImages);
 
     /**
      * @brief 与 writeStepPdf 相同，但把真正的打印动作换成注入回调

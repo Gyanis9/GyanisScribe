@@ -1,20 +1,29 @@
 #include "App/StepsAutoRedactor.h"
 
-#include "App/PrivacyCoordinator.h"
 #include "Base/Logger.h"
+#include "Base/Text.h"
 #include "Core/Ocr/IOcrEngine.h"
+#include "Core/Ocr/OcrLanguage.h"
 #include "Core/Privacy/PiiDetector.h"
 #include "Core/Privacy/RedactImage.h"
 #include "Core/Privacy/RedactionGeometry.h"
+#include "Core/Settings/ISettingsStore.h"
+#include "Core/Settings/SettingsKeys.h"
+#include "Platform/IPlatformIntegration.h"
 #include "Plugins/Barcode/BarcodeDecoder.h"
+#include "Plugins/OcrEngines/OcrEngineFactory.h"
 
 #include <QImage>
 #include <QSaveFile>
 #include <QSize>
 #include <QString>
+#include <QtConcurrent/QtConcurrentRun>
+#include <QtCore/qexception.h>
 
 #include <cmath>
+#include <exception>
 #include <format>
+#include <string>
 #include <utility>
 
 namespace GyanisScribe::App
@@ -32,19 +41,117 @@ namespace GyanisScribe::App
             const qreal ratio = std::isfinite(devicePixelRatio) && devicePixelRatio > 0.0 ? devicePixelRatio : 1.0;
             return QSize{qRound(physicalSize.width() / ratio), qRound(physicalSize.height() / ratio)};
         }
+
+        enum class StepRedaction
+        {
+            Unchanged, ///< 读出来了，但没检出敏感信息
+            Redacted,  ///< 命中并已覆写原文件
+            Failed,    ///< 读图、识别、打码或写盘失败，原文件未改
+        };
+
+        /// 后台线程里处理一张：识别、检测、打码与落盘都在这里，只读自己的引擎
+        [[nodiscard]] StepRedaction redactStep(Core::IOcrEngine &engine, const std::filesystem::path &path, const qreal devicePixelRatio, const QString &language)
+        {
+            const QImage image{QString::fromStdWString(path.wstring())};
+            if (image.isNull())
+            {
+                // 零字节或坏掉的 PNG 读出来是空图：记失败就够了，原文件一个字节都不碰
+                Base::Logger::warning(std::format("步骤截图读不出来，原样保留：{}", QString::fromStdWString(path.wstring()).toStdString()));
+                return StepRedaction::Failed;
+            }
+
+            const auto result = engine.recognize(image, language);
+            if (!result)
+            {
+                Base::Logger::warning(std::format("步骤截图检查失败：{}", result.error().message));
+                return StepRedaction::Failed;
+            }
+
+            // 图像本身是物理像素；码框扩边与马赛克块都按逻辑像素算，所以要用截图所在屏的缩放因子折出逻辑尺寸。
+            const QSize           logicalSize = logicalSizeFor(image.size(), devicePixelRatio);
+            std::vector<QRect>    boxes;
+            if (const auto readings = Plugins::readBarcodes(image); readings)
+            {
+                boxes.reserve(readings->size());
+                for (const auto &reading: *readings)
+                {
+                    const QRect box = reading.matrix ? reading.box.normalized().intersected(image.rect())
+                                                     : Core::Privacy::expandBarcodeScanline(reading.box, image.size(), logicalSize);
+                    if (!box.isEmpty())
+                    {
+                        boxes.push_back(box);
+                    }
+                }
+            } else
+            {
+                // 码识别后端不在场不该拖住文本检测：记下原因，命中清单里只是少掉二维码那一路
+                Base::Logger::warning(std::format("步骤截图里的二维码识别已跳过：{}", readings.error().message));
+            }
+
+            const auto items = Core::Privacy::detectPii(*result, boxes, image.size());
+            if (items.empty())
+            {
+                return StepRedaction::Unchanged;
+            }
+
+            std::vector<QRect> physicalBoxes;
+            physicalBoxes.reserve(items.size());
+            for (const auto &item: items)
+            {
+                physicalBoxes.push_back(item.physicalBox);
+            }
+            const auto redacted = Core::Privacy::redactImage(image, physicalBoxes, Core::ToolKind::Mosaic, logicalSize, Core::kMosaicBlockSizes[Core::kDefaultMosaicBlockStep]);
+            if (!redacted)
+            {
+                Base::Logger::warning(std::format("步骤截图打码失败，原样保留：{}", redacted.error().message));
+                return StepRedaction::Failed;
+            }
+
+            // 覆写这一张就是它真正的去向：审核窗随后读的还是同一个路径，用户看到的已经是打过码的那份。
+            // 写临时文件再改名，中途失败时原图仍在。
+            QSaveFile file{QString::fromStdWString(path.wstring())};
+            if (!file.open(QIODevice::WriteOnly) || !redacted->image.save(&file, "PNG") || !file.commit())
+            {
+                Base::Logger::warning(std::format("步骤截图打码后写不回去，原样保留：{}", QString::fromStdWString(path.wstring()).toStdString()));
+                return StepRedaction::Failed;
+            }
+            return StepRedaction::Redacted;
+        }
+
+        /// 默认兜底：与之前经 PrivacyCoordinator 报出的原因一致
+        [[nodiscard]] QString fallbackUnavailableReason()
+        {
+            return Base::uiText("本机没有可用的文字识别后端：请检查设置中的 OCR 模型目录，或重新安装本程序后重试");
+        }
     } // namespace
 
-    StepsAutoRedactor::StepsAutoRedactor(GyanisScribe::Core::ISettingsStore &settings, GyanisScribe::Platform::IPlatformIntegration &integration, QObject *parent) :
+    StepsAutoRedactor::StepsAutoRedactor(Core::ISettingsStore &settings, Platform::IPlatformIntegration &integration, QObject *parent) :
         QObject(parent), m_settings(settings), m_integration(&integration)
     {
+        QObject::connect(&m_watcher, &QFutureWatcher<BatchOutcome>::finished, this, &StepsAutoRedactor::finishBatch);
     }
 
-    StepsAutoRedactor::StepsAutoRedactor(GyanisScribe::Core::ISettingsStore &settings, std::unique_ptr<GyanisScribe::Core::IOcrEngine> engine, QObject *parent) :
-        QObject(parent), m_settings(settings), m_injectedEngine(std::move(engine))
+    StepsAutoRedactor::StepsAutoRedactor(Core::ISettingsStore &settings, std::unique_ptr<Core::IOcrEngine> engine, QObject *parent) :
+        QObject(parent), m_settings(settings), m_engine(std::move(engine))
     {
+        QObject::connect(&m_watcher, &QFutureWatcher<BatchOutcome>::finished, this, &StepsAutoRedactor::finishBatch);
     }
 
-    StepsAutoRedactor::~StepsAutoRedactor() = default;
+    StepsAutoRedactor::~StepsAutoRedactor()
+    {
+        // 先拆回接的线再等：等待期间结果落地的话 finished 会打在正在析构的对象上。
+        // 等完这一批，成员析构才会回收它用着的引擎。
+        QObject::disconnect(&m_watcher, nullptr, this, nullptr);
+        try
+        {
+            m_watcher.waitForFinished();
+        } catch (const QUnhandledException &)
+        {
+            // 失败结果在 finishBatch 里收；析构只负责等它跑完
+        } catch (...)
+        {
+        }
+    }
 
     bool StepsAutoRedactor::isRunning() const noexcept
     {
@@ -58,141 +165,129 @@ namespace GyanisScribe::App
             // 一批没跑完不可能再停一次录制：真发生了就当场收尾，不让调用方永远等那扇开不出来的审核窗
             if (done)
             {
-                done(static_cast<int>(m_images.size()), m_redacted, m_failed);
+                done(m_total, m_redacted, m_failed);
             }
             return;
         }
 
-        m_images      = std::move(images);
-        m_next        = 0;
-        m_redacted    = 0;
-        m_failed      = 0;
-        m_inFlightKey = 0;
-        m_done        = std::move(done);
-
-        if (!m_scanner)
+        m_total    = static_cast<int>(images.size());
+        m_redacted = 0;
+        m_failed   = 0;
+        m_done     = std::move(done);
+        if (images.empty())
         {
-            if (m_injectedEngine)
+            const auto finished = std::move(m_done);
+            m_done              = nullptr;
+            if (finished)
             {
-                m_scanner = std::make_unique<PrivacyCoordinator>(m_settings, std::move(m_injectedEngine));
+                finished(0, 0, 0);
+            }
+            return;
+        }
+
+        if (!m_engine && m_integration != nullptr)
+        {
+            m_engine = Plugins::createOcrEngine(m_settings, *m_integration);
+        }
+        const bool available = m_engine != nullptr && m_engine->isAvailable();
+        std::string unavailable;
+        if (!available)
+        {
+            if (m_engine != nullptr)
+            {
+                const auto reason = m_engine->unavailableReason();
+                unavailable       = reason.isEmpty() ? fallbackUnavailableReason().toStdString() : reason.toStdString();
             } else
             {
-                m_scanner = std::make_unique<PrivacyCoordinator>(m_settings, *m_integration);
+                unavailable = fallbackUnavailableReason().toStdString();
             }
-            // 结果按发出去那张图的 cacheKey 认领：换了一张就说明这条结果不属于手上这一张
-            QObject::connect(m_scanner.get(), &PrivacyCoordinator::scanSucceeded, this,
-                             [this](const QImage &image, const GyanisScribe::Core::OcrResult &result) { handleOne(image, result); });
-            QObject::connect(m_scanner.get(), &PrivacyCoordinator::scanFailed, this,
-                             [this](const GyanisScribe::Base::Error &error)
-                             {
-                                 GyanisScribe::Base::Logger::warning(std::format("步骤截图检查失败：{}", error.message));
-                                 m_inFlightKey = 0;
-                                 ++m_failed;
-                                 startNext();
-                             });
-            // 一张一条「正在检查」会把这批图刷成一片气泡：过程话降级到诊断日志，结果仍由收尾回调交回
-            QObject::connect(m_scanner.get(), &PrivacyCoordinator::messageForUser, this, [](const QString &message, GyanisScribe::Gui::ToastKind)
-                             { GyanisScribe::Base::Logger::log(GyanisScribe::Base::Severity::Debug, message.toStdString()); });
         }
+        const auto language = m_settings.stringValue(Core::kOcrLanguage, QString::fromUtf8(Core::kDefaultOcrLanguage));
 
         m_running = true;
-        startNext();
-    }
-
-    void StepsAutoRedactor::startNext()
-    {
-        if (m_next >= m_images.size())
+        // 引擎与图片的所有权归本对象，析构会等完这一批再回收；工作线程不碰 this。
+        // ponytail: 单飞整批；一批最多两百张小图，不拆并发、不排队
+        m_watcher.setFuture(QtConcurrent::run([engine = m_engine.get(), available, unavailable, images = std::move(images), language]() -> BatchOutcome
         {
-            m_running = false;
-            if (m_done)
+            BatchOutcome outcome;
+            outcome.scanned = static_cast<int>(images.size());
+            for (const auto &entry: images)
             {
-                m_done(static_cast<int>(m_images.size()), m_redacted, m_failed);
-            }
-            return;
-        }
-
-        const auto  &entry = m_images[m_next++];
-        const auto  &path  = entry.path;
-        const QImage image = QImage{QString::fromStdWString(path.wstring())};
-        if (image.isNull())
-        {
-            // 零字节或坏掉的 PNG 读出来是空图：记失败就够了，原文件一个字节都不碰
-            GyanisScribe::Base::Logger::warning(std::format("步骤截图读不出来，原样保留：{}", QString::fromStdWString(path.wstring()).toStdString()));
-            ++m_failed;
-            startNext();
-            return;
-        }
-
-        m_inFlightKey = image.cacheKey();
-        m_scanner->requestScan(image);
-    }
-
-    void StepsAutoRedactor::handleOne(const QImage &image, const GyanisScribe::Core::OcrResult &result)
-    {
-        if (image.cacheKey() != m_inFlightKey)
-        {
-            return; // 不是这一张的结果
-        }
-        m_inFlightKey = 0;
-
-        // 图像本身是物理像素；码框扩边与马赛克块都按逻辑像素算，所以要用截图所在屏的缩放因子折出逻辑尺寸。
-        // 单飞之下最近发出去的那张就是手上这张，它的缩放因子随输入一起记在 m_images[m_next - 1] 里。
-        const QSize           logicalSize = logicalSizeFor(image.size(), m_images[m_next - 1].devicePixelRatio);
-        std::vector<QRect> boxes;
-        if (const auto readings = GyanisScribe::Plugins::readBarcodes(image); readings)
-        {
-            boxes.reserve(readings->size());
-            for (const auto &reading: *readings)
-            {
-                const QRect box = reading.matrix ? reading.box.normalized().intersected(image.rect())
-                                                 : GyanisScribe::Core::Privacy::expandBarcodeScanline(reading.box, image.size(), logicalSize);
-                if (!box.isEmpty())
+                try
                 {
-                    boxes.push_back(box);
+                    if (!available)
+                    {
+                        Base::Logger::warning(std::format("步骤截图检查失败：{}", unavailable));
+                        ++outcome.failed;
+                        continue;
+                    }
+                    const auto redaction = redactStep(*engine, entry.path, entry.devicePixelRatio, language);
+                    if (redaction == StepRedaction::Redacted)
+                    {
+                        ++outcome.redacted;
+                    } else if (redaction == StepRedaction::Failed)
+                    {
+                        ++outcome.failed;
+                    }
+                } catch (const std::exception &failure)
+                {
+                    Base::Logger::warning(std::format("步骤截图检查失败：{}", failure.what()));
+                    ++outcome.failed;
+                } catch (...)
+                {
+                    Base::Logger::warning(std::format("步骤截图检查失败：{}", "unexpected exception"));
+                    ++outcome.failed;
                 }
             }
-        } else
+            return outcome;
+        }));
+    }
+
+    void StepsAutoRedactor::finishBatch()
+    {
+        // future 里如果还带着工作线程的异常，result() 会重抛；界面线程不能让它逃出去
+        m_running = false;
+        try
         {
-            // 码识别后端不在场不该拖住文本检测：记下原因，命中清单里只是少掉二维码那一路
-            GyanisScribe::Base::Logger::warning(std::format("步骤截图里的二维码识别已跳过：{}", readings.error().message));
+            const BatchOutcome outcome = m_watcher.result();
+            m_total                    = outcome.scanned;
+            m_redacted                 = outcome.redacted;
+            m_failed                   = outcome.failed;
+        } catch (const QUnhandledException &wrapped)
+        {
+            std::string detail = "unexpected exception";
+            try
+            {
+                if (wrapped.exception())
+                {
+                    std::rethrow_exception(wrapped.exception());
+                }
+            } catch (const std::exception &failure)
+            {
+                detail = failure.what();
+            } catch (...)
+            {
+            }
+            Base::Logger::warning(std::format("步骤截图检查失败：{}", detail));
+            m_redacted = 0;
+            m_failed   = m_total;
+        } catch (const std::exception &failure)
+        {
+            Base::Logger::warning(std::format("步骤截图检查失败：{}", failure.what()));
+            m_redacted = 0;
+            m_failed   = m_total;
+        } catch (...)
+        {
+            Base::Logger::warning(std::format("步骤截图检查失败：{}", "unexpected exception"));
+            m_redacted = 0;
+            m_failed   = m_total;
         }
 
-        const auto items = GyanisScribe::Core::Privacy::detectPii(result, boxes, image.size());
-        if (items.empty())
+        const auto finished = std::move(m_done);
+        m_done              = nullptr;
+        if (finished)
         {
-            startNext();
-            return;
+            finished(m_total, m_redacted, m_failed);
         }
-
-        std::vector<QRect> physicalBoxes;
-        physicalBoxes.reserve(items.size());
-        for (const auto &item: items)
-        {
-            physicalBoxes.push_back(item.physicalBox);
-        }
-        const auto redacted = GyanisScribe::Core::Privacy::redactImage(image, physicalBoxes, GyanisScribe::Core::ToolKind::Mosaic, logicalSize,
-                                                                       GyanisScribe::Core::kMosaicBlockSizes[GyanisScribe::Core::kDefaultMosaicBlockStep]);
-        if (!redacted)
-        {
-            GyanisScribe::Base::Logger::warning(std::format("步骤截图打码失败，原样保留：{}", redacted.error().message));
-            ++m_failed;
-            startNext();
-            return;
-        }
-
-        // 覆写这一张就是它真正的去向：审核窗随后读的还是同一个路径，用户看到的已经是打过码的那份。
-        // 写临时文件再改名，中途失败时原图仍在。单飞之下最近发出去的那张就是手上这张
-        const auto path = m_images[m_next - 1].path;
-        QSaveFile  file{QString::fromStdWString(path.wstring())};
-        if (!file.open(QIODevice::WriteOnly) || !redacted->image.save(&file, "PNG") || !file.commit())
-        {
-            GyanisScribe::Base::Logger::warning(std::format("步骤截图打码后写不回去，原样保留：{}", QString::fromStdWString(path.wstring()).toStdString()));
-            ++m_failed;
-            startNext();
-            return;
-        }
-
-        ++m_redacted;
-        startNext();
     }
 } // namespace GyanisScribe::App

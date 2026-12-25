@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <future>
 #include <vector>
 
 using namespace GyanisScribe::Core;
@@ -301,4 +302,48 @@ TEST(StepHtmlBuilder, ReportsFileWriteFailures)
     const auto message = QString::fromStdString(written.error().message);
     EXPECT_TRUE(message.contains(QStringLiteral("步骤教程"))) << message.toStdString();
     EXPECT_TRUE(message.contains(QStringLiteral("blocked.html"))) << message.toStdString();
+}
+
+/// GUI 线程先准备带序号标注的截图，工作线程只用这份纯 QImage 生成与写盘，不再读盘或画字
+TEST(StepHtmlBuilder, PreparedImagesBuildOnWorkerThreadWithoutReadingDisk)
+{
+    QTemporaryDir dir;
+    QImage        image{40, 20, QImage::Format_ARGB32_Premultiplied};
+    image.fill(Qt::blue);
+    const auto imagePath = QDir{dir.path()}.filePath(QStringLiteral("shot.png"));
+    ASSERT_TRUE(image.save(imagePath, "PNG"));
+
+    auto step        = textStep(QStringLiteral("第一步"), imagePath);
+    step.kind        = StepKind::Click;
+    step.clickPointInImage = QPoint{10, 10};
+    RecordedStep noImage = textStep(QStringLiteral("第二步"));
+    const std::vector<RecordedStep> steps{step, noImage};
+    const auto generatedAt = QDateTime::currentDateTime();
+
+    const auto prepared = prepareStepHtmlImages(steps);
+    ASSERT_EQ(prepared.size(), 2u);
+    ASSERT_FALSE(prepared[0].isNull());
+    EXPECT_TRUE(prepared[1].isNull());
+    const auto html = buildStepHtml(steps, generatedAt, prepared);
+    EXPECT_EQ(dataUriPayloads(html).size(), 1u);
+    EXPECT_TRUE(html.contains(QStringLiteral("placeholder"))) << "无图步骤应显示占位";
+
+    // 把截图文件删掉再在 worker 线程用预画图重载写盘：成功说明没有读盘，也没有在 worker 重新画标注
+    ASSERT_TRUE(std::filesystem::remove(std::filesystem::path{imagePath.toStdWString()}));
+    const auto path = std::filesystem::path{dir.path().toStdWString()} / L"worker.html";
+    const auto result = std::async(std::launch::async, [&] { return writeStepHtml(path, steps, generatedAt, prepared); }).get();
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    ASSERT_TRUE(std::filesystem::exists(path));
+    {
+        QFile file{QString::fromStdWString(path.wstring())};
+        ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+        EXPECT_TRUE(QString::fromUtf8(file.readAll()).contains(QStringLiteral("data:image/jpeg;base64,")));
+    }
+
+    // 预画图不足时缺项按没有截图处理（占位），不回头去磁盘补读
+    const auto partial = buildStepHtml(steps, generatedAt, std::vector<QImage>{prepared[0]});
+    EXPECT_EQ(dataUriPayloads(partial).size(), 1u);
+    EXPECT_TRUE(partial.contains(QStringLiteral("placeholder")));
+    const auto missing = writeStepHtml(path, steps, generatedAt, std::vector<QImage>{});
+    ASSERT_TRUE(missing.has_value()) << missing.error().message;
 }

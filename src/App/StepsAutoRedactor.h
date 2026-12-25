@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <QFutureWatcher>
 #include <QObject>
 #include <QtGlobal>
 
@@ -34,12 +35,11 @@ namespace GyanisScribe::Platform
 
 namespace GyanisScribe::App
 {
-    class PrivacyCoordinator;
-
     /**
      * @brief 步骤截图的批量打码器
      * @details 逐张识别、命中即用马赛克覆写原文件；没命中的不动，读不出来或写不进去的记失败并保留原图。
-     *          自带的协调器不与画布那条共用，扫描期间它只服务这一批。
+     *          读图、识别、打码与写盘整批都在 Qt 线程池里完成，界面线程只接收最终计数。
+     *          批扫独占自己的识别后端，不与画布那条共用；析构会等当前一批收尾。
      */
     class StepsAutoRedactor : public QObject
     {
@@ -82,7 +82,7 @@ namespace GyanisScribe::App
          * @brief 跑一批
          * @param images 要处理的截图：文件路径与所在屏的缩放因子
          * @param done 全部结束后的回调：扫了几张、打了几张、失败几张
-         * @details 回调可能同步触发（一张都没有、第一张就读不出来，或上一批还没跑完）也可能延后；
+         * @details 回调可能同步触发（一张都没有、上一批还没跑完）也可能延后到后台一批做完；
          *          调用方不要在回调里销毁本对象。上一批没跑完时这一批不排队：当场收尾，
          *          回调里的读数属于正在跑的那一批。
          */
@@ -92,23 +92,26 @@ namespace GyanisScribe::App
         [[nodiscard]] bool isRunning() const noexcept;
 
     private:
-        /// 处理下一张；没有下一张就收尾
-        void startNext();
+        /// 后台一批的最终计数，随 future 交回界面线程
+        struct BatchOutcome
+        {
+            int scanned  = 0; ///< 这一批共有几张
+            int redacted = 0; ///< 打了几张
+            int failed   = 0; ///< 失败几张
+        };
 
-        /// 一张的结果回来了：认码、打码、覆写，再走下一张
-        void handleOne(const QImage &image, const GyanisScribe::Core::OcrResult &result);
+        /// 后台一批做完了：取回计数并收尾
+        void finishBatch();
 
-        GyanisScribe::Core::ISettingsStore                    &m_settings;              ///< 配置来源，不拥有
-        GyanisScribe::Platform::IPlatformIntegration          *m_integration = nullptr; ///< 平台能力来源，不拥有
-        std::unique_ptr<GyanisScribe::Core::IOcrEngine>        m_injectedEngine;        ///< 用例注入的后端
-        std::unique_ptr<GyanisScribe::App::PrivacyCoordinator> m_scanner;               ///< 懒建的协调器
-        std::vector<StepImage>                                 m_images;                ///< 这一批的截图与缩放因子
-        std::size_t                                            m_next     = 0;          ///< 下一张的序号
-        int                                                    m_redacted = 0;          ///< 打了几张
-        int                                                    m_failed   = 0;          ///< 失败几张
-        std::function<void(int, int, int)>                     m_done;                  ///< 收尾回调
-        qint64                                                 m_inFlightKey = 0;       ///< 正在识别的那张图的 cacheKey：结果回来按它认领
-        bool                                                   m_running     = false;   ///< 是否在跑
+        GyanisScribe::Core::ISettingsStore             &m_settings;           ///< 配置来源，不拥有
+        GyanisScribe::Platform::IPlatformIntegration   *m_integration = nullptr; ///< 生产构造的平台能力来源，不拥有
+        std::unique_ptr<GyanisScribe::Core::IOcrEngine> m_engine;           ///< 批扫独占的后端，首次用到时建
+        QFutureWatcher<BatchOutcome>                 m_watcher;             ///< 后台任务的回接点
+        int                                           m_total    = 0;       ///< 这一批共有几张
+        int                                           m_redacted = 0;       ///< 打了几张
+        int                                           m_failed   = 0;       ///< 失败几张
+        std::function<void(int, int, int)>            m_done;               ///< 收尾回调
+        bool                                          m_running  = false;   ///< 是否在跑
     };
 
 } // namespace GyanisScribe::App

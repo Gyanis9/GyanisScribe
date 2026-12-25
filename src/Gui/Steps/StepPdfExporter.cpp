@@ -84,9 +84,10 @@ namespace GyanisScribe::Gui
         }
 
         /// 有图时注册资源并写 img，没有图时给占位
-        [[nodiscard]] QString stepImageBlock(QTextDocument &document, const Core::RecordedStep &step, const int displayNumber)
+        [[nodiscard]] QString stepImageBlock(QTextDocument &document, const Core::RecordedStep &step, const int displayNumber, const QImage *prepared)
         {
-            const QImage annotated = Core::annotatedStepImage(step, displayNumber);
+            // prepared 非空表示调用方已在 GUI 线程备好截图，这里只做纯缩放与资源注册，不再读盘或画字
+            const QImage annotated = prepared != nullptr ? *prepared : Core::annotatedStepImage(step, displayNumber);
             if (!annotated.isNull())
             {
                 QImage printable = annotated;
@@ -112,7 +113,10 @@ namespace GyanisScribe::Gui
         }
 
         /// 按显示顺序拼出整份文档；图片资源同时注册进 document
-        [[nodiscard]] QString buildPdfHtml(QTextDocument &document, const std::vector<Core::RecordedStep> &steps, const QDateTime &generatedAt)
+        [[nodiscard]] QString buildPdfHtml(QTextDocument &document,
+                                           const std::vector<Core::RecordedStep> &steps,
+                                           const QDateTime &generatedAt,
+                                           const std::vector<QImage> *preparedImages)
         {
             const QString tutorialTitle = escapeHtml(Base::uiText("GyanisScribe 步骤教程"));
             const QString generatedText = generatedAt.isValid() ? generatedAt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) : Base::uiText("未知时间");
@@ -134,7 +138,8 @@ namespace GyanisScribe::Gui
                 {
                     html.append(QStringLiteral("<p>%1</p>").arg(meta));
                 }
-                html.append(stepImageBlock(document, step, displayNumber));
+                const QImage *prepared = preparedImages != nullptr && position < preparedImages->size() ? &(*preparedImages)[position] : nullptr;
+                html.append(stepImageBlock(document, step, displayNumber, prepared));
             }
             return html;
         }
@@ -145,7 +150,8 @@ namespace GyanisScribe::Gui
         Base::Expected<void> writeStepPdfImpl(const std::filesystem::path &filePath,
                                               const std::vector<Core::RecordedStep> &steps,
                                               const QDateTime &generatedAt,
-                                              const StepPdfPrintForTesting &print)
+                                              const StepPdfPrintForTesting &print,
+                                              const std::vector<QImage> *preparedImages)
         {
             if (steps.empty())
             {
@@ -181,7 +187,7 @@ namespace GyanisScribe::Gui
                                        QPageLayout::Millimeter);
 
                 QTextDocument document;
-                document.setHtml(buildPdfHtml(document, steps, generatedAt));
+                document.setHtml(buildPdfHtml(document, steps, generatedAt, preparedImages));
                 if (print)
                 {
                     printed = print(printer, document);
@@ -221,7 +227,26 @@ namespace GyanisScribe::Gui
 
     Base::Expected<void> writeStepPdf(const std::filesystem::path &filePath, const std::vector<Core::RecordedStep> &steps, const QDateTime &generatedAt)
     {
-        return writeStepPdfImpl(filePath, steps, generatedAt, StepPdfPrintForTesting{});
+        return writeStepPdfImpl(filePath, steps, generatedAt, StepPdfPrintForTesting{}, nullptr);
+    }
+
+    std::vector<QImage> prepareStepPdfImages(const std::vector<Core::RecordedStep> &steps)
+    {
+        std::vector<QImage> images;
+        images.reserve(steps.size());
+        for (std::size_t position = 0; position < steps.size(); ++position)
+        {
+            images.push_back(Core::annotatedStepImage(steps[position], static_cast<int>(position) + 1));
+        }
+        return images;
+    }
+
+    Base::Expected<void> writeStepPdf(const std::filesystem::path &filePath,
+                                      const std::vector<Core::RecordedStep> &steps,
+                                      const QDateTime &generatedAt,
+                                      const std::vector<QImage> &preparedImages)
+    {
+        return writeStepPdfImpl(filePath, steps, generatedAt, StepPdfPrintForTesting{}, &preparedImages);
     }
 
     Base::Expected<void> writeStepPdfForTesting(const std::filesystem::path &filePath,
@@ -229,7 +254,7 @@ namespace GyanisScribe::Gui
                                                 const QDateTime &generatedAt,
                                                 const StepPdfPrintForTesting &print)
     {
-        return writeStepPdfImpl(filePath, steps, generatedAt, print);
+        return writeStepPdfImpl(filePath, steps, generatedAt, print, nullptr);
     }
 
 } // namespace GyanisScribe::Gui

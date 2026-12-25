@@ -13,6 +13,8 @@
 #include "Core/Steps/StepTypes.h"
 
 #include <QDialog>
+#include <QDateTime>
+#include <QFutureWatcher>
 #include <QHash>
 #include <QIcon>
 #include <QImage>
@@ -22,9 +24,9 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <vector>
 
 class QCloseEvent;
-class QDateTime;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -83,18 +85,22 @@ namespace GyanisScribe::Gui
         void refresh();
 
         /**
-         * @brief 导出单文件 HTML 教程
+         * @brief 在后台导出单文件 HTML 教程，立即返回
          * @param filePath 目标文件
-         * @return 成功返回空载荷，状态行写已导出路径；失败返回原因，状态行写同一句话
+         * @details 先在 GUI 线程快照步骤并准备好带点击标记的 QImage，随后在工作线程内嵌编码并写盘，
+         *          不阻塞界面事件循环。完成时状态行写已导出路径；失败时状态行写失败原因且旧目标保持不变。
+         *          已有导出进行中时忽略本次调用，不会出现两个导出同时运行或同时写文件。
          */
-        [[nodiscard]] Base::Expected<void> exportHtml(const std::filesystem::path &filePath);
+        void exportHtml(const std::filesystem::path &filePath);
 
         /**
-         * @brief 导出 PDF 教程
+         * @brief 在后台导出 PDF 教程，立即返回
          * @param filePath 目标文件
-         * @return 成功返回空载荷，状态行写已导出路径；失败返回原因，状态行写同一句话
+         * @details 先在 GUI 线程快照步骤并准备好带点击标记的 QImage，随后在工作线程排版打印并原子写盘，
+         *          不阻塞界面事件循环。完成时状态行写已导出路径；失败时状态行写失败原因且旧目标保持不变。
+         *          已有导出进行中时忽略本次调用，不会出现两个导出同时运行或同时写文件。
          */
-        [[nodiscard]] Base::Expected<void> exportPdf(const std::filesystem::path &filePath);
+        void exportPdf(const std::filesystem::path &filePath);
 
         /**
          * @brief 取状态行当前文字
@@ -130,6 +136,30 @@ namespace GyanisScribe::Gui
          * @return 与现存步骤缩略图身份对应的缓存条目数
          */
         [[nodiscard]] int iconCacheSizeForTesting() const noexcept;
+
+        /**
+         * @brief 是否有后台导出正在进行（或已完成但结果尚未送回 GUI）
+         */
+        [[nodiscard]] bool isExportingForTesting() const noexcept;
+
+        /**
+         * @brief 等当前后台导出结束，并在调用线程同步结算结果、状态行与按钮状态
+         * @details 供用例与协调器等待后台导出完成；没有进行中的导出时直接返回。
+         *          必须在 GUI 线程调用；本地导出不可取消，等待时间取决于当前排版、编码与写盘。
+         */
+        void waitForExportForTesting();
+
+        /**
+         * @brief 取最近一次已结算导出的结果
+         * @return 成功返回空载荷，失败返回原错误；新导出开始时清空，被放弃或析构打断的导出不结算
+         */
+        [[nodiscard]] std::optional<Base::Expected<void>> lastExportResultForTesting() const;
+
+        /**
+         * @brief 注入后台导出 worker 开头的钩子，仅供用例制造确定性阻塞或异常
+         * @param hook 在自己的 worker 线程、真正写文件前调用；传空函数清除注入
+         */
+        void setExportWorkerHookForTesting(std::function<void()> hook);
 
     signals:
         /**
@@ -179,6 +209,24 @@ namespace GyanisScribe::Gui
         void discardNow();
         /// 设状态行文字
         void setStatus(const QString &text, bool error);
+        /// 导出格式
+        enum class ExportKind
+        {
+            Html,
+            Pdf,
+        };
+        /// 开始后台导出；调用前步骤与标注图已快照好
+        void startExport(ExportKind kind,
+                         const std::filesystem::path &filePath,
+                         std::vector<Core::RecordedStep> steps,
+                         std::vector<QImage> images,
+                         const QDateTime &generatedAt);
+        /// 后台导出结束时在 GUI 线程结算结果、状态与按钮
+        void handleExportFinished();
+        /// 结算一次导出结果：记录结果、更新状态行与按钮
+        void settleExport(const Base::Expected<void> &result);
+        /// 断开回接并等正在进行的导出结束；本地导出不可取消
+        void waitForRunningExport();
 
         Core::StepSession                      &m_session;              ///< 本次记录的会话
         Core::ISettingsStore                   &m_settings;             ///< 配置存储，默认导出目录走它
@@ -189,6 +237,13 @@ namespace GyanisScribe::Gui
 
         QHash<QString, QIcon> m_icons;           ///< 缩略图身份到列表图标的缓存，失效条目在 refresh 淘汰
         int                   m_iconBuildCount = 0; ///< 构建缩略图图标的累计次数，只增不减
+
+        QFutureWatcher<Base::Expected<void>> m_exportWatcher; ///< 后台导出的完成通知
+        bool                                  m_exporting = false; ///< 是否有导出在后台运行或等待结算
+        ExportKind                            m_exportKind = ExportKind::Html; ///< 当前导出格式
+        std::filesystem::path                 m_exportPath; ///< 当前导出目标，用于完成提示
+        std::optional<Base::Expected<void>>   m_lastExportResult; ///< 最近一次已结算的导出结果
+        std::function<void()>                 m_exportWorkerHookForTesting; ///< 用例注入的 worker 开头钩子
 
         QListWidget *m_list        = nullptr; ///< 左侧步骤列表
         QLineEdit   *m_description = nullptr; ///< 当前步骤说明

@@ -13,6 +13,7 @@
 #include "Core/Steps/StepTypes.h"
 
 #include <QDateTime>
+#include <QImage>
 #include <QString>
 
 #include <filesystem>
@@ -39,6 +40,23 @@ namespace GyanisScribe::Core
     [[nodiscard]] QString buildStepHtml(const std::vector<RecordedStep> &steps, const QDateTime &generatedAt);
 
     /**
+     * @brief 在图形界面线程把每一步的截图读出并按最终显示序号画好点击标记
+     * @param steps 按显示顺序排列的步骤
+     * @return 与 steps 一一对应的图像；读不出来的项为空图，导出时按该步没有截图显示占位
+     * @details 标注要用 QPainter 画字，必须在 GUI 线程准备；工作线程只拿这份纯 QImage 快照做缩放与编码。
+     */
+    [[nodiscard]] std::vector<QImage> prepareStepHtmlImages(const std::vector<RecordedStep> &steps);
+
+    /**
+     * @brief 用 GUI 线程事先准备好的截图生成 HTML；工作线程可直接调用
+     * @param steps 按显示顺序排列的步骤
+     * @param generatedAt 生成时刻，写进标题区
+     * @param preparedImages 与 steps 一一对应，来自 prepareStepHtmlImages；缺项或空图按没有截图处理，不读盘也不画字
+     * @return 含内联样式与 data URI 图片的完整文档；steps 为空时返回空串
+     */
+    [[nodiscard]] QString buildStepHtml(const std::vector<RecordedStep> &steps, const QDateTime &generatedAt, const std::vector<QImage> &preparedImages);
+
+    /**
      * @brief 把步骤教程写进 HTML 文件
      * @param filePath 目标文件，已存在则覆盖；父目录不存在时先创建
      * @param steps 按显示顺序排列的步骤
@@ -47,5 +65,15 @@ namespace GyanisScribe::Core
      * @details 写盘走 QSaveFile：先写临时文件再整体换名，中途失败不会留下半份教程。
      */
     [[nodiscard]] Base::Expected<void> writeStepHtml(const std::filesystem::path &filePath, const std::vector<RecordedStep> &steps, const QDateTime &generatedAt);
+
+    /**
+     * @brief 用 GUI 线程事先准备好的截图写 HTML；工作线程可直接调用
+     * @param filePath 目标文件，已存在则覆盖；父目录不存在时先创建
+     * @param steps 按显示顺序排列的步骤
+     * @param generatedAt 生成时刻，写进标题区
+     * @param preparedImages 与 steps 一一对应，来自 prepareStepHtmlImages；缺项或空图按没有截图处理
+     * @return 同 writeStepHtml；本重载不读截图文件，适合在后台线程执行
+     */
+    [[nodiscard]] Base::Expected<void> writeStepHtml(const std::filesystem::path &filePath, const std::vector<RecordedStep> &steps, const QDateTime &generatedAt, const std::vector<QImage> &preparedImages);
 
 } // namespace GyanisScribe::Core

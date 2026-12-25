@@ -32,8 +32,10 @@
 #include <QStringList>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
+#include <exception>
 #include <utility>
 
 namespace GyanisScribe::Gui
@@ -126,7 +128,10 @@ namespace GyanisScribe::Gui
         refresh();
     }
 
-    StepReviewWindow::~StepReviewWindow() = default;
+    StepReviewWindow::~StepReviewWindow()
+    {
+        waitForRunningExport();
+    }
 
     void StepReviewWindow::buildUi()
     {
@@ -417,8 +422,9 @@ namespace GyanisScribe::Gui
         m_delete->setEnabled(index.has_value());
         m_moveUp->setEnabled(index.has_value() && *index > 0);
         m_moveDown->setEnabled(index.has_value() && *index + 1 < m_session.count());
-        m_exportHtml->setEnabled(hasSteps);
-        m_exportPdf->setEnabled(hasSteps);
+        // 后台导出一次只跑一个：运行中禁用两个导出按钮，结束后按步骤数恢复
+        m_exportHtml->setEnabled(hasSteps && !m_exporting);
+        m_exportPdf->setEnabled(hasSteps && !m_exporting);
         m_addManual->setEnabled(m_session.count() < static_cast<std::size_t>(Core::kMaximumSteps));
         m_description->setEnabled(index.has_value());
     }
@@ -570,30 +576,164 @@ namespace GyanisScribe::Gui
         addManualStep();
     }
 
-    Base::Expected<void> StepReviewWindow::exportHtml(const std::filesystem::path &filePath)
+    void StepReviewWindow::exportHtml(const std::filesystem::path &filePath)
     {
-        const auto written = Core::writeStepHtml(filePath, m_session.steps(), QDateTime::currentDateTime());
-        if (!written)
+        if (m_exporting)
         {
-            setStatus(QString::fromStdString(written.error().message), true);
-            return written;
+            return;
         }
-
-        setStatus(Base::uiText("已导出 HTML：%1").arg(Base::Paths::toDisplayText(filePath)), false);
-        return {};
+        // 编辑、删除、调序或放弃会话都发生在 GUI 线程：在这里快照步骤并准备好标注图，
+        // worker 只拿到独立的值对象，不再读取 m_session.steps() 或临时截图目录
+        try
+        {
+            const std::vector<Core::RecordedStep> steps = m_session.steps();
+            const std::vector<QImage>             images = Core::prepareStepHtmlImages(steps);
+            const QDateTime                       generatedAt = QDateTime::currentDateTime();
+            startExport(ExportKind::Html, filePath, steps, images, generatedAt);
+        } catch (const std::exception &error)
+        {
+            m_lastExportResult = std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败") + ": " + error.what()});
+            setStatus(QString::fromStdString(m_lastExportResult->error().message), true);
+        } catch (...)
+        {
+            m_lastExportResult = std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败")});
+            setStatus(QString::fromStdString(m_lastExportResult->error().message), true);
+        }
     }
 
-    Base::Expected<void> StepReviewWindow::exportPdf(const std::filesystem::path &filePath)
+    void StepReviewWindow::exportPdf(const std::filesystem::path &filePath)
     {
-        const auto written = writeStepPdf(filePath, m_session.steps(), QDateTime::currentDateTime());
-        if (!written)
+        if (m_exporting)
         {
-            setStatus(QString::fromStdString(written.error().message), true);
-            return written;
+            return;
         }
+        try
+        {
+            const std::vector<Core::RecordedStep> steps = m_session.steps();
+            const std::vector<QImage>             images = prepareStepPdfImages(steps);
+            const QDateTime                       generatedAt = QDateTime::currentDateTime();
+            startExport(ExportKind::Pdf, filePath, steps, images, generatedAt);
+        } catch (const std::exception &error)
+        {
+            m_lastExportResult = std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败") + ": " + error.what()});
+            setStatus(QString::fromStdString(m_lastExportResult->error().message), true);
+        } catch (...)
+        {
+            m_lastExportResult = std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败")});
+            setStatus(QString::fromStdString(m_lastExportResult->error().message), true);
+        }
+    }
 
-        setStatus(Base::uiText("已导出 PDF：%1").arg(Base::Paths::toDisplayText(filePath)), false);
-        return {};
+    void StepReviewWindow::startExport(const ExportKind kind,
+                                       const std::filesystem::path &filePath,
+                                       std::vector<Core::RecordedStep> steps,
+                                       std::vector<QImage> images,
+                                       const QDateTime &generatedAt)
+    {
+        m_exporting = true;
+        m_exportKind = kind;
+        m_exportPath = filePath;
+        m_lastExportResult.reset();
+        setStatus(Base::uiText("正在导出…"), false);
+        updateActions();
+
+        // 一次只允许一个 watcher 连接：被放弃或析构打断的导出不会再回接本窗，
+        // 正常结束后由 handleExportFinished 再次确认只有当前导出才结算
+        QObject::disconnect(&m_exportWatcher, nullptr, this, nullptr);
+        QObject::connect(&m_exportWatcher, &QFutureWatcher<Base::Expected<void>>::finished, this, &StepReviewWindow::handleExportFinished);
+
+        // worker 只做纯 IO / 编码 / 排版，不碰 QObject、QWidget、QGuiApplication 字体与 Session；
+        // 这里显式捕获 std::exception，避免异常被包进 QFuture 后在 result() 处意外逃逸
+        std::function<void()> hook = m_exportWorkerHookForTesting;
+        m_exportWatcher.setFuture(QtConcurrent::run([kind, filePath, steps = std::move(steps), images = std::move(images), generatedAt, hook = std::move(hook)]() -> Base::Expected<void> {
+            try
+            {
+                if (hook)
+                {
+                    hook();
+                }
+                if (kind == ExportKind::Html)
+                {
+                    return Core::writeStepHtml(filePath, steps, generatedAt, images);
+                }
+                return writeStepPdf(filePath, steps, generatedAt, images);
+            } catch (const std::exception &error)
+            {
+                return std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败") + ": " + error.what()});
+            } catch (...)
+            {
+                return std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("写入失败")});
+            }
+        }));
+    }
+
+    void StepReviewWindow::handleExportFinished()
+    {
+        // 等待结算会先断连再同步收尾，但已投递的旧 finished 事件仍可能在之后才送达；
+        // 若那时新导出已开始，watcher 尚未结束，直接忽略，避免拿旧通知去结算新导出
+        if (!m_exporting || !m_exportWatcher.isFinished())
+        {
+            return;
+        }
+        settleExport(m_exportWatcher.result());
+    }
+
+    void StepReviewWindow::settleExport(const Base::Expected<void> &result)
+    {
+        m_exporting = false;
+        m_lastExportResult = result;
+        if (!result)
+        {
+            setStatus(QString::fromStdString(result.error().message), true);
+            updateActions();
+            return;
+        }
+        if (m_exportKind == ExportKind::Html)
+        {
+            setStatus(Base::uiText("已导出 HTML：%1").arg(Base::Paths::toDisplayText(m_exportPath)), false);
+        }
+        else
+        {
+            setStatus(Base::uiText("已导出 PDF：%1").arg(Base::Paths::toDisplayText(m_exportPath)), false);
+        }
+        updateActions();
+    }
+
+    bool StepReviewWindow::isExportingForTesting() const noexcept
+    {
+        return m_exporting;
+    }
+
+    std::optional<Base::Expected<void>> StepReviewWindow::lastExportResultForTesting() const
+    {
+        return m_lastExportResult;
+    }
+
+    void StepReviewWindow::setExportWorkerHookForTesting(std::function<void()> hook)
+    {
+        m_exportWorkerHookForTesting = std::move(hook);
+    }
+
+    void StepReviewWindow::waitForRunningExport()
+    {
+        // 先断开回接，不再让已结束导出向本窗投递调用；本地导出不可取消，只能等它的纯 IO 与排版走完
+        QObject::disconnect(&m_exportWatcher, nullptr, this, nullptr);
+        if (!m_exporting && !m_exportWatcher.isRunning())
+        {
+            return;
+        }
+        m_exportWatcher.waitForFinished();
+        // 等待期间 worker 可能刚要投递调用：断连会清掉投递，再结算一次结果让状态与按钮保持一致
+        if (m_exporting)
+        {
+            const Base::Expected<void> result = m_exportWatcher.result();
+            settleExport(result);
+        }
+    }
+
+    void StepReviewWindow::waitForExportForTesting()
+    {
+        waitForRunningExport();
     }
 
     void StepReviewWindow::chooseAndExportHtml()
@@ -663,6 +803,9 @@ namespace GyanisScribe::Gui
 
     void StepReviewWindow::discardNow()
     {
+        // 放弃确认之后可能还有导出在读会话截图：等它走完再删临时目录，不留下悬空读取；
+        // 这里先断开回接，导出结果不再改放弃后的状态行
+        waitForRunningExport();
         m_session.cleanup();
         emit discardConfirmed();
         accept();

@@ -477,6 +477,51 @@ TEST(RecordingSessionCase, CountdownHoldsFramesThenStoresTheFirstOne)
     EXPECT_EQ(sink.indices[0], 0);
 }
 
+TEST(RecordingSessionCase, NeedsFrameFollowsCountdownPauseAndClockWithoutMutating)
+{
+    RecordingSink    sink;
+    auto             config = baselineConfig();
+    RecordingSession session{config, sink, 1000, 1};
+
+    EXPECT_FALSE(session.needsFrame(1999));
+    EXPECT_TRUE(session.needsFrame(2000));
+    EXPECT_EQ(session.state(), RecordingState::Countdown) << "只判断要不要抓屏不该让倒计时提前结束";
+    EXPECT_TRUE(sink.indices.empty());
+    EXPECT_FALSE(session.tick(1999, frameOf()).frameStored);
+    EXPECT_TRUE(session.needsFrame(2000));
+    ASSERT_TRUE(session.tick(2000, frameOf()).frameStored) << "到点的首帧必须交给会话";
+    EXPECT_FALSE(session.needsFrame(2000)) << "首帧已经落下，下一格还没到";
+    EXPECT_FALSE(session.needsFrame(2099));
+    EXPECT_TRUE(session.needsFrame(2100));
+    EXPECT_TRUE(session.needsFrame(2100)) << "没有 tick 消耗节拍，连续判断必须给出同一答案";
+    ASSERT_TRUE(session.tick(2100, frameOf()).frameStored);
+    EXPECT_FALSE(session.needsFrame(2199));
+    EXPECT_TRUE(session.needsFrame(2200));
+    session.pause(2250);
+    EXPECT_FALSE(session.needsFrame(2250));
+    EXPECT_FALSE(session.needsFrame(100000)) << "暂停时不该抓屏";
+    session.resume(5000);
+    EXPECT_TRUE(session.needsFrame(5000)) << "恢复后的第一格已到期";
+    ASSERT_TRUE(session.tick(5000, frameOf()).frameStored);
+    EXPECT_FALSE(session.needsFrame(5000));
+    EXPECT_TRUE(session.needsFrame(5500));
+    ASSERT_TRUE(session.finish(5500).has_value());
+    EXPECT_FALSE(session.needsFrame(100000)) << "已收尾的会话不该继续取屏";
+}
+
+TEST(RecordingSessionCase, NeedsFrameStaysFalseAfterSinkFailure)
+{
+    RecordingSink sink;
+    sink.failAt      = 0;
+    auto             config = baselineConfig();
+    RecordingSession session{config, sink, 0, 0};
+
+    EXPECT_TRUE(session.needsFrame(0));
+    EXPECT_EQ(session.tick(0, frameOf()).state, RecordingState::Failed);
+    EXPECT_FALSE(session.needsFrame(0));
+    EXPECT_FALSE(session.needsFrame(1000));
+}
+
 /**
  * @brief 钉住暂停：不写帧、不计时长，恢复后接原节拍
  * @details 用「虚拟时间」实现，判据是暂停 5 秒后恢复，第一帧仍然出现在恢复后的一格内，
@@ -1148,4 +1193,3 @@ TEST(AudioTimeline, RejectsBadSegmentsAndLeavesNoOutputBehind)
     std::error_code ignored;
     std::filesystem::remove_all(dir, ignored);
 }
-

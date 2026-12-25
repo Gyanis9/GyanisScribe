@@ -513,18 +513,24 @@ namespace GyanisScribe::Plugins
 
         const auto stateBefore = m_session->state();
         const auto now         = m_clock.elapsed();
-        const auto frame = grabFrame();
-        if (!frame)
+        QImage frame;
+        // 倒计时与暂停期间不取屏：没有帧要写，取回来的像素只会扔掉
+        if (m_session->needsFrame(now))
         {
-            // 抓不到帧通常是屏幕没了：这种情况直接收，别录一份一直空转的成品
-            const auto reason = frame.error().message;
-            Base::Logger::error(std::format("录屏抓帧失败，这一轮中止：{}", reason));
-            abortRound();
-            emit failed(QString::fromUtf8(reason.c_str()));
-            return;
+            const auto grabbed = grabFrame();
+            if (!grabbed)
+            {
+                // 抓不到帧通常是屏幕没了：这种情况直接收，别录一份一直空转的成品
+                const auto reason = grabbed.error().message;
+                Base::Logger::error(std::format("录屏抓帧失败，这一轮中止：{}", reason));
+                abortRound();
+                emit failed(QString::fromUtf8(reason.c_str()));
+                return;
+            }
+            frame = grabbed->image;
         }
 
-        const auto tick = m_session->tick(now, frame->image);
+        const auto tick = m_session->tick(now, frame);
         // 倒计时结束这一跳画面才开始落帧，取声也只在此时才起：倒计时里进程与声卡都不该被占用
         if (stateBefore == Core::RecordingState::Countdown && tick.state == Core::RecordingState::Recording && m_audioRequested)
         {
@@ -546,7 +552,7 @@ namespace GyanisScribe::Plugins
             // 从配置里的录屏区反推会在整屏与窗口两种模式上推出 0×0
             if (m_frameSize.isEmpty())
             {
-                m_frameSize = frame->image.size();
+                m_frameSize = frame.size();
             }
             emit frameStored(m_session->storedFrames() - 1);
         }

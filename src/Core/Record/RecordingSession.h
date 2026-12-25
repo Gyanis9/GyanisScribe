@@ -70,6 +70,14 @@ namespace GyanisScribe::Core
         [[nodiscard]] SessionTick tick(qint64 nowMs, const QImage &frame);
 
         /**
+         * @brief 这一跳是否需要外部提供画面
+         * @param nowMs 当前时刻，单调时钟毫秒
+         * @return 与下一跳真正需要落帧的时机一致；不推进节拍，也不改变状态
+         * @note 暂停、倒计时未到点和已收尾时调用方无需抓屏；tick 仍须照常推进状态与时长
+         */
+        [[nodiscard]] bool needsFrame(qint64 nowMs) const noexcept;
+
+        /**
          * @brief 暂停：之后的 tick 都不写帧，也不计入录制时长
          * @param nowMs 暂停时刻
          * @note 只有 Recording 状态下才生效，其它状态调用是空操作

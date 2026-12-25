@@ -766,6 +766,37 @@ namespace
         ASSERT_TRUE(static_cast<bool>(service.cancel()));
     }
 
+    /// 倒计时无帧可取时不应抓屏；到点的首帧抓一次，进入录制后继续按节拍抓屏
+    TEST_F(RecordingServiceFixture, CountdownDoesNotGrabFramesBeforeTheFirstDueFrame)
+    {
+        CountingCaptureSource   source;
+        const auto              encoder = std::make_shared<GatedRecordingEncoder>();
+        StubPlatformIntegration platform;
+        int                     grabAtFirstFrame = 0;
+        int                     stored           = 0;
+        RecordingService        service{source, encoder, platform};
+        const auto              connection = QObject::connect(&service, &RecordingService::frameStored,
+                                                              [&](int)
+                                                              {
+                                                                  if (stored++ == 0)
+                                                                  {
+                                                                      grabAtFirstFrame = source.grabCount();
+                                                                  }
+                                                              });
+
+        ASSERT_TRUE(static_cast<bool>(service.start(serviceConfig(OutputFormat::Mp4, false), 1)));
+        ASSERT_EQ(service.state(), RecordingState::Countdown);
+        EXPECT_EQ(source.grabCount(), 0) << "只开始倒计时，还没到取帧时机";
+        ASSERT_TRUE(spinUntil([&] { return stored >= 1; })) << "倒计时结束后首帧没有落下";
+        EXPECT_EQ(grabAtFirstFrame, 1) << "倒计时期间取过屏，或首帧前有重复抓取";
+        EXPECT_EQ(service.state(), RecordingState::Recording);
+        ASSERT_TRUE(spinFramesIn(service)) << "进入录制档后没有继续按节拍落帧";
+        EXPECT_GT(source.grabCount(), 1);
+
+        QObject::disconnect(connection);
+        ASSERT_TRUE(static_cast<bool>(service.cancel()));
+    }
+
     /**
      * @brief 钉住连按两次暂停、再连按两次恢复之后仍在录制，而且表是转着的
      * @details 第二次 pause 是空操作，第二次 resume 也只该把表重新排一次；两次恢复之后

@@ -25,6 +25,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #include <gtest/gtest.h>
 
@@ -35,11 +36,16 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -65,6 +71,19 @@ namespace
     QRect hitBox()
     {
         return QRect{10, 10, 120, 20};
+    }
+
+    /// 假引擎对任意正常图给出的那一行手机号
+    OcrResult phoneResult()
+    {
+        OcrLine line;
+        line.boundingBox = hitBox();
+        line.words       = {OcrWord{QStringLiteral("13800138000"), hitBox()}};
+
+        OcrResult result;
+        result.language = QStringLiteral("zh-Hans");
+        result.lines    = {line};
+        return result;
     }
 
     /**
@@ -125,17 +144,148 @@ namespace
                 return std::unexpected(Error{ErrorCode::InvalidArgument, "交进来的图是空图"});
             }
 
-            OcrLine line;
-            line.boundingBox = hitBox();
-            line.words       = {OcrWord{QStringLiteral("13800138000"), hitBox()}};
-
-            OcrResult result;
-            result.language = QStringLiteral("zh-Hans");
-            result.lines    = {line};
-            return result;
+            return phoneResult();
         }
 
         int calls = 0; ///< 进入识别体的次数
+    };
+
+    /// 让假引擎停在识别中，并记录它跑在哪个线程
+    struct RecognitionGate
+    {
+        std::mutex              mutex;
+        std::condition_variable changed;
+        bool                    entered         = false; ///< 已经进入识别体
+        bool                    released        = false; ///< 允许识别返回
+        bool                    throwOnRelease  = false; ///< 放行后抛异常，验证逐张兜底
+        int                     calls           = 0;     ///< 进入识别体的次数
+        std::thread::id         workerThread;            ///< 进入识别体的线程
+
+        /// 从工作线程进入：记下已进入，然后等放行
+        void enter()
+        {
+            std::unique_lock lock{mutex};
+            ++calls;
+            workerThread = std::this_thread::get_id();
+            entered      = true;
+            changed.notify_all();
+            changed.wait(lock, [this] { return released; });
+        }
+
+        /// 放行所有等待的识别
+        void release()
+        {
+            {
+                const std::lock_guard lock{mutex};
+                released = true;
+            }
+            changed.notify_all();
+        }
+
+        [[nodiscard]] bool hasEntered()
+        {
+            const std::lock_guard lock{mutex};
+            return entered;
+        }
+
+        [[nodiscard]] int callCount()
+        {
+            const std::lock_guard lock{mutex};
+            return calls;
+        }
+    };
+
+    /**
+     * @brief 停在识别里的假引擎：返回值与 PhoneEngine 相同，另可放行后抛异常
+     */
+    class GatedEngine final : public IOcrEngine
+    {
+    public:
+        explicit GatedEngine(std::shared_ptr<RecognitionGate> gate) : m_gate(std::move(gate))
+        {
+        }
+
+        [[nodiscard]] QString name() const override
+        {
+            return QStringLiteral("闸门替身");
+        }
+
+        [[nodiscard]] bool isAvailable() const override
+        {
+            return true;
+        }
+
+        [[nodiscard]] QString unavailableReason() const override
+        {
+            return {};
+        }
+
+        [[nodiscard]] QStringList supportedLanguages() const override
+        {
+            return {QStringLiteral("zh-Hans")};
+        }
+
+        [[nodiscard]] Expected<OcrResult> recognize(const QImage &image, const QString &) override
+        {
+            if (image.isNull())
+            {
+                return std::unexpected(Error{ErrorCode::InvalidArgument, "交进来的图是空图"});
+            }
+            m_gate->enter();
+            if (m_gate->throwOnRelease)
+            {
+                throw std::runtime_error("识别后端突然抛错");
+            }
+            return phoneResult();
+        }
+
+    private:
+        std::shared_ptr<RecognitionGate> m_gate; ///< 用例用来卡住与放行
+    };
+
+    /**
+     * @brief 总是自报不可用的假引擎：批扫不该拿图去调它
+     */
+    class UnavailableEngine final : public IOcrEngine
+    {
+    public:
+        [[nodiscard]] QString name() const override
+        {
+            return QStringLiteral("不可用替身");
+        }
+
+        [[nodiscard]] bool isAvailable() const override
+        {
+            return false;
+        }
+
+        [[nodiscard]] QString unavailableReason() const override
+        {
+            return QStringLiteral("识别模型不在");
+        }
+
+        [[nodiscard]] QStringList supportedLanguages() const override
+        {
+            return {};
+        }
+
+        [[nodiscard]] Expected<OcrResult> recognize(const QImage &, const QString &) override
+        {
+            ++calls;
+            return std::unexpected(Error{ErrorCode::DependencyMissing, "不该被调用"});
+        }
+
+        int calls = 0; ///< 不应该有任何一次
+    };
+
+    /// 作用域内保证放行，断言失败早退也不会把工作线程留在闸门里
+    struct GateReleaseGuard
+    {
+        std::shared_ptr<RecognitionGate> gate;
+        ~GateReleaseGuard()
+        {
+            gate->release();
+        }
     };
 
     std::unique_ptr<QApplication> application;
@@ -355,6 +505,190 @@ TEST_F(StepsAutoRedactorFixture, FinishesTheSecondRunImmediately)
     ASSERT_TRUE(waitUntil([&] { return finished; })) << "第一批没有收尾";
     EXPECT_EQ(redacted, 2) << "第一批的图不该被第二批顶掉";
     EXPECT_FALSE(redactor.isRunning());
+}
+
+/// 识别在后台跑时界面事件照常处理；这一批没收尾前再来一批仍当场收尾，读数属于第一批
+TEST_F(StepsAutoRedactorFixture, RecognitionLeavesGuiResponsiveAndSecondRunKeepsFirstBatchCounts)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+
+    const auto root = std::filesystem::path{directory.path().toStdWString()};
+    const auto shot = root / "step-background.png";
+    ASSERT_TRUE(writeGradientPng(shot, QSize{240, 160}));
+    const std::vector<char> before = readBytes(shot);
+
+    const auto gate = std::make_shared<RecognitionGate>();
+    GateReleaseGuard releaseGuard{gate};
+    auto             engine = std::make_unique<GatedEngine>(gate);
+    auto            *fake   = engine.get();
+    StepsAutoRedactor redactor{*m_settings, std::move(engine)};
+
+    int  scanned  = 0;
+    int  redacted = 0;
+    int  failed   = 0;
+    bool finished = false;
+    redactor.run({StepsAutoRedactor::StepImage{shot, 1.0}},
+                 [&](const int scannedCount, const int redactedCount, const int failedCount)
+                 {
+                     scanned  = scannedCount;
+                     redacted = redactedCount;
+                     failed   = failedCount;
+                     finished = true;
+                 });
+    ASSERT_TRUE(redactor.isRunning());
+    ASSERT_TRUE(waitUntil([&] { return gate->hasEntered(); })) << "后台没有进入识别";
+    EXPECT_NE(gate->workerThread, std::this_thread::get_id()) << "识别应当在非界面线程跑";
+
+    // 工作线程还卡在识别里，界面线程必须还能把事件循环转起来
+    bool guiTimerFired = false;
+    QTimer::singleShot(0, [&] { guiTimerFired = true; });
+    EXPECT_TRUE(waitUntil([&] { return guiTimerFired; })) << "识别期间界面事件被堵住";
+
+    int  busyScanned  = -1;
+    int  busyRedacted = -1;
+    int  busyFailed   = -1;
+    bool busyFinished = false;
+    redactor.run({StepsAutoRedactor::StepImage{root / "not-read.png", 1.0}},
+                 [&](const int scannedCount, const int redactedCount, const int failedCount)
+                 {
+                     busyScanned  = scannedCount;
+                     busyRedacted = redactedCount;
+                     busyFailed   = failedCount;
+                     busyFinished = true;
+                 });
+    EXPECT_TRUE(busyFinished) << "上一批没跑完时应当当场收尾";
+    EXPECT_EQ(busyScanned, 1) << "读数应当属于正在跑的第一批";
+    EXPECT_EQ(busyRedacted, 0);
+    EXPECT_EQ(busyFailed, 0);
+    EXPECT_TRUE(redactor.isRunning());
+    EXPECT_FALSE(finished) << "放行之前第一批不该被第二批顶掉";
+    EXPECT_EQ(readBytes(shot), before) << "识别还没回来不该覆写原图";
+
+    gate->release();
+    ASSERT_TRUE(waitUntil([&] { return finished; })) << "放行后第一批没有收尾";
+    EXPECT_FALSE(redactor.isRunning());
+    EXPECT_EQ(scanned, 1);
+    EXPECT_EQ(redacted, 1);
+    EXPECT_EQ(failed, 0);
+    EXPECT_EQ(gate->callCount(), 1) << "第二批不排队，不该再调用识别";
+    EXPECT_EQ(fake->name(), QStringLiteral("闸门替身"));
+    EXPECT_TRUE(readBytes(shot) != before) << "识别回来后第一批应当打码覆写";
+}
+
+/// 单张识别抛异常只记这一张失败，后面的图照做，原图保留
+TEST_F(StepsAutoRedactorFixture, EngineExceptionCountsEachImageAsFailedWithoutBlockingTheRest)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+
+    const auto root   = std::filesystem::path{directory.path().toStdWString()};
+    const auto first  = root / "step-throw-1.png";
+    const auto second = root / "step-throw-2.png";
+    ASSERT_TRUE(writeGradientPng(first, QSize{240, 160}));
+    ASSERT_TRUE(writeGradientPng(second, QSize{240, 160}));
+    const std::vector<char> beforeFirst  = readBytes(first);
+    const std::vector<char> beforeSecond = readBytes(second);
+
+    const auto gate = std::make_shared<RecognitionGate>();
+    gate->throwOnRelease = true;
+    auto              engine = std::make_unique<GatedEngine>(gate);
+    StepsAutoRedactor redactor{*m_settings, std::move(engine)};
+
+    int  scanned  = 0;
+    int  redacted = 0;
+    int  failed   = 0;
+    bool finished = false;
+    redactor.run({StepsAutoRedactor::StepImage{first, 1.0}, StepsAutoRedactor::StepImage{second, 1.0}},
+                 [&](const int scannedCount, const int redactedCount, const int failedCount)
+                 {
+                     scanned  = scannedCount;
+                     redacted = redactedCount;
+                     failed   = failedCount;
+                     finished = true;
+                 });
+    ASSERT_TRUE(waitUntil([&] { return gate->hasEntered(); }));
+    gate->release();
+    ASSERT_TRUE(waitUntil([&] { return finished; })) << "一张抛异常不该让整批停在后台";
+    EXPECT_FALSE(redactor.isRunning());
+    EXPECT_EQ(scanned, 2);
+    EXPECT_EQ(redacted, 0);
+    EXPECT_EQ(failed, 2);
+    EXPECT_EQ(gate->callCount(), 2) << "第一张抛异常后第二张仍应当送识别";
+    EXPECT_EQ(readBytes(first), beforeFirst) << "抛异常的图应当原样保留";
+    EXPECT_EQ(readBytes(second), beforeSecond) << "抛异常的图应当原样保留";
+}
+
+/// 后端自报不可用：每张都记失败、不调识别、不改图（与原来经隐私协调器时同一口径）
+TEST_F(StepsAutoRedactorFixture, UnavailableEngineFailsEveryImageWithoutRecognizing)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+
+    const auto root   = std::filesystem::path{directory.path().toStdWString()};
+    const auto first  = root / "step-unavailable-1.png";
+    const auto second = root / "step-unavailable-2.png";
+    ASSERT_TRUE(writeGradientPng(first, QSize{240, 160}));
+    ASSERT_TRUE(writeGradientPng(second, QSize{240, 160}));
+    const std::vector<char> beforeFirst  = readBytes(first);
+    const std::vector<char> beforeSecond = readBytes(second);
+
+    auto              engine = std::make_unique<UnavailableEngine>();
+    auto             *fake   = engine.get();
+    StepsAutoRedactor redactor{*m_settings, std::move(engine)};
+
+    int  scanned  = 0;
+    int  redacted = 0;
+    int  failed   = 0;
+    bool finished = false;
+    redactor.run({StepsAutoRedactor::StepImage{first, 1.0}, StepsAutoRedactor::StepImage{second, 1.0}},
+                 [&](const int scannedCount, const int redactedCount, const int failedCount)
+                 {
+                     scanned  = scannedCount;
+                     redacted = redactedCount;
+                     failed   = failedCount;
+                     finished = true;
+                 });
+    ASSERT_TRUE(waitUntil([&] { return finished; })) << "一批没有收尾";
+    EXPECT_FALSE(redactor.isRunning());
+    EXPECT_EQ(scanned, 2);
+    EXPECT_EQ(redacted, 0);
+    EXPECT_EQ(failed, 2);
+    EXPECT_EQ(fake->calls, 0) << "不可用的后端不该被调用";
+    EXPECT_EQ(readBytes(first), beforeFirst);
+    EXPECT_EQ(readBytes(second), beforeSecond);
+}
+
+/// 识别还没回来时销毁批扫器：析构等后台做完，已经拆线不再回调调用方
+TEST_F(StepsAutoRedactorFixture, DestroyingWhileRecognizingWaitsAndDoesNotDeliver)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+
+    const auto root = std::filesystem::path{directory.path().toStdWString()};
+    const auto shot = root / "step-teardown.png";
+    ASSERT_TRUE(writeGradientPng(shot, QSize{240, 160}));
+
+    const auto gate = std::make_shared<RecognitionGate>();
+    GateReleaseGuard releaseGuard{gate};
+    auto             engine   = std::make_unique<GatedEngine>(gate);
+    auto             redactor = std::make_unique<StepsAutoRedactor>(*m_settings, std::move(engine));
+    bool             finished = false;
+    redactor->run({StepsAutoRedactor::StepImage{shot, 1.0}},
+                  [&](const int, const int, const int) { finished = true; });
+    ASSERT_TRUE(waitUntil([&] { return gate->hasEntered(); }));
+
+    // 析构会阻塞等这批收尾，所以必须由另一条线程放行；稍等一会确保析构已经开始等
+    std::thread releaser{[gate]
+                         {
+                             std::this_thread::sleep_for(std::chrono::milliseconds{100});
+                             gate->release();
+                         }};
+    redactor.reset();
+    releaser.join();
+    EXPECT_EQ(gate->callCount(), 1) << "析构应当等这一张识别返回后才继续";
+    EXPECT_TRUE(gate->hasEntered());
+    EXPECT_FALSE(finished) << "对象已开始析构，旧的收尾回调不该再触发";
 }
 
 /// 2 倍屏的步骤截图按物理像素存，马赛克框与块边长要按逻辑像素折算后再画回物理像素

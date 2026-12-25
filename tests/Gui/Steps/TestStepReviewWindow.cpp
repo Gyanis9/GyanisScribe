@@ -25,12 +25,20 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <format>
+#include <fstream>
+#include <future>
+#include <iterator>
 #include <memory>
+#include <stdexcept>
+#include <thread>
 
 using GyanisScribe::Base::Error;
 using GyanisScribe::Base::ErrorCode;
@@ -286,15 +294,23 @@ TEST_F(StepReviewWindow, ExportsHtmlAndPdf)
     auto window = makeWindow();
 
     const auto htmlPath = std::filesystem::path{m_root->path().toStdWString()} / L"tutorial.html";
-    const auto html     = window->exportHtml(htmlPath);
-    ASSERT_TRUE(html.has_value()) << html.error().message;
+    window->exportHtml(htmlPath);
+    window->waitForExportForTesting();
+    EXPECT_FALSE(window->isExportingForTesting());
+    const auto html = window->lastExportResultForTesting();
+    ASSERT_TRUE(html.has_value());
+    ASSERT_TRUE(html->has_value()) << html->error().message;
     ASSERT_TRUE(std::filesystem::exists(htmlPath));
     EXPECT_GT(std::filesystem::file_size(htmlPath), 0u);
     EXPECT_TRUE(window->statusText().contains(QStringLiteral("HTML"))) << window->statusText().toStdString();
 
     const auto pdfPath = std::filesystem::path{m_root->path().toStdWString()} / L"tutorial.pdf";
-    const auto pdf     = window->exportPdf(pdfPath);
-    ASSERT_TRUE(pdf.has_value()) << pdf.error().message;
+    window->exportPdf(pdfPath);
+    window->waitForExportForTesting();
+    EXPECT_FALSE(window->isExportingForTesting());
+    const auto pdf = window->lastExportResultForTesting();
+    ASSERT_TRUE(pdf.has_value());
+    ASSERT_TRUE(pdf->has_value()) << pdf->error().message;
     ASSERT_TRUE(std::filesystem::exists(pdfPath));
     EXPECT_GT(std::filesystem::file_size(pdfPath), 2048u);
     EXPECT_TRUE(window->statusText().contains(QStringLiteral("PDF"))) << window->statusText().toStdString();
@@ -544,11 +560,177 @@ TEST_F(StepReviewWindow, ExportRejectsEmptySession)
     auto       window = makeWindow();
     const auto path   = std::filesystem::path{m_root->path().toStdWString()} / L"empty.pdf";
 
-    const auto exported = window->exportPdf(path);
-    ASSERT_FALSE(exported.has_value());
-    EXPECT_FALSE(exported.error().message.empty());
+    window->exportPdf(path);
+    window->waitForExportForTesting();
+    const auto exported = window->lastExportResultForTesting();
+    ASSERT_TRUE(exported.has_value());
+    ASSERT_FALSE(exported->has_value());
+    EXPECT_FALSE(exported->error().message.empty());
     EXPECT_FALSE(std::filesystem::exists(path));
     EXPECT_FALSE(window->statusText().isEmpty());
+}
+
+/// 导出在后台线程执行，不阻塞 GUI：运行中第二个导出被忽略，按钮禁用，结束后恢复
+TEST_F(StepReviewWindow, ExportsOnWorkerThreadAndRejectsConcurrentExport)
+{
+    appendStep(QStringLiteral("第一步"));
+    auto window = makeWindow();
+
+    std::promise<void>    startedPromise;
+    auto                  started = startedPromise.get_future();
+    std::promise<void>    gatePromise;
+    std::shared_future<void> gate = gatePromise.get_future().share();
+    QThread *workerThread = nullptr;
+    window->setExportWorkerHookForTesting([&]() {
+        workerThread = QThread::currentThread();
+        startedPromise.set_value();
+        gate.wait();
+    });
+
+    auto *exportHtmlButton = window->findChild<QPushButton *>(QStringLiteral("stepExportHtml"));
+    auto *exportPdfButton  = window->findChild<QPushButton *>(QStringLiteral("stepExportPdf"));
+    ASSERT_NE(exportHtmlButton, nullptr);
+    ASSERT_NE(exportPdfButton, nullptr);
+
+    const auto htmlPath = std::filesystem::path{m_root->path().toStdWString()} / L"worker.html";
+    const auto pdfPath  = std::filesystem::path{m_root->path().toStdWString()} / L"ignored.pdf";
+    window->exportHtml(htmlPath);
+    ASSERT_TRUE(window->isExportingForTesting());
+    EXPECT_FALSE(exportHtmlButton->isEnabled());
+    EXPECT_FALSE(exportPdfButton->isEnabled());
+    EXPECT_EQ(started.wait_for(std::chrono::seconds(5)), std::future_status::ready) << "后台导出没有启动";
+    EXPECT_NE(workerThread, QThread::currentThread()) << "导出不应在 GUI 线程执行";
+    EXPECT_NE(workerThread, nullptr);
+    EXPECT_FALSE(window->statusText().contains(QStringLiteral("已导出"))) << "导出尚未放行，状态行不该已写成功";
+
+    // 上一次导出仍在进行：再次调用必须直接忽略，不能覆盖状态或并发写第二个文件
+    const auto statusBefore = window->statusText();
+    window->exportPdf(pdfPath);
+    EXPECT_TRUE(window->isExportingForTesting());
+    EXPECT_EQ(window->statusText(), statusBefore);
+
+    gatePromise.set_value();
+    window->waitForExportForTesting();
+    EXPECT_FALSE(window->isExportingForTesting());
+    EXPECT_TRUE(exportHtmlButton->isEnabled());
+    EXPECT_TRUE(exportPdfButton->isEnabled());
+    ASSERT_TRUE(window->lastExportResultForTesting().has_value());
+    ASSERT_TRUE(window->lastExportResultForTesting()->has_value()) << window->lastExportResultForTesting()->error().message;
+    EXPECT_TRUE(std::filesystem::exists(htmlPath));
+    EXPECT_FALSE(std::filesystem::exists(pdfPath)) << "并发期间被忽略的导出不应写出文件";
+    EXPECT_TRUE(window->statusText().contains(QStringLiteral("HTML"))) << window->statusText().toStdString();
+}
+
+/// worker 抛异常时转成失败结果：旧目标原样保留，状态行显示原因，随后可继续导出
+TEST_F(StepReviewWindow, WorkerExceptionIsReportedAndKeepsExistingFile)
+{
+    appendStep(QStringLiteral("第一步"));
+    auto window = makeWindow();
+
+    const auto htmlPath = std::filesystem::path{m_root->path().toStdWString()} / L"existing.html";
+    {
+        std::ofstream oldFile{htmlPath, std::ios::binary};
+        oldFile << "OLD-HTML-MUST-SURVIVE";
+    }
+    window->setExportWorkerHookForTesting([] { throw std::runtime_error("worker exploded"); });
+    window->exportHtml(htmlPath);
+    window->waitForExportForTesting();
+
+    EXPECT_FALSE(window->isExportingForTesting());
+    const auto result = window->lastExportResultForTesting();
+    ASSERT_TRUE(result.has_value());
+    ASSERT_FALSE(result->has_value());
+    EXPECT_EQ(result->error().code, ErrorCode::InternalError);
+    EXPECT_TRUE(QString::fromStdString(result->error().message).contains(QStringLiteral("worker exploded")));
+    EXPECT_TRUE(window->statusText().contains(QStringLiteral("worker exploded")));
+    {
+        std::ifstream oldFile{htmlPath, std::ios::binary};
+        const std::string oldBytes{std::istreambuf_iterator<char>{oldFile}, std::istreambuf_iterator<char>{}};
+        EXPECT_EQ(oldBytes, std::string{"OLD-HTML-MUST-SURVIVE"});
+    }
+    auto *exportPdfButton = window->findChild<QPushButton *>(QStringLiteral("stepExportPdf"));
+    ASSERT_NE(exportPdfButton, nullptr);
+    EXPECT_TRUE(exportPdfButton->isEnabled());
+
+    window->setExportWorkerHookForTesting({});
+    window->exportHtml(htmlPath);
+    window->waitForExportForTesting();
+    ASSERT_TRUE(window->lastExportResultForTesting().has_value());
+    ASSERT_TRUE(window->lastExportResultForTesting()->has_value()) << window->lastExportResultForTesting()->error().message;
+    ASSERT_TRUE(std::filesystem::file_size(htmlPath) > 23u);
+}
+
+/// 放弃时若导出仍在进行，先等后台写完再删临时目录，不留下正在被读取的已删目录
+TEST_F(StepReviewWindow, DiscardWaitsForRunningExportBeforeCleaningTempDirectory)
+{
+    appendStep(QStringLiteral("第一步"));
+    auto window = makeWindow();
+    const auto tempRoot = m_session->tempDirectory();
+    ASSERT_FALSE(tempRoot.empty());
+    ASSERT_TRUE(std::filesystem::exists(tempRoot));
+
+    std::promise<void>       startedPromise;
+    auto                     started = startedPromise.get_future();
+    std::promise<void>       gatePromise;
+    std::shared_future<void> gate = gatePromise.get_future().share();
+    std::atomic<bool>        workerFinished{false};
+    window->setExportWorkerHookForTesting([&]() {
+        startedPromise.set_value();
+        gate.wait();
+    });
+
+    QSignalSpy confirmed{window.get(), &GuiStepReviewWindow::discardConfirmed};
+    const auto path = std::filesystem::path{m_root->path().toStdWString()} / L"discard.html";
+    window->exportHtml(path);
+
+    std::thread releaser{[&]() {
+        started.wait();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        gatePromise.set_value();
+    }};
+    window->discardWithoutConfirmationForTesting();
+    releaser.join();
+
+    EXPECT_FALSE(window->isExportingForTesting());
+    EXPECT_EQ(m_session->count(), 0u);
+    EXPECT_FALSE(std::filesystem::exists(tempRoot));
+    EXPECT_EQ(confirmed.count(), 1);
+    EXPECT_TRUE(std::filesystem::exists(path)) << "放弃等待了导出但导出文件没有写完";
+    EXPECT_GT(std::filesystem::file_size(path), 0u);
+}
+
+/// 窗口析构时导出仍在进行：安全等待后台结束，不访问已销毁对象、不删正在写的临时文件
+TEST_F(StepReviewWindow, DestructionWaitsForRunningExportSafely)
+{
+    appendStep(QStringLiteral("第一步"));
+    std::promise<void>       startedPromise;
+    auto                     started = startedPromise.get_future();
+    std::promise<void>       gatePromise;
+    std::shared_future<void> gate = gatePromise.get_future().share();
+    const auto               pdfPath = std::filesystem::path{m_root->path().toStdWString()} / L"destroyed.pdf";
+    {
+        auto window = makeWindow();
+        window->setExportWorkerHookForTesting([&]() {
+            startedPromise.set_value();
+            gate.wait();
+        });
+        window->exportPdf(pdfPath);
+
+        std::thread releaser{[&]() {
+            started.wait();
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            gatePromise.set_value();
+        }};
+        window.reset();
+        releaser.join();
+    }
+
+    ASSERT_TRUE(std::filesystem::exists(pdfPath));
+    EXPECT_GT(std::filesystem::file_size(pdfPath), 2048u);
+    std::ifstream pdf{pdfPath, std::ios::binary};
+    std::string header(4, ' ');
+    pdf.read(header.data(), 4);
+    EXPECT_EQ(header, "%PDF");
 }
 
 /// 调序、删除、补步都只挪动或新增受影响的行：已有行指针与已有图标复用，被删步骤的缓存被淘汰
