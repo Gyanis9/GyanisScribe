@@ -28,6 +28,11 @@ namespace GyanisScribe::Plugins::Dxgi
         return AcquireOutcome::Failed;
     }
 
+    bool isDeviceLost(const long result) noexcept
+    {
+        return result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET;
+    }
+
     FrameDisposition resolveFrameDisposition(const bool isAllBlack) noexcept
     {
         return isAllBlack ? FrameDisposition::FallbackToQt : FrameDisposition::Deliver;

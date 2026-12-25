@@ -178,25 +178,47 @@ namespace GyanisScribe::Plugins
             auto &adapter = m_adapters[state->adapterIndex];
             if (!ensureDevice(adapter))
             {
-                return std::unexpected(
-                        Base::Error{Base::ErrorCode::PlatformUnsupported,
-                                    Base::uiFormat(Base::uiTextUtf8("这块屏所挂的显示适配器建不起 D3D11 设备（{}）：请改用 Qt 的抓帧原语"), deviceName.toStdString())});
+                return std::unexpected(Base::Error{Base::ErrorCode::PlatformUnsupported,
+                                                    Base::uiFormat(Base::uiTextUtf8("这块屏所挂的显示适配器建不起 D3D11 设备（{}）：请改用 Qt 的抓帧原语"), deviceName.toStdString())});
             }
 
+            bool deviceLost = false;
             for (int attempt = 0; attempt < kMaximumAttempts; ++attempt)
             {
-                if (state->duplication == nullptr && !openDuplication(*state, adapter, deviceName))
+                deviceLost = false;
+                if (state->duplication == nullptr && !openDuplication(*state, adapter, deviceName, deviceLost))
                 {
-                    return std::unexpected(
-                            Base::Error{Base::ErrorCode::PlatformUnsupported,
-                                        Base::uiFormat(Base::uiTextUtf8("这块屏开不了 DXGI 桌面重复（{}）：远程会话、驱动或桌面格式可能不支持。请改用 Qt 的抓帧原语"),
-                                                       deviceName.toStdString())});
+                    if (deviceLost)
+                    {
+                        resetAdapter(state->adapterIndex);
+                        if (!ensureDevice(adapter))
+                        {
+                            return std::unexpected(Base::Error{Base::ErrorCode::PlatformUnsupported,
+                                                                Base::uiFormat(Base::uiTextUtf8("这块屏所挂的显示适配器建不起 D3D11 设备（{}）：请改用 Qt 的抓帧原语"), deviceName.toStdString())});
+                        }
+                        continue;
+                    }
+                    return std::unexpected(Base::Error{Base::ErrorCode::PlatformUnsupported,
+                                                        Base::uiFormat(Base::uiTextUtf8("这块屏开不了 DXGI 桌面重复（{}）：远程会话、驱动或桌面格式可能不支持。请改用 Qt 的抓帧原语"),
+                                                                      deviceName.toStdString())});
                 }
 
-                const auto frame = acquireFrame(*state, adapter, timeoutMs);
+                const auto frame = acquireFrame(*state, adapter, timeoutMs, deviceLost);
                 if (frame)
                 {
                     return frame;
+                }
+                if (deviceLost)
+                {
+                    // 设备被移除或重置：重复接口、暂存纹理与旧缓存都跟着坏设备失效，
+                    // 只放掉重复接口救不回来，必须连同该适配器的设备一起重建再试一轮
+                    resetAdapter(state->adapterIndex);
+                    if (!ensureDevice(adapter))
+                    {
+                        return std::unexpected(Base::Error{Base::ErrorCode::PlatformUnsupported,
+                                                            Base::uiFormat(Base::uiTextUtf8("这块屏所挂的显示适配器建不起 D3D11 设备（{}）：请改用 Qt 的抓帧原语"), deviceName.toStdString())});
+                    }
+                    continue;
                 }
                 if (frame.error().code != Base::ErrorCode::Busy)
                 {
@@ -206,6 +228,11 @@ namespace GyanisScribe::Plugins
                 state->reset();
             }
 
+            if (deviceLost)
+            {
+                return std::unexpected(Base::Error{Base::ErrorCode::ScreenUnavailable,
+                                                    Base::uiFormat(Base::uiTextUtf8("DXGI 显卡设备连续两轮丢失（{}）：显卡驱动可能刚重置。请重试一次，仍失败请改用 Qt 的抓帧原语"), deviceName.toStdString())});
+            }
             return std::unexpected(Base::Error{Base::ErrorCode::ScreenUnavailable,
                                                Base::uiFormat(Base::uiTextUtf8("DXGI 抓帧连续两轮失效（{}）：画面刚切过分辨率或会话被锁。请重试一次"), deviceName.toStdString())});
         }
@@ -236,6 +263,21 @@ namespace GyanisScribe::Plugins
                 lastFrame   = {};
             }
         };
+
+        /// 设备丢失后放掉它名下的全部输出资源，再丢掉设备本身；下次循环按需重建
+        void resetAdapter(const std::size_t adapterIndex)
+        {
+            for (auto &output: m_outputs)
+            {
+                if (output.adapterIndex == adapterIndex)
+                {
+                    output.reset();
+                }
+            }
+            AdapterContext &adapter = m_adapters[adapterIndex];
+            adapter.context         = nullptr;
+            adapter.device          = nullptr;
+        }
 
         /// 给某一块适配器建设备；建过就直接交回真
         bool ensureDevice(AdapterContext &context)
@@ -305,7 +347,7 @@ namespace GyanisScribe::Plugins
         }
 
         /// 开这块屏的重复接口；失败记一条日志并交回假
-        bool openDuplication(OutputState &state, AdapterContext &adapter, const QString &deviceName)
+        bool openDuplication(OutputState &state, AdapterContext &adapter, const QString &deviceName, bool &deviceLost)
         {
             for (UINT outputIndex = 0;; ++outputIndex)
             {
@@ -338,6 +380,11 @@ namespace GyanisScribe::Plugins
                 const HRESULT opened = output1->DuplicateOutput(adapter.device.get(), state.duplication.put());
                 if (FAILED(opened))
                 {
+                    if (Dxgi::isDeviceLost(opened))
+                    {
+                        deviceLost = true;
+                        return false;
+                    }
                     Base::Logger::warning(std::format("DXGI 抓帧：DuplicateOutput 失败（HRESULT 0x{:08X}）", static_cast<unsigned>(opened)));
                     return false;
                 }
@@ -346,8 +393,9 @@ namespace GyanisScribe::Plugins
         }
 
         /// 取一帧：最多等 timeoutMs 毫秒，等待超时交回上一帧，重复接口失效交回 Busy（调用方据此重开）
-        Base::Expected<QImage> acquireFrame(OutputState &state, AdapterContext &adapter, const UINT timeoutMs)
+        Base::Expected<QImage> acquireFrame(OutputState &state, AdapterContext &adapter, const UINT timeoutMs, bool &deviceLost)
         {
+            deviceLost = false;
             DXGI_OUTDUPL_FRAME_INFO info{};
             auto                    resource = winrt::com_ptr<IDXGIResource>{};
             const HRESULT           acquired = state.duplication->AcquireNextFrame(timeoutMs, &info, resource.put());
@@ -364,6 +412,7 @@ namespace GyanisScribe::Plugins
                 case Dxgi::AcquireOutcome::ReopenDuplication:
                     return std::unexpected(Base::Error{Base::ErrorCode::Busy, Base::uiTextUtf8("DXGI 桌面重复已失效（切分辨率或会话切换）：接口要重开一轮")});
                 case Dxgi::AcquireOutcome::Failed:
+                    deviceLost = Dxgi::isDeviceLost(acquired);
                     return std::unexpected(Base::Error{Base::ErrorCode::ScreenUnavailable,
                                                        Base::uiFormat(Base::uiTextUtf8("DXGI 取帧失败（HRESULT 0x{:08X}）"), static_cast<unsigned>(acquired))});
                 case Dxgi::AcquireOutcome::NewFrame:
@@ -419,9 +468,11 @@ namespace GyanisScribe::Plugins
                 stagingDescription.SampleDesc     = {1, 0};
                 stagingDescription.Usage          = D3D11_USAGE_STAGING;
                 stagingDescription.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                if (FAILED(adapter.device->CreateTexture2D(&stagingDescription, nullptr, state.staging.put())))
+                const HRESULT stagingCreated = adapter.device->CreateTexture2D(&stagingDescription, nullptr, state.staging.put());
+                if (FAILED(stagingCreated))
                 {
                     releaseFrame();
+                    deviceLost = Dxgi::isDeviceLost(stagingCreated);
                     return std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("DXGI 抓帧：建暂存纹理失败。请重试一次；一直失败请改用 Qt 的抓帧原语")});
                 }
             }
@@ -430,8 +481,10 @@ namespace GyanisScribe::Plugins
             releaseFrame();
 
             D3D11_MAPPED_SUBRESOURCE mapped{};
-            if (FAILED(adapter.context->Map(state.staging.get(), 0, D3D11_MAP_READ, 0, &mapped)))
+            const HRESULT          mappedResult = adapter.context->Map(state.staging.get(), 0, D3D11_MAP_READ, 0, &mapped);
+            if (FAILED(mappedResult))
             {
+                deviceLost = Dxgi::isDeviceLost(mappedResult);
                 return std::unexpected(Base::Error{Base::ErrorCode::InternalError, Base::uiTextUtf8("DXGI 抓帧：暂存纹理无法读取。请重试一次")});
             }
             QImage image = Core::imageFromBgraRows(static_cast<const uchar *>(mapped.pData), static_cast<int>(mapped.RowPitch), size);

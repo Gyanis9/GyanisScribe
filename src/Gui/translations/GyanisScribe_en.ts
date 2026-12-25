@@ -5860,6 +5860,10 @@
             <translation>DXGI capture failed twice in a row ({}): the display just changed resolution or the session is locked. Try again</translation>
         </message>
         <message>
+            <source>DXGI 显卡设备连续两轮丢失（{}）：显卡驱动可能刚重置。请重试一次，仍失败请改用 Qt 的抓帧原语</source>
+            <translation>The DXGI graphics device was lost twice in a row ({}): the graphics driver may have just reset. Try again; if it still fails, switch to the Qt capture primitive</translation>
+        </message>
+        <message>
             <source>DXGI 桌面重复开了之后一直没等到第一帧：画面可能刚被锁屏或切走。请重试一次</source>
             <translation>DXGI desktop duplication never delivered a first frame: the screen may have just been locked or switched away. Try again</translation>
         </message>

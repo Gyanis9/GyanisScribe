@@ -38,6 +38,15 @@ namespace GyanisScribe::Plugins::Dxgi
     [[nodiscard]] AcquireOutcome resolveAcquireOutcome(long acquireResult, bool hasCachedFrame) noexcept;
 
     /**
+     * @brief 这次 HRESULT 是否表示 D3D11 设备已经丢失，需要连同设备一起重建
+     * @param result D3D11/DXGI 调用交回的 HRESULT
+     * @return 设备被移除或重置时为真；访问丢失等只重开桌面重复的结果为假
+     * @details 访问丢失放掉重复接口就能恢复；设备丢失后旧的重复接口与暂存纹理都绑在坏设备上，
+     *          只重开重复接口会一直失败，必须释放该适配器的设备及其全部输出资源后重建。
+     */
+    [[nodiscard]] bool isDeviceLost(long result) noexcept;
+
+    /**
      * @brief 新帧的处置方式
      */
     enum class FrameDisposition

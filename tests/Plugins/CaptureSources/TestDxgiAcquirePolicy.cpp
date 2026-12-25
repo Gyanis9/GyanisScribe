@@ -12,6 +12,7 @@
 
 using GyanisScribe::Plugins::Dxgi::AcquireOutcome;
 using GyanisScribe::Plugins::Dxgi::FrameDisposition;
+using GyanisScribe::Plugins::Dxgi::isDeviceLost;
 using GyanisScribe::Plugins::Dxgi::resolveAcquireOutcome;
 using GyanisScribe::Plugins::Dxgi::resolveFrameDisposition;
 
@@ -56,6 +57,19 @@ TEST(DxgiAcquirePolicy, OtherFailuresAreReported)
 {
     EXPECT_EQ(resolveAcquireOutcome(E_FAIL, true), AcquireOutcome::Failed);
     EXPECT_EQ(resolveAcquireOutcome(DXGI_ERROR_INVALID_CALL, false), AcquireOutcome::Failed);
+}
+
+/**
+ * @brief 钉住设备移除或重置要重建设备，而访问丢失与普通失败不能误判成设备丢失
+ */
+TEST(DxgiAcquirePolicy, DeviceRemovalOrResetRequiresDeviceRebuild)
+{
+    EXPECT_TRUE(isDeviceLost(DXGI_ERROR_DEVICE_REMOVED));
+    EXPECT_TRUE(isDeviceLost(DXGI_ERROR_DEVICE_RESET));
+    EXPECT_FALSE(isDeviceLost(DXGI_ERROR_ACCESS_LOST));
+    EXPECT_FALSE(isDeviceLost(DXGI_ERROR_INVALID_CALL));
+    EXPECT_FALSE(isDeviceLost(E_FAIL));
+    EXPECT_FALSE(isDeviceLost(S_OK));
 }
 
 /**
