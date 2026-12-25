@@ -414,6 +414,9 @@ namespace GyanisScribe::Gui
         /// 收起输入框：销毁补刀与清成员只此一处，免得两条收场路各漏一半
         void closeTextEditor();
 
+        /// 换工具时丢掉旧工具的在途手势：不提交旧图形，也不把旧起点喂给新工具
+        void abandonStrokeForToolSwitch();
+
         /**
          * @brief 全屏选框层里选框落定：从冻屏裁出新画布换给引擎
          * @details 用 refreshCanvas 而不是 loadCanvas：尺寸不变，标注坐标与撤销历史都留着；

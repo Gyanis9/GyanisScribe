@@ -348,6 +348,7 @@ namespace GyanisScribe::Gui
                          });
         // 引擎的图形变了就重绘：这里不缓存合成图，在途的那一条也要立刻看得见。
         // 顺带夹一次平移偏移：换了画布（尺寸变了）就从左上角看起，图形编辑不影响偏移
+        QObject::connect(&engine, &Core::IAnnotationEngine::activeToolChanged, this, [this] { abandonStrokeForToolSwitch(); });
         QObject::connect(&engine, &Core::IAnnotationEngine::canvasChanged, this,
                          [this]
                          {
@@ -2544,6 +2545,21 @@ namespace GyanisScribe::Gui
 
         m_textEditor->deleteLater();
         m_textEditor = nullptr;
+    }
+
+    void AnnotationView::abandonStrokeForToolSwitch()
+    {
+        // 引擎切工具时已撤掉旧工具的在途图形；视图这边若还留着 m_stroking，
+        // 下一次移动就会把旧起点喂给新工具，松手还会提交一条谁也没画过的图形。
+        closeTextEditor();
+        m_stroking             = false;
+        m_awaitingText         = false;
+        m_reEditingText        = false;
+        m_hasPendingStrokeMove = false;
+        m_ignoreNextRelease    = false;
+        refreshGpuPendingStrokePreview(m_gpuPreviewPaintedBounds, m_gpuAnnotationsRevision);
+        stopDragUpdateTimerIfIdle();
+        update();
     }
 
     void AnnotationView::mouseDoubleClickEvent(QMouseEvent *event)

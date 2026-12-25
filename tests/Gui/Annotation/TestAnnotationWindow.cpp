@@ -816,6 +816,41 @@ TEST_F(AnnotationWindowFixture, ViewDragsOutARectangleAndSelectsIt)
  * @brief 钉住没选中与取消选中时包围盒为空
  * @details 空包围盒要真返回空：界面把 nullopt 当成 0x0 矩形画，就会在左上角多出一个假选框
  */
+
+/**
+ * @brief 画到一半按字母换工具，松手不能把旧工具的半途笔迹用新工具落成图形
+ * @details 键盘换档经过工具栏桥进引擎；引擎撤掉旧工具的在途图形，视图也必须撤掉自己的
+ *          起笔状态。否则后续移动与抬起仍会把旧起点喂给新工具的原点，凭空多出一条图形。
+ */
+TEST_F(AnnotationWindowFixture, ToolSwitchDuringStrokeDoesNotLetTheNextToolCommitAGhost)
+{
+    auto window = makeWindow();
+    window->startAnnotation(makeCanvas(QSize{200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{100, 100, 200, 100});
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    const auto send = [view](const QEvent::Type type, const QPoint &position, const Qt::MouseButtons buttons)
+    {
+        QMouseEvent event{type, QPointF{position}, view->mapToGlobal(position), Qt::LeftButton, buttons, Qt::NoModifier};
+        QApplication::sendEvent(view, &event);
+    };
+
+    send(QEvent::MouseButtonPress, QPoint{20, 20}, Qt::LeftButton);
+    send(QEvent::MouseMove, QPoint{60, 40}, Qt::LeftButton);
+    ASSERT_TRUE(engine().pendingStrokeBounds().has_value()) << "用例前提：旧工具正在画一条矩形";
+
+    pressKeyOn(*window, Qt::Key_E);
+    ASSERT_EQ(engine().activeTool(), ToolKind::Ellipse);
+    EXPECT_FALSE(engine().pendingStrokeBounds().has_value()) << "换工具后旧工具的在途矩形还留着";
+    EXPECT_FALSE(engine().canUndo()) << "换工具不该把未落定的矩形提交进撤销栈";
+
+    send(QEvent::MouseMove, QPoint{120, 80}, Qt::LeftButton);
+    send(QEvent::MouseButtonRelease, QPoint{120, 80}, Qt::NoButton);
+    QApplication::processEvents();
+    EXPECT_FALSE(engine().pendingStrokeBounds().has_value()) << "松手后仍有新工具的在途图形";
+    EXPECT_FALSE(engine().contentBounds().has_value()) << "换工具后凭空落成了一条从未用新工具画过的图形";
+    EXPECT_FALSE(engine().canUndo()) << "幽灵图形进了撤销栈";
+}
+
 TEST_F(AnnotationWindowFixture, SelectionBoundsIsEmptyWithoutSelection)
 {
     EXPECT_FALSE(engine().selectionBounds().has_value());

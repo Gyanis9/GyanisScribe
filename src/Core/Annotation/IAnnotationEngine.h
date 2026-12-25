@@ -483,6 +483,12 @@ namespace GyanisScribe::Core
 
     signals:
         /**
+         * @brief 生效中的工具换了
+         * @note 只在确实换到另一档时发；重复切同一档不会打断正在画的那一笔
+         */
+        void activeToolChanged(ToolKind kind);
+
+        /**
          * @brief 画布上的图形集合变了
          * @note 界面据此重画预览，导出与保存不订阅它（它们自己取当前状态）
          */

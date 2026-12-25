@@ -539,11 +539,16 @@ namespace GyanisScribe::Core
         // 选择档没有对应的绘制工具：它的意思就是「谁都不落笔」，不该走下面的登记表检查
         if (kind == ToolKind::Select)
         {
+            if (m_activeTool == kind)
+            {
+                return {};
+            }
             for (const auto &tool: m_tools)
             {
                 tool->setActive(false);
             }
             m_activeTool = kind;
+            emit activeToolChanged(kind);
             return {};
         }
 
@@ -555,11 +560,17 @@ namespace GyanisScribe::Core
                                 GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("工具种类 0x{:X} 没有对应的工具：请把新工具登记进构造列表"), static_cast<int>(kind))});
         }
 
+        if (m_activeTool == kind)
+        {
+            return {};
+        }
+
         for (const auto &tool: m_tools)
         {
             tool->setActive(tool.get() == target);
         }
         m_activeTool = kind;
+        emit activeToolChanged(kind);
         return {};
     }
 
