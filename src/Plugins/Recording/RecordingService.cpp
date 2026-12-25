@@ -13,9 +13,11 @@
 #include <QScreen>
 
 #include <QtConcurrent/QtConcurrentRun>
+#include <QtCore/qexception.h>
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <format>
 #include <optional>
 #include <thread>
@@ -48,6 +50,59 @@ namespace
             return {};
         }
         return screen->geometry().topLeft();
+    }
+
+    using RawEncodeOutcome = std::expected<std::filesystem::path, GyanisScribe::Base::Error>;
+
+    /// 编码在工作线程抛出的异常由 QFuture 保存：回接处必须收下，转为编码失败而不是重抛到界面线程
+    RawEncodeOutcome takeEncodeOutcome(QFuture<RawEncodeOutcome> future)
+    {
+        try
+        {
+            return future.result();
+        } catch (const QUnhandledException &wrapped)
+        {
+            std::string detail = GyanisScribe::Base::uiTextUtf8("未提供原因");
+            try
+            {
+                if (wrapped.exception())
+                {
+                    std::rethrow_exception(wrapped.exception());
+                }
+            } catch (const std::exception &failure)
+            {
+                detail = failure.what();
+            } catch (...)
+            {
+            }
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::InternalError,
+                                                            GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("生成录屏文件时编码意外失败：{}。请重试；若仍失败，请保留日志供排查"), detail)});
+        } catch (const std::exception &failure)
+        {
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::InternalError,
+                                                            GyanisScribe::Base::uiFormat(GyanisScribe::Base::uiTextUtf8("生成录屏文件时编码意外失败：{}。请重试；若仍失败，请保留日志供排查"), failure.what())});
+        } catch (...)
+        {
+            return std::unexpected(GyanisScribe::Base::Error{GyanisScribe::Base::ErrorCode::InternalError,
+                                                            GyanisScribe::Base::uiTextUtf8("生成录屏文件时编码意外失败。请重试；若仍失败，请保留日志供排查")});
+        }
+    }
+
+    /// 成品已经生成才删输入：先音轨后目录，删不掉只记日志，不改写这次编码的结果
+    void removeEncodeInputs(const std::filesystem::path &frameDirectory, const std::filesystem::path &audioWav)
+    {
+        if (!audioWav.empty())
+        {
+            std::error_code wavCleanup;
+            std::filesystem::remove(audioWav, wavCleanup);
+        }
+
+        std::error_code cleanupError;
+        std::filesystem::remove_all(frameDirectory, cleanupError);
+        if (cleanupError)
+        {
+            GyanisScribe::Base::Logger::warning(std::format("临时帧目录没清干净：{}（{}）", GyanisScribe::Base::Paths::toDisplayText(frameDirectory).toStdString(), cleanupError.message()));
+        }
     }
 } // namespace
 
@@ -96,34 +151,49 @@ namespace GyanisScribe::Plugins
 
     RecordingService::~RecordingService()
     {
-        // 对象要走了而 ffmpeg 还在取声：强杀，不给它留一个「销毁了进程还在跑」的尾巴
-        if (m_audio != nullptr && m_audio->state() != QProcess::NotRunning)
+        m_timer.stop();
+        // 先拆回接的线再等：等待期间结果落地的话，finished 会打在正在析构的对象上（与 RecognitionRunner 同一条理由）。
+        // watcher 挂在本对象名下，随后随析构一起没；成功编码的输入改由这里处置
+        for (auto &running: m_runningEncodes)
+        {
+            QObject::disconnect(running.watcher, nullptr, this, nullptr);
+        }
+
+        // 未交编码的这一轮本来就不会有成品：连同取声进程与分段音频一起收掉。
+        // Done 的帧与音轨已经交给编码线程，不能在这里提前删除。
+        if (m_session != nullptr && m_session->state() != Core::RecordingState::Done)
+        {
+            abortRound();
+        } else if (m_audio != nullptr)
         {
             m_audio->kill();
             m_audio->waitForFinished(1000);
         }
 
-        // 先拆回接的线再等：等待期间结果落地的话，finished 会打在正在析构的对象上（与 RecognitionRunner 同一条理由）。
-        // watcher 挂在本对象名下，随后随析构一起没
-        for (auto *watcher: m_runningDeliveries)
-        {
-            QObject::disconnect(watcher, nullptr, this, nullptr);
-        }
-        m_runningDeliveries.clear();
-
-        // 还在编的那几份要等：那条线程拿着本对象交出去的 shared_ptr，帧目录的处置也由它回接。
-        // 但等待必须有上限：编码卡住时无限等等于让程序退不出去。QFuture 没有带时限的等待口，按截止时刻轮询它
+        // 还在编的那几份要等：工作线程按值持有编码器与输入快照，本对象析构不会打断它。
+        // 等待必须有上限，否则编码卡住会让程序退不出去；到点仍未完成的输入不能删，留给工作线程读完。
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(m_encodeShutdownWaitMs);
         for (auto &running: m_runningEncodes)
         {
-            while (!running.isFinished() && std::chrono::steady_clock::now() < deadline)
+            while (!running.future.isFinished() && std::chrono::steady_clock::now() < deadline)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds{2});
             }
-            if (!running.isFinished())
+            if (!running.future.isFinished())
             {
-                Base::Logger::warning("还有编码没在退出等待预算内结束，工作线程会自行收尾");
+                Base::Logger::warning(std::format("退出时编码仍未结束，临时帧保留在 {}；工作线程会在预算外继续运行",
+                                                   Base::Paths::toDisplayText(running.frameDirectory).toStdString()));
+                continue;
             }
+            const auto outcome = takeEncodeOutcome(running.future);
+            if (!outcome)
+            {
+                // 与界面线程的回接同一条规则：编码失败保留可重编码的输入
+                Base::Logger::warning(std::format("退出时编码失败（{}），临时帧保留在 {} 以便重编码", outcome.error().message,
+                                                   Base::Paths::toDisplayText(running.frameDirectory).toStdString()));
+                continue;
+            }
+            removeEncodeInputs(running.frameDirectory, running.audioWav);
         }
         m_runningEncodes.clear();
     }
@@ -317,24 +387,19 @@ namespace GyanisScribe::Plugins
         QObject::connect(watcher, &QFutureWatcher<EncodeOutcome>::finished, this,
                          [this, watcher, frameDirectory, audioWav, frameSize]
                          {
-                             const auto outcome = watcher->result();
-                             // 先从账上摘掉再收尾：这一份的活已经干完，留着指针等于让下一次遍历摸到 deleteLater 排着队的那个
-                             std::erase(m_runningDeliveries, watcher);
+                             const auto outcome = takeEncodeOutcome(watcher->future());
+                             // 先从账上摘掉再收尾：这一份的活已经干完，析构不应再等它或重复清理它的输入
+                             std::erase_if(m_runningEncodes, [watcher](const RunningEncode &running) { return running.watcher == watcher; });
                              watcher->deleteLater();
                              deliverEncoding(outcome, frameDirectory, audioWav, frameSize);
                          });
         watcher->setFuture(future);
-        m_runningDeliveries.push_back(watcher);
-
-        m_runningEncodes.push_back(future);
-        // 顺手收掉已经跑完的那些：这份列表只为析构时「还有谁在编」服务，不该越攒越长
-        std::erase_if(m_runningEncodes, [](const QFuture<EncodeOutcome> &running) { return running.isFinished(); });
+        // 还没回接到界面线程的都留在账上（包括已跑完但 finished 仍排队的那几份）
+        m_runningEncodes.push_back(RunningEncode{future, watcher, frameDirectory, audioWav});
     }
 
     void RecordingService::deliverEncoding(const EncodeOutcome &outcome, const std::filesystem::path &frameDirectory, const std::filesystem::path &audioWav, const QSize &frameSize)
     {
-        std::erase_if(m_runningEncodes, [](const QFuture<EncodeOutcome> &running) { return running.isFinished(); });
-
         if (!outcome)
         {
             // 保留临时帧：这已经是录完的内容，删掉就等于让用户白录一次
@@ -343,21 +408,8 @@ namespace GyanisScribe::Plugins
             return;
         }
 
-        // 成品已含音轨，中间 wav 就没用了；帧目录按原规则清，失败时两者都留着好重编码
-        if (!audioWav.empty())
-        {
-            std::error_code wavCleanup;
-            std::filesystem::remove(audioWav, wavCleanup);
-        }
-
-        std::error_code cleanupError;
-        std::filesystem::remove_all(frameDirectory, cleanupError);
-        if (cleanupError)
-        {
-            // 成品已经有了，这里只报一条：清不掉是磁盘占用问题，不是录屏失败
-            Base::Logger::warning(std::format("临时帧目录没清干净：{}（{}）", Base::Paths::toDisplayText(frameDirectory).toStdString(), cleanupError.message()));
-        }
-
+        // 成品已含音轨，中间 wav 与帧目录都按原规则清，失败时两者都留着好重编码
+        removeEncodeInputs(frameDirectory, audioWav);
         emit finished(Base::Paths::toDisplayText(*outcome), frameSize);
     }
 
@@ -716,12 +768,8 @@ namespace GyanisScribe::Plugins
         // 回接还排着的也算忙：编码可能已经返回，但 watcher 的 finished 还在事件队列里，
         // 这时 state() 已到 Done，只按「还有没跑完的编码」判会让界面以为能开新一轮，
         // 而旧的那次回接随后会收掉新控制条，并把取声结果读成新一轮的
-        if (!m_runningDeliveries.empty())
-        {
-            return true;
-        }
-        // 编码列表里可能还留着已经返回的那几份（收尾时才顺手摘掉），所以按 isFinished 判而不是按空判
-        return std::ranges::any_of(m_runningEncodes, [](const QFuture<EncodeOutcome> &running) { return !running.isFinished(); });
+        // 每份编码连同排队中的成品回接只记一笔：回调收尾前都算忙，跑完但回调未到也不能提前开下一轮
+        return !m_runningEncodes.empty();
     }
 
 } // namespace GyanisScribe::Plugins

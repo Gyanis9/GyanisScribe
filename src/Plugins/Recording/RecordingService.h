@@ -105,8 +105,9 @@ namespace GyanisScribe::Plugins
                          AudioArgumentsBuilder buildAudioArguments = {});
 
         /**
-         * @brief 析构：收掉还在跑的取声进程，并在预算内等手上的编码
-         * @details 等编码是因为帧目录的处置跟着它走；预算到点后工作线程仍拿着 shared_ptr 自行收尾，
+         * @brief 析构：收掉还在跑的取声与中断轮次，并在预算内等手上的编码后处置临时文件
+         * @details 录制中退出时删掉这一轮尚未出成品的帧与分段音频；编码成功会删掉帧目录与中间 wav，
+         *          编码失败则保留以便重编码。预算到点仍未完成的编码保留输入并记录路径，工作线程仍拿着 shared_ptr 自行收尾，
          *          不会留下悬空引用，也不会把程序退出无限拖住。
          */
         ~RecordingService() override;
@@ -240,6 +241,15 @@ namespace GyanisScribe::Plugins
         /// 一次编码的结果：成品路径，或原因
         using EncodeOutcome = Base::Expected<std::filesystem::path>;
 
+        /// 一次在飞编码及其输入快照：watcher 随本对象析构，输入路径供正常退出时有界清理
+        struct RunningEncode
+        {
+            QFuture<EncodeOutcome>         future;                   ///< 工作线程的结果
+            QFutureWatcher<EncodeOutcome> *watcher = nullptr;       ///< 回接界面线程的 watcher，Qt 父子拥有
+            std::filesystem::path          frameDirectory;          ///< 这一次编码读的帧目录
+            std::filesystem::path          audioWav;                ///< 这一次编码并进去的音轨
+        };
+
         /**
          * @brief 把这一帧序列交给工作线程编码
          * @param config 本轮参数的快照：期间重新开一轮会覆盖成员那份，编码要用的是这一次的格式与码率
@@ -293,9 +303,8 @@ namespace GyanisScribe::Plugins
         AudioCaptureOutcome                      m_audioOutcome = AudioCaptureOutcome::NotRequested; ///< 取声结果，stop 之后读
         AudioProgramLocator                      m_locateAudioProgram;                               ///< 找取声程序，空表示 locateFfmpeg()
         AudioArgumentsBuilder                    m_buildAudioArguments;                              ///< 拼取声参数，空表示 audioCaptureArguments()
-        std::vector<QFuture<EncodeOutcome>>      m_runningEncodes;                                   ///< 还在编码的那几份，析构前要等完
-        /// 还在回接的那几份：watcher 挂在本对象下随它一起析构，析构前要先拆线再等编码（与 RecognitionRunner 同一条理由）
-        std::vector<QFutureWatcher<EncodeOutcome> *> m_runningDeliveries;
+        /// 还在编码或回接的那几份：析构先拆掉 watcher 的 finished 连接再等编码，随后按结果清理输入
+        std::vector<RunningEncode>               m_runningEncodes;
         bool                                         m_cursorHighlightWarned = false; ///< 光标高亮已经报过一次原因，本轮不再重复
         int                                          m_encodeShutdownWaitMs  = 5000;  ///< 析构等编码的总预算，毫秒
     };

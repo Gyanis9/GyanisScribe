@@ -12,6 +12,7 @@
 #include "Core/Settings/SettingsStore.h"
 #include "Gui/Controls/Toast.h"
 #include "Gui/Resources/IconProvider.h"
+#include "Gui/Record/RecordingHud.h"
 #include "Platform/IPlatformIntegration.h"
 #include "Plugins/Recording/RecordingService.h"
 
@@ -237,6 +238,20 @@ namespace
             static_cast<void>(excludeWindowHandles);
             return std::unexpected(Error{ErrorCode::PlatformUnsupported, "协调器替身不演界面元素这一项"});
         }
+
+        /// Accept capture exclusion by default: starting recording requires the platform hook to succeed.
+        [[nodiscard]] Expected<void> excludeWindowFromCapture(const quintptr windowHandle) const override
+        {
+            m_excludedHandles.push_back(windowHandle);
+            if (m_refuseExclusion)
+            {
+                return std::unexpected(Error{ErrorCode::PlatformUnsupported, "协调器替身拒绝捕获排除"});
+            }
+            return {};
+        }
+
+        mutable std::vector<quintptr> m_excludedHandles; ///< Handles passed to capture exclusion, in call order
+        bool                          m_refuseExclusion = false; ///< Toggle to exercise the platform failure path
     };
 
     /**
@@ -680,6 +695,82 @@ TEST_F(RecordingCoordinatorFixture, StartRecordingReportsConfigFailureAsOneDange
     EXPECT_NE(m_dangerMessages.front().toStdString().find("输出格式"), std::string::npos) << m_dangerMessages.front().toStdString();
     EXPECT_FALSE(m_coordinator->isHudVisible());
     EXPECT_TRUE(m_coordinator->isIdle());
+}
+
+GyanisScribe::Gui::RecordingHud *findRecordingHud();
+
+TEST_F(RecordingCoordinatorFixture, ScreenAndRegionRoundsExcludeTheHudBeforeTheFirstFrame)
+{
+    for (const auto &request: {requestFor(RecordMode::FullScreen, QRect{}), requestFor(RecordMode::Region, QRect{2, 2, 4, 4})})
+    {
+        const auto previous = m_platform.m_excludedHandles.size();
+        ASSERT_TRUE(m_coordinator->startRecording(request));
+        ASSERT_EQ(m_platform.m_excludedHandles.size(), previous + 1);
+        auto *const hud = findRecordingHud();
+        ASSERT_NE(hud, nullptr);
+        EXPECT_EQ(m_platform.m_excludedHandles.back(), static_cast<quintptr>(hud->winId()));
+        m_coordinator->cancel();
+        ASSERT_TRUE(spinUntil([this] { return m_coordinator->isIdle(); }));
+    }
+}
+
+TEST_F(RecordingCoordinatorFixture, RefusedCaptureExclusionDoesNotStartOrLeaveTheHudOpen)
+{
+    QObject::connect(m_coordinator.get(), &RecordingCoordinator::messageForUser,
+                     [this](const QString &message, const ToastKind kind)
+                     {
+                         m_messages.push_back(message);
+                         if (kind == ToastKind::Danger)
+                         {
+                             m_dangerMessages.push_back(message);
+                         }
+                     });
+    m_platform.m_refuseExclusion = true;
+    const auto started = m_coordinator->startRecording(requestFor(RecordMode::FullScreen, QRect{}));
+    ASSERT_FALSE(started.has_value());
+    EXPECT_EQ(started.error().code, ErrorCode::PlatformUnsupported);
+    ASSERT_EQ(m_messages.size(), 1U);
+    EXPECT_NE(m_dangerMessages.front().toStdString().find("协调器替身拒绝捕获排除"), std::string::npos);
+    EXPECT_FALSE(m_coordinator->isHudVisible());
+    EXPECT_TRUE(m_coordinator->isIdle());
+    EXPECT_EQ(m_encoder->callCount(), 0);
+    spinFor(kStopSettleMs);
+    EXPECT_EQ(m_encoder->callCount(), 0);
+}
+
+using GyanisScribe::Gui::RecordingHud;
+
+RecordingHud *findRecordingHud()
+{
+    for (auto *widget: QApplication::topLevelWidgets())
+    {
+        if (widget->objectName() == QStringLiteral("hudRoot") && widget->isVisible())
+        {
+            return qobject_cast<RecordingHud *>(widget);
+        }
+    }
+    return nullptr;
+}
+
+TEST_F(RecordingCoordinatorFixture, TickerAfterCountdownHidesTheStaleDigit)
+{
+    ASSERT_TRUE(m_settings->setValue(GyanisScribe::Core::kRecordCountdownSeconds, 3).has_value());
+    ASSERT_TRUE(m_coordinator->startRecording(requestFor(RecordMode::FullScreen, QRect{})));
+    auto *const hud = findRecordingHud();
+    ASSERT_NE(hud, nullptr);
+    ASSERT_TRUE(spinUntil([hud] { return hud->isCountdownVisible() && hud->countdownText() == QStringLiteral("1"); }));
+    ASSERT_TRUE(spinUntil([this] { return m_coordinator->isRecording(); }));
+    // 轮到状态条自己的每秒刷新，而不是手动调 updateHud 或等别的信号。
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < 5000 && (hud->isCountdownVisible() || hud->statusText() != GyanisScribe::Base::uiText("录制中")))
+    {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+    EXPECT_EQ(hud->statusText(), GyanisScribe::Base::uiText("录制中")) << "等不到录制态刷新，无法判定倒计时是否残留";
+    EXPECT_FALSE(hud->isCountdownVisible()) << "进入录制后控制条仍显示上一秒的倒计时";
+    m_coordinator->cancel();
+    ASSERT_TRUE(spinUntil([this] { return m_coordinator->isIdle(); }));
 }
 
 /**

@@ -203,6 +203,15 @@ TEST_F(RecordingHudFixture, StatePushRefreshesReadoutsAndCountdownOverlay)
     EXPECT_EQ(hud->statusText(), QStringLiteral("已暂停（时长不计）"));
     EXPECT_EQ(hud->elapsedText(), QStringLiteral("00:42")) << "暂停时时长要停在暂停那一刻，不该继续跳";
     EXPECT_FALSE(hud->isCountdownVisible());
+
+    // The controller's last countdown sample can arrive after the session has moved on to Recording/Paused.
+    // Those states must never show a leftover digit, even if a caller still passes the old remaining value.
+    hud->applyState(RecordingState::Recording, 1, 43);
+    EXPECT_FALSE(hud->isCountdownVisible()) << "开始录制后还显示着上一次采样的倒计时";
+    hud->applyState(RecordingState::Paused, 2, 43);
+    EXPECT_FALSE(hud->isCountdownVisible()) << "暂停时露出了与录制状态无关的倒计时大字";
+    hud->applyState(RecordingState::Countdown, 3, 0);
+    EXPECT_TRUE(hud->isCountdownVisible());
 }
 
 /**

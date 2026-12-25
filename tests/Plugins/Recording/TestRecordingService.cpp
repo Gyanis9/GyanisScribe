@@ -41,6 +41,7 @@
 #include <string>
 #include <algorithm>
 #include <ranges>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -434,6 +435,10 @@ namespace
             {
                 return std::unexpected(Error{ErrorCode::InternalError, "假编码器说编不动"});
             }
+            if (m_throwsNext)
+            {
+                throw std::runtime_error("假编码器故意抛出意外异常");
+            }
             return frameDirectory / "product.mp4";
         }
 
@@ -447,6 +452,12 @@ namespace
         void failNext()
         {
             m_failsNext = true;
+        }
+
+        /// Let the next encode throw from the worker thread instead of returning a failure
+        void throwNext()
+        {
+            m_throwsNext = true;
         }
 
         /// 已经进来的调用次数
@@ -475,6 +486,7 @@ namespace
         std::counting_semaphore<8> m_gate{0};           ///< 门闩：放开一次放行一次编码
         std::atomic<bool>          m_finished{false};   ///< 最近一次编码是否已返回
         bool                       m_failsNext = false; ///< 下一次编码该走失败出口
+        bool                       m_throwsNext = false; ///< 下一次编码从工作线程抛意外异常
     };
 
     /**
@@ -948,6 +960,8 @@ namespace
         ASSERT_TRUE(static_cast<bool>(service->stop()));
         ASSERT_TRUE(spinUntil([&] { return encoder->callCount() == 1; }));
         ASSERT_FALSE(encoder->isFinished()) << "前提没造出来：这次编码在析构之前就返回了";
+        const auto encodedDirectory = encoder->callAt(0).frameDirectory;
+        ASSERT_TRUE(std::filesystem::exists(encodedDirectory));
 
         // 50 毫秒后放行：析构要在这段等待里把编码等到收尾，而不是拿到一个还在跑的线程
         std::thread releaser(
@@ -958,6 +972,7 @@ namespace
                 });
         service.reset();
         EXPECT_TRUE(encoder->isFinished()) << "析构没等这一次编码收尾";
+        EXPECT_FALSE(std::filesystem::exists(encodedDirectory)) << "析构等到了成品，却把已经编完的临时帧留了下来";
         releaser.join();
     }
 
@@ -977,16 +992,78 @@ namespace
         ASSERT_TRUE(static_cast<bool>(service->stop()));
         ASSERT_TRUE(spinUntil([&] { return encoder->callCount() == 1; }));
         ASSERT_FALSE(encoder->isFinished()) << "前提没造出来：编码在析构之前就返回了";
+        const auto encodedDirectory = encoder->callAt(0).frameDirectory;
 
         const auto started = std::chrono::steady_clock::now();
         service.reset();
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
         EXPECT_LT(elapsed, std::chrono::milliseconds{1000}) << "析构等了 " << elapsed.count() << " 毫秒：编码挂住时预算没生效";
+        EXPECT_TRUE(std::filesystem::exists(encodedDirectory)) << "编码还在读输入，预算到点却把它删了";
 
         // 放开替身门闩并等它收尾：预算到点后编码线程仍拿着服务交出去的 shared_ptr，不能把它留到进程退出
         encoder->release();
         ASSERT_TRUE(spinUntil([&] { return encoder->isFinished(); })) << "放开门闩之后编码没收尾";
         ASSERT_TRUE(QThreadPool::globalInstance()->waitForDone(static_cast<int>(kWaitPatience.count()))) << "编码线程没收尾";
+        EXPECT_TRUE(std::filesystem::exists(encodedDirectory)) << "超预算的编码没有被当成仍在使用输入的那一份";
+    }
+
+    TEST_F(RecordingServiceFixture, DestructionOfAnActiveRoundRemovesItsUnsubmittedFrames)
+    {
+        StubCaptureSource       source;
+        StubPlatformIntegration platform;
+        const auto              encoder = std::make_shared<GatedRecordingEncoder>();
+        auto                    service = std::make_unique<RecordingService>(source, encoder, platform);
+        ASSERT_TRUE(static_cast<bool>(service->start(serviceConfig(OutputFormat::Mp4, false), 0)));
+        ASSERT_TRUE(spinFramesIn(*service));
+        const auto directory = onlyFrameDirectory();
+        ASSERT_TRUE(std::filesystem::exists(directory));
+
+        service.reset();
+        EXPECT_FALSE(std::filesystem::exists(directory)) << "退出时没清掉这一轮还没交给编码的临时帧";
+        EXPECT_EQ(encoder->callCount(), 0);
+    }
+
+    TEST_F(RecordingServiceFixture, DestructionKeepsFramesWhenTheFinishedEncodeFailed)
+    {
+        StubCaptureSource       source;
+        StubPlatformIntegration platform;
+        const auto              encoder = std::make_shared<GatedRecordingEncoder>();
+        encoder->failNext();
+        auto service = std::make_unique<RecordingService>(source, encoder, platform);
+        ASSERT_TRUE(static_cast<bool>(service->start(serviceConfig(OutputFormat::Mp4, false), 0)));
+        ASSERT_TRUE(spinFramesIn(*service));
+        ASSERT_TRUE(static_cast<bool>(service->stop()));
+        ASSERT_TRUE(spinUntil([&] { return encoder->callCount() == 1; }));
+        const auto directory = encoder->callAt(0).frameDirectory;
+
+        // Release on the worker while this thread is blocked in the destructor: the failure is ready,
+        // but its queued GUI callback must not run after the watcher has been disconnected.
+        std::thread releaser([&encoder] { encoder->release(); });
+        service.reset();
+        releaser.join();
+        ASSERT_TRUE(encoder->isFinished());
+        EXPECT_TRUE(std::filesystem::exists(directory)) << "退出时把编码失败的输入删了，用户没机会重编码";
+    }
+
+    TEST_F(RecordingServiceFixture, EncoderExceptionBecomesAFailureAndKeepsTheFrames)
+    {
+        StubCaptureSource       source;
+        StubPlatformIntegration platform;
+        const auto              encoder = std::make_shared<GatedRecordingEncoder>();
+        encoder->throwNext();
+        RecordingService service{source, encoder, platform};
+        QString          failure;
+        QObject::connect(&service, &RecordingService::failed, [&failure](const QString &reason) { failure = reason; });
+        ASSERT_TRUE(static_cast<bool>(service.start(serviceConfig(OutputFormat::Mp4, false), 0)));
+        ASSERT_TRUE(spinFramesIn(service));
+        ASSERT_TRUE(static_cast<bool>(service.stop()));
+        ASSERT_TRUE(spinUntil([&] { return encoder->callCount() == 1; }));
+        const auto directory = encoder->callAt(0).frameDirectory;
+        encoder->release();
+        ASSERT_TRUE(spinUntil([&] { return !failure.isEmpty(); })) << "工作线程抛异常后成品回接没有收成失败";
+        EXPECT_NE(failure.toStdString().find("假编码器故意抛出意外异常"), std::string::npos) << failure.toStdString();
+        EXPECT_TRUE(std::filesystem::exists(directory)) << "编码异常路径删掉了本来可重试的输入";
+        ASSERT_TRUE(spinUntil([&] { return !service.isEncoding(); }));
     }
 
     /**
@@ -1636,4 +1713,3 @@ namespace
     }
 
 } // namespace
-

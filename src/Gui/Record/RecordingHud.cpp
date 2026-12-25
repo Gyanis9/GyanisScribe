@@ -221,7 +221,9 @@ namespace GyanisScribe::Gui
         m_status->setText(hudStatusText(state, recordedSeconds));
         m_elapsed->setText(formatDuration(recordedSeconds));
 
-        const auto countdown = countdownTextFor(countdownRemaining);
+        // The controller samples the remaining seconds on its own clock. Only the countdown state owns that overlay;
+        // a stale last digit must not stay on top of a recording that has already started.
+        const auto countdown = state == Core::RecordingState::Countdown ? countdownTextFor(countdownRemaining) : std::optional<QString>{};
         if (countdown)
         {
             m_countdown->setText(*countdown);

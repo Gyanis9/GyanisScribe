@@ -207,6 +207,13 @@ namespace
             static_cast<void>(excludeWindowHandles);
             return std::unexpected(Error{ErrorCode::PlatformUnsupported, "选区控制器替身不演界面元素这一项"});
         }
+
+        /// Accept capture exclusion: recording cannot start if the HUD would be captured.
+        [[nodiscard]] Expected<void> excludeWindowFromCapture(const quintptr windowHandle) const override
+        {
+            static_cast<void>(windowHandle);
+            return {};
+        }
     };
 
     /**

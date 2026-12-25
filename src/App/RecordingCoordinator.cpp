@@ -259,6 +259,17 @@ namespace GyanisScribe::App
     GyanisScribe::Base::Expected<void> RecordingCoordinator::startRound(const GyanisScribe::Core::RecorderConfig &config)
     {
         showHud();
+        // The HUD is shown before the first frame is grabbed, so it must be excluded before the service timer starts.
+        // Recording controls in every frame corrupt the product; refusing to start is safer than silently recording them.
+        if (m_hud != nullptr)
+        {
+            if (auto excluded = m_integration.excludeWindowFromCapture(static_cast<quintptr>(m_hud->winId())); !excluded)
+            {
+                hideHud();
+                announceStartFailure(excluded.error());
+                return std::unexpected(excluded.error());
+            }
+        }
         // 倒计时取用户记下的那一档；读不出时记一条并回到默认 3 秒（validate 那道不在这里，值本身是 0..10 的整数）
         auto countdown = GyanisScribe::Core::kDefaultCountdownSeconds;
         if (const auto parsed =
@@ -405,6 +416,10 @@ namespace GyanisScribe::App
             return;
         }
 
+        if (state != GyanisScribe::Core::RecordingState::Countdown)
+        {
+            m_countdownRemaining = 0;
+        }
         m_hud->applyState(state, m_countdownRemaining, m_service->recordedSeconds());
         // 控制条收进托盘后，这一行读数就是用户唯一的出口：每秒推一次，暂停与在录分开显示
         emit recordingStatusChanged(m_service->recordedSeconds(), state == GyanisScribe::Core::RecordingState::Paused);
