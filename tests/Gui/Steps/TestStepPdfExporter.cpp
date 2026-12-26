@@ -9,7 +9,6 @@
 #include <QColor>
 #include <QDateTime>
 #include <QImage>
-#include <QPrinter>
 #include <QTemporaryDir>
 
 #include <gtest/gtest.h>
@@ -216,10 +215,9 @@ TEST(StepPdfExporter, KeepsExistingPdfWhenPrintingFails)
     QString       firstOutputName;
     int           calls = 0;
 
-    const auto printPartialThenFail = [&](QPrinter &printer, QTextDocument &)
+    const auto printPartialThenFail = [&](const QString &outputName, QTextDocument &)
     {
         ++calls;
-        const QString outputName = printer.outputFileName();
         if (calls == 1)
         {
             firstOutputName = outputName;
@@ -246,9 +244,9 @@ TEST(StepPdfExporter, KeepsExistingPdfWhenPrintingFails)
     // 再次失败用另一个唯一名字，不会与上次的临时文件互相覆盖
     QString secondOutputName;
     const auto second = writeStepPdfForTesting(target, {oneStep()}, QDateTime::currentDateTime(),
-                                               [&](QPrinter &printer, QTextDocument &)
+                                               [&](const QString &outputName, QTextDocument &)
                                                {
-                                                   secondOutputName = printer.outputFileName();
+                                                   secondOutputName = outputName;
                                                    return false;
                                                });
     ASSERT_FALSE(second.has_value());
@@ -264,7 +262,7 @@ TEST(StepPdfExporter, KeepsExistingPdfWhenPrintProducesNothing)
     const auto    target = existingPdf(dir, L"tutorial.pdf");
 
     const auto written = writeStepPdfForTesting(target, {oneStep()}, QDateTime::currentDateTime(),
-                                               [](QPrinter &, QTextDocument &)
+                                               [](const QString &, QTextDocument &)
                                                {
                                                    return true;
                                                });

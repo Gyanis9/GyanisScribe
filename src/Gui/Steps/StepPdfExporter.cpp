@@ -8,7 +8,7 @@
 #include <QMarginsF>
 #include <QPageLayout>
 #include <QPageSize>
-#include <QPrinter>
+#include <QPdfWriter>
 #include <QString>
 #include <QStringList>
 #include <QTextDocument>
@@ -185,26 +185,27 @@ namespace GyanisScribe::Gui
             tempName += L"." + uniquePart.toStdWString() + L".tmp.pdf";
             const auto tempPath = filePath.parent_path() / tempName;
             bool               printed  = false;
-            // QPrinter 在析构时才把 PDF 收尾落盘，先让这一层退栈再核对临时文件
+            // QPdfWriter 只用 QtGui 的 PDF 引擎，不经过 QPrinter 在 Windows 上共享且不加锁的打印机枚举缓存，
+            // 多个导出 worker 可并发写各自的目标。QTextDocument::print 结束绘制时收尾并关闭输出文件。
             {
-                QPrinter printer{QPrinter::HighResolution};
-                printer.setOutputFormat(QPrinter::PdfFormat);
-                printer.setOutputFileName(Base::Paths::toDisplayText(tempPath));
-                printer.setPageSize(QPageSize{QPageSize::A4});
-                printer.setPageMargins(QMarginsF{kPdfPageMarginMillimeters, kPdfPageMarginMillimeters, kPdfPageMarginMillimeters, kPdfPageMarginMillimeters},
-                                       QPageLayout::Millimeter);
+                const QString outputName = Base::Paths::toDisplayText(tempPath);
+                QPdfWriter     writer{outputName};
+                writer.setResolution(1200);
+                writer.setPageSize(QPageSize{QPageSize::A4});
+                writer.setPageMargins(QMarginsF{kPdfPageMarginMillimeters, kPdfPageMarginMillimeters, kPdfPageMarginMillimeters, kPdfPageMarginMillimeters},
+                                      QPageLayout::Millimeter);
 
                 QTextDocument document;
                 document.setHtml(buildPdfHtml(document, steps, generatedAt, preparedImages));
                 if (print)
                 {
-                    printed = print(printer, document);
+                    printed = print(outputName, document);
                 }
                 else
                 {
-                    document.print(&printer);
-                    // PDF 引擎只有打不开输出设备时才把状态置 Error；半份文件靠下面的非空校验兜住
-                    printed = printer.printerState() != QPrinter::Error;
+                    document.print(&writer);
+                    // PDF 引擎打不开输出设备时没有生成任何字节，靠下面的非空校验报错
+                    printed = true;
                 }
             }
 
