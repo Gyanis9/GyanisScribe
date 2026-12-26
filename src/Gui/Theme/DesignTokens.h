@@ -91,50 +91,50 @@ namespace GyanisScribe::Gui
         QColor borderStrong;     ///< 浮层微边缘、设置页卡片静息描边、输入框静息描边与高对比度档的描边：压在其他内容上的菜单、提示、控制条用它；输入框铺在分组卡的 mutedFill 上时，controlFill 与卡底只差一档微明度，边界全靠这条边在 1.2:1 上下给出，因此它比 border 明显深一档
     };
 
-    /// 浅色主题的语义色：windowBackground、surface、controlFill 三档微明度差配一支主色；
-    /// 对比度阈值由 ThemeManagerFixture.SemanticColorPairsMeetWcagContrast 对三档逐角色现算
+    /// 浅色主题的语义色：暖中性灰底上托出白色卡片（windowBackground < surface < controlFill），
+    /// 配一支克制的蓝主色；对比度阈值由 ThemeManagerFixture.SemanticColorPairsMeetWcagContrast 对三档逐角色现算
     inline constexpr ThemePalette kLightPalette{
-            QColor{246, 248, 247}, // windowBackground
-            QColor{251, 252, 252}, // surface
-            QColor{16, 20, 24},    // text
-            QColor{70, 81, 86},    // secondaryText
-            QColor{234, 236, 236}, // border
+            QColor{247, 246, 243}, // windowBackground
+            QColor{253, 253, 252}, // surface
+            QColor{28, 27, 25},    // text
+            QColor{84, 79, 72},    // secondaryText
+            QColor{236, 232, 225}, // border
             kAccentColor,          // accent
             QColor{255, 255, 255}, // onAccent
-            QColor{229, 238, 250}, // selection
-            QColor{26, 26, 25},    // icon
+            QColor{236, 233, 227}, // selection
+            QColor{43, 41, 37},    // icon
             QColor{54, 117, 20},   // success
             QColor{200, 50, 42},   // danger
-            QColor{238, 242, 241}, // mutedFill
-            QColor{254, 254, 254}, // controlFill
-            QColor{242, 243, 243}, // hover
-            QColor{236, 237, 238}, // pressed
+            QColor{242, 239, 234}, // mutedFill
+            QColor{255, 255, 255}, // controlFill
+            QColor{243, 240, 234}, // hover
+            QColor{235, 231, 223}, // pressed
             QColor{29, 97, 213},   // accentHover
-            QColor{229, 238, 250}, // accentSoft
-            QColor{228, 231, 231}, // borderStrong
+            QColor{236, 233, 227}, // accentSoft
+            QColor{220, 215, 205}, // borderStrong
     };
 
     /// 深色主题的语义色：窗口底比卡片略深，靠 1px borderStrong 与底色差守住连续曲率圆角边界；
-    /// 控件填充比卡片亮一档
+    /// 暖中性深灰配柔和蓝主色，控件填充比卡片亮一档
     inline constexpr ThemePalette kDarkPalette{
-            QColor{18, 21, 23},    // windowBackground
-            QColor{27, 31, 33},    // surface
-            QColor{238, 242, 241}, // text
-            QColor{176, 186, 189}, // secondaryText
-            QColor{43, 47, 49},    // border
-            QColor{76, 141, 255},  // accent
-            QColor{16, 20, 24},    // onAccent
-            QColor{35, 49, 69},    // selection
-            QColor{141, 151, 154}, // icon
+            QColor{24, 23, 21},    // windowBackground
+            QColor{34, 33, 30},    // surface
+            QColor{240, 237, 231}, // text
+            QColor{182, 176, 163}, // secondaryText
+            QColor{52, 50, 45},    // border
+            QColor{122, 162, 255}, // accent
+            QColor{18, 17, 15},    // onAccent
+            QColor{49, 46, 40},    // selection
+            QColor{168, 163, 154}, // icon
             QColor{155, 227, 90},  // success
             QColor{255, 90, 80},   // danger
-            QColor{21, 24, 26},    // mutedFill
-            QColor{36, 40, 42},    // controlFill
-            QColor{38, 42, 44},    // hover
-            QColor{45, 49, 51},    // pressed
-            QColor{61, 127, 242},  // accentHover
-            QColor{35, 49, 69},    // accentSoft
-            QColor{50, 53, 55},    // borderStrong
+            QColor{28, 27, 24},    // mutedFill
+            QColor{43, 41, 37},    // controlFill
+            QColor{41, 39, 35},    // hover
+            QColor{58, 55, 49},    // pressed
+            QColor{96, 144, 255},  // accentHover
+            QColor{49, 46, 40},    // accentSoft
+            QColor{76, 72, 64},    // borderStrong
     };
 
     /**

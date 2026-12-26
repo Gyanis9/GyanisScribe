@@ -22,10 +22,8 @@
 
 class QCheckBox;
 class QComboBox;
-class QEvent;
 class QLabel;
 class QLineEdit;
-class QResizeEvent;
 class QSlider;
 class QTimer;
 
@@ -38,6 +36,7 @@ namespace GyanisScribe::Gui
 {
 
     class Button;
+    class GlassImagePreview;
 
     /**
      * @brief 美化分享对话框
@@ -138,23 +137,6 @@ namespace GyanisScribe::Gui
          */
         void flushPreviewForTesting();
 
-    protected:
-        /**
-         * @brief 窗口尺寸变化时按保存的预览图重新缩放
-         * @param event 尺寸变化事件
-         * @details 只缩放已有像素，不重做全尺寸渲染：拖动窗口不该反复走一遍整张画布的绘制
-         */
-        void resizeEvent(QResizeEvent *event) override;
-
-        /**
-         * @brief 预览标签尺寸落位后按保存的预览图重新缩放
-         * @param watched 事件接收者
-         * @param event 事件
-         * @return 基类 eventFilter 的结果，不是「已处理」标志：重缩放过也一样原样交回基类
-         * @details 顶层窗口的 resizeEvent 早于布局把新尺寸交给子控件，标签自己的 resize 才是缩放的准点
-         */
-        bool eventFilter(QObject *watched, QEvent *event) override;
-
     private:
         Q_DISABLE_COPY(ShareDialog)
 
@@ -185,7 +167,7 @@ namespace GyanisScribe::Gui
         std::vector<Core::ShareTemplate> m_custom;   ///< 设置里的自定义模板
         Core::ShareStyle                 m_style;    ///< 内存里正在预览的样式
 
-        QLabel      *m_preview           = nullptr; ///< 左侧预览
+        GlassImagePreview *m_preview     = nullptr; ///< 左侧预览：自绘玻璃包裹层，设图即重画
         QComboBox   *m_templateCombo     = nullptr; ///< 模板下拉
         Button      *m_backgroundButton  = nullptr; ///< 背景色按钮
         Button      *m_secondColorButton = nullptr; ///< 渐变终点色按钮

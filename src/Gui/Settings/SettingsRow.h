@@ -73,8 +73,10 @@ namespace GyanisScribe::Gui
          * @details 行没有子布局，标题或说明字体变化时由自己按当前行宽重算高度与字段位置。
          */
         bool event(QEvent *event) override;
-        /** @brief 绘制行顶部分隔线。 */
+        /** @brief 绘制悬停底色与行顶部分隔线。 */
         void paintEvent(QPaintEvent *event) override;
+        void enterEvent(QEnterEvent *event) override;
+        void leaveEvent(QEvent *event) override;
         void resizeEvent(QResizeEvent *event) override;
         void changeEvent(QEvent *event) override;
         void showEvent(QShowEvent *event) override;
@@ -105,5 +107,6 @@ namespace GyanisScribe::Gui
         int m_inlineColumnWidth = 0;
         bool m_folded = false;
         bool m_showTopDivider = false;
+        bool m_hovered = false;
     };
 } // namespace GyanisScribe::Gui

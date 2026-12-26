@@ -138,8 +138,8 @@ QSS 只保留颜色、排版与透明边框占位：
 ### 主窗口（设置 / 历史 / 关于入口）
 
 - **类与文件**：`src/Main/MainWindow.cpp`。
-- **样式来源**：根 `#appRoot` 由 QSS 铺设窗口底。顶部动作条 `#actionBar` 仅在托盘不可用时出现：顶层三个动作（截图 / 贴图 / 录屏）为 `Gui::Button`（`CornerRole::Control`），其余条目收在一个 `Gui::ToolButton` 的弹出菜单 `Gui::Menu`「更多」中。两张清单均取自托盘菜单表（`visibleTrayMenuEntries` 的 `TrayMenuPlacement`）。多屏且托盘可用时，逐屏截图走托盘子菜单（第一项为「光标所在屏幕」，其后每块屏幕一条）；没有托盘时，同一组「整屏截图：<屏名>」落在动作条的「更多」中。左侧导航为 `Gui::ListWidget#settingsNav`（宽 `kNavColumnWidth` = 148，不铺容器底，项高亮由 `ItemDelegate` 自绘），搭配 `QStackedWidget` 十一页。每页是一张 `Gui::SurfaceWidget` 卡片（对象名 `#pageCard`、`CornerRole::Card`、`SurfaceFillRole::Surface`、`setOutlineVisible(true)`：浅色与深色 1px、高对比度 2px `borderStrong` 边），页内使用 `kSpacingLarge` 边距，标题、说明与表单共用一条从卡片左边起排的内容列，页面卡按内容收高（稀疏页的空白落在窗口底上，不撑成一张满屏的空卡片），表单纵向与横向间距均为 `kSpacingSmall`(8)，字段按类型收窄（下拉框 260、数字框 120、长文本框 340）。
-- **状态**：导航项与列表项的选中/悬停由 `ItemDelegate` 按 `CornerRole::Compact` 自绘（选中 `accentSoft`、悬停 `hover`；设置导航另开 `setSelectionBarVisible(true)`，选中项左缘一条 2px 主色竖条，历史与记忆库的列表不开；高对比度档选中项有整圈 2px 主色边，不再画竖条）。每页顶部为 `#pageTitle`（15pt 半粗，字号由 `applyTextRole` 提供）与 `#pageHint`（10pt 正文档、次要色，只降低颜色强度、不减小字号）。切换主题时，已创建的控件随 `allWidgets` 重设调色板并重放排版，自绘控件随调色板重绘。
+- **样式来源**：根 `#appRoot` 由 QSS 铺设窗口底。窗口主体是 `SettingsBrowser`：左侧 `SettingsDirectory`（`surface` 底 + 右侧 1px `border` 竖线，宽 224，紧宽档 176）内放 `SettingsSearchEdit` 与分组目录 `SettingsNavigation`，右侧 `QStackedWidget` 承载 11 页 `SettingsPage`。顶部动作条 `#actionBar` 仅在托盘不可用时出现：顶层动作为 `Gui::Button`，其余条目收在 `Gui::ToolButton`「更多」的 `Gui::Menu` 中，清单取自托盘菜单表。每页由固定标题区（`#pageTitle` 15pt 600、`#pageHint` 次要色说明）与可滚动阅读面 `#settingsScroll` 组成；内容列上限 820，两侧内缩 32（紧宽档 24）。设置内容的分组 `SettingsSection` 画成 `CornerRole::Panel` 圆角卡片（`surface` 底、1px `borderStrong` 边，高对比度 2px 黑边），卡片上方是次要色 600 字重的标题；`SettingsRow` 在卡片内左列标题、右列字段，行间用 `border` 细线分隔（首行不画），复选项只显示右侧自绘指示器，点标题整行可切换。
+- **目录层级**：`SettingsNavigation` 是二级分组目录，自绘委托按行绘制。一级分类（常规 / 采集与识别 / 数据）读作分组标题：正文主色、比子项大一档并加粗，左侧是 22px 的展开箭头底座，点标题行任意处切换展开或折叠；子项缩进一档（图标列与文字列），静息用次要色，选中、悬停与按下各自是一枚内缩 8px 的 `CornerRole::Compact` 圆角胶囊（`accentSoft` / `hover` / `pressed`）。当前页所在分组始终保持展开，并以 `accentSoft` 的箭头底座、主色箭头与右侧 6px 圆点标出归属，父级本身不铺整行高亮。高对比度档的选中态保留满宽 2px 主色描边，父级的归属提示改用主色描边箭头底座。键盘上下键只在子项间移动，焦点环由公共覆盖层环绕目录；搜索只按页名与别名过滤，匹配项被选中时自动展开所属分组。
 
 ### 托盘右键菜单
 
@@ -172,10 +172,16 @@ QSS 只保留颜色、排版与透明边框占位：
 - **样式来源**：无边框、置顶。悬停或正在拖动时绘制 1px 主色边框（`kBorderWidth`），被选中时绘制 2px（`kSelectedBorderWidth`），平时为一张不带装饰的干净图像。
 - **状态**：支持缩放（滚轮）、旋转、透明度、鼠标穿透与右键菜单；键盘 `R` / `Shift+R` 转正一档，`0` 回到原始比例与角度（统一由 `resetScaleAndRotation()` 出口处理），左键双击关闭当前贴图，`Esc` 关闭。窗口标志为 `Qt::Tool | FramelessWindowHint | WindowStaysOnTopHint`；穿透态下不抢焦点。松手吸附屏边、贴边收起与悬停展开使用 `kSnapSpring`（过阻尼、单调逼近，约 250ms）；拖动与改大小逐帧跟手，按下即停止进行中的弹簧，快速进出时从当前几何重定向，标注期间不收起。
 
+### 截图玻璃包裹层（原图与标注成品共用）
+
+- **类与文件**：`src/Gui/Controls/GlassFrame.h`、`GlassFrame.cpp`；消费方为识别结果窗（`OcrResultWindow`，`GlassFrameWidget`）、美化分享对话框（`ShareDialog`，`GlassImagePreview`）与 Bug 报告对话框（`BugReportDialog`，`GlassImagePreview`）。
+- **样式来源**：`paintGlassFrame` 在给定边界内按图片宽高比算出玻璃孔 `glassImageRect`，并在四周等宽（`glassFrameMetrics().band`，随短边 0.55–1.0 缩放）围出整圈玻璃带；外围留 `shadowMargin` 的柔和投影。玻璃带以整幅截图的模糊缩微（`kAmbientSide`，两次滑窗均值）作环境光，叠 `surface` 半透明罩与自上而下的白色高光（深色减弱），外沿走 `borderStrong` 的 `themeBorderWidth` 描边，内沿沿孔边再补一圈细亮线；投影在浅色取 `text`、深色取黑色。图片本体整幅画进玻璃孔，不做圆角裁切也不叠色。
+- **状态**：高对比度档关闭高光与柔化投影，玻璃带改为不透明 `hover` 底加 2px 实线描边，保证围合清晰；主题切换时在 `paintEvent` 现取 `activePalette()`，不缓存旧主题颜色。识别行的定位高亮仍取调用方给的主色，坐标为在玻璃孔内的偏移。原图与标注后成品走同一入口，因此四边玻璃、投影与圆角完全一致。回归用例为 `tests/Gui/Controls/TestGlassFrame.cpp`（`TestControlsGlass`）。
+
 ### 识别结果窗
 
 - **类与文件**：`src/Gui/Ocr/OcrResultWindow.cpp`。
-- **样式来源**：根 `#appRoot` 铺底，`kSpacingLarge` 边距，`kSpacingMedium` 分栏间距；预览区最小尺寸为 `kPreviewMinimumWidth` / `kPreviewMinimumHeight`；右侧文本区为 `Gui::TextEdit`，按 `CornerRole::Panel` 自绘底与边。
+- **样式来源**：根 `#appRoot` 铺底，`kSpacingLarge` 边距，`kSpacingMedium` 分栏间距；预览区为 `Gui::GlassFrameWidget`，最小尺寸为 `kPreviewMinimumWidth` / `kPreviewMinimumHeight`，原始截图由玻璃包裹层整幅呈现；右侧文本区为 `Gui::TextEdit`，按 `CornerRole::Panel` 自绘底与边。
 - **状态**：左侧原图、右侧文本，点击一行即在图上圈出该行；置信度单元格在后端不提供时显示「未提供」，而非 0%；摘要读数启用 tabular figures。
 
 ### 录屏控制条
@@ -244,6 +250,7 @@ QSS 只保留颜色、排版与透明边框占位：
 - **类与文件**：`src/Gui/BugReport/BugReportDialog.cpp`。
 - **样式来源**：根对象名 `#dialogSurface`，QSS 铺设 `surface`。右侧五字段（标题 + 四个多行框）走 `QFormLayout` 的 `AllNonFixedFieldsGrow`，左缘与右缘由表单列宽统一，不按各自 `sizeHint` 收窄；标签列统一 `AlignLeft | AlignVCenter`，短标签不贴字段右缘、整列不歪。
 - **按钮层次**：「复制报告」是主操作，`setDefault(true)` 走 `accent` 填充；「调整打码…」「保存报告…」「关闭」为次级，铺 `controlFill` 并开 `setOutlineVisible(true)` 保留 1px 边界，避免控制区在浅灰底上只剩文字。
+- **预览**：`#bugReportPreviewImage` 为 `Gui::GlassImagePreview`，显示的报告截图副本（含自动打码）整幅落在与识别结果窗相同的玻璃包裹层内；`ShareDialog` 的美化预览同理。
 
 ### 多选清单对话框（隐私审核、排除应用）
 

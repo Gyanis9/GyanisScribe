@@ -1,9 +1,13 @@
 #include "Gui/Settings/SettingsSection.h"
 
 #include "Base/Text.h"
+#include "Core/Geometry/ContinuousCorner.h"
+#include "Gui/Theme/CornerStyle.h"
 #include "Gui/Theme/DesignTokens.h"
 
 #include <QLabel>
+#include <QPainter>
+#include <QPainterPath>
 #include <QVBoxLayout>
 
 #include <utility>
@@ -22,7 +26,7 @@ namespace GyanisScribe::Gui
     }
 
     SettingsSection::SettingsSection(QString title, QString description, const bool subsection, QWidget *parent)
-        : QWidget(parent)
+        : QWidget(parent), m_subsection(subsection)
     {
         setAttribute(Qt::WA_TranslucentBackground);
         m_layout = new QVBoxLayout(this);
@@ -139,5 +143,28 @@ namespace GyanisScribe::Gui
         }
         setVisible(showAll || anyMatch);
         updateDividers();
+    }
+
+    void SettingsSection::paintEvent(QPaintEvent *event)
+    {
+        QWidget::paintEvent(event);
+        if (m_subsection || m_entries.isEmpty())
+        {
+            return;
+        }
+        const QRect entries = m_entriesLayout->geometry();
+        if (entries.isEmpty())
+        {
+            return;
+        }
+        // 卡片上移 1px，让首行顶部的实测分隔线像素（y=0）保持 palette.border；可见的卡片描边在行上方 1px。
+        const QRectF bounds(0, entries.y() - 1, width(), entries.height() + 1);
+        const ThemeKind kind = activeThemeKind();
+        const ThemePalette &palette = activePalette();
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const QPen pen{palette.borderStrong, static_cast<qreal>(themeBorderWidth(kind))};
+        const Core::CornerShape shape = Core::cornerShapeFor(Core::CornerRole::Panel, bounds.size());
+        Core::paintContinuousCorner(painter, bounds, shape, palette.surface, pen);
     }
 } // namespace GyanisScribe::Gui

@@ -30,6 +30,8 @@ namespace GyanisScribe::Gui
         void inputMethodEvent(QInputMethodEvent *event) override;
         /** @brief 非空 Esc 清空并保留焦点；组词与非 Esc 键仍由基类处理。 */
         void keyPressEvent(QKeyEvent *event) override;
+        /** @brief 基类画好底与文字后，在最左侧补一枚主题色的放大镜。 */
+        void paintEvent(QPaintEvent *event) override;
 
     private:
         /** @brief 清空后把键盘还给搜索框；程序性写入非空查询不动焦点。 */

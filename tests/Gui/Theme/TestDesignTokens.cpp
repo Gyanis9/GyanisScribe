@@ -105,14 +105,14 @@ TEST(DesignTokens, MicroLayeringRolesAreDistinctAndFreeOfOpaqueBlack)
 TEST(DesignTokens, ApprovedLightAndDarkPalettesMatchEveryRole)
 {
     const std::array expectedLight = {
-        QColor(246, 248, 247), QColor(251, 252, 252), QColor(16, 20, 24), QColor(70, 81, 86), QColor(234, 236, 236), QColor(35, 109, 233),
-        QColor(255, 255, 255), QColor(229, 238, 250), QColor(26, 26, 25), QColor(54, 117, 20), QColor(200, 50, 42), QColor(238, 242, 241),
-        QColor(254, 254, 254), QColor(242, 243, 243), QColor(236, 237, 238), QColor(29, 97, 213), QColor(229, 238, 250), QColor(228, 231, 231),
+        QColor(247, 246, 243), QColor(253, 253, 252), QColor(28, 27, 25), QColor(84, 79, 72), QColor(236, 232, 225), QColor(35, 109, 233),
+        QColor(255, 255, 255), QColor(236, 233, 227), QColor(43, 41, 37), QColor(54, 117, 20), QColor(200, 50, 42), QColor(242, 239, 234),
+        QColor(255, 255, 255), QColor(243, 240, 234), QColor(235, 231, 223), QColor(29, 97, 213), QColor(236, 233, 227), QColor(220, 215, 205),
     };
     const std::array expectedDark = {
-        QColor(18, 21, 23), QColor(27, 31, 33), QColor(238, 242, 241), QColor(176, 186, 189), QColor(43, 47, 49), QColor(76, 141, 255),
-        QColor(16, 20, 24), QColor(35, 49, 69), QColor(141, 151, 154), QColor(155, 227, 90), QColor(255, 90, 80), QColor(21, 24, 26),
-        QColor(36, 40, 42), QColor(38, 42, 44), QColor(45, 49, 51), QColor(61, 127, 242), QColor(35, 49, 69), QColor(50, 53, 55),
+        QColor(24, 23, 21), QColor(34, 33, 30), QColor(240, 237, 231), QColor(182, 176, 163), QColor(52, 50, 45), QColor(122, 162, 255),
+        QColor(18, 17, 15), QColor(49, 46, 40), QColor(168, 163, 154), QColor(155, 227, 90), QColor(255, 90, 80), QColor(28, 27, 24),
+        QColor(43, 41, 37), QColor(41, 39, 35), QColor(58, 55, 49), QColor(96, 144, 255), QColor(49, 46, 40), QColor(76, 72, 64),
     };
     const auto asColors = [](const auto &palette)
     {
@@ -155,8 +155,8 @@ TEST(DesignTokens, WindowAndCardColorsAreDistinctWithVisibleStrongBorder)
                                           std::abs(palette.borderStrong.blue() - palette.surface.blue())});
         EXPECT_GE(channelGap, 16);
     }
-    EXPECT_EQ(kLightPalette.windowBackground, QColor(246, 248, 247));
-    EXPECT_EQ(kDarkPalette.windowBackground, QColor(18, 21, 23));
+    EXPECT_EQ(kLightPalette.windowBackground, QColor(247, 246, 243));
+    EXPECT_EQ(kDarkPalette.windowBackground, QColor(24, 23, 21));
 }
 /**
  * @brief 钉住暗色档纯 ASCII 读数的降重只在可变字族可用时发生

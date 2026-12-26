@@ -69,6 +69,7 @@
 #include <QList>
 #include <QListWidget>
 #include <QNetworkAccessManager>
+#include <QPainter>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QShortcut>
@@ -1629,6 +1630,26 @@ namespace
                          });
         return edit;
     }
+
+    /// 关于页卡片内的细分隔线：颜色取主题分隔线，高对比度档加粗到 2px
+    class AboutRule final : public QWidget
+    {
+    public:
+        explicit AboutRule(QWidget *parent)
+            : QWidget(parent)
+        {
+            setFixedHeight(2);
+            setAttribute(Qt::WA_TransparentForMouseEvents);
+            setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        }
+
+    protected:
+        void paintEvent(QPaintEvent *) override
+        {
+            QPainter painter(this);
+            painter.fillRect(0, 0, width(), GyanisScribe::Gui::themeBorderWidth(GyanisScribe::Gui::activeThemeKind()), GyanisScribe::Gui::activePalette().border);
+        }
+    };
 } // namespace
 
 namespace GyanisScribe::Main
@@ -3137,13 +3158,7 @@ namespace GyanisScribe::Main
         auto *content = new QWidget{page};
         auto *layout = new QVBoxLayout{content};
         layout->setContentsMargins(GyanisScribe::Gui::kSpacingLarge, 0, 0, 0);
-        layout->setSpacing(GyanisScribe::Gui::kSpacingSmall);
-        auto *text = new QLabel{aboutText(QApplication::applicationVersion()), content};
-        text->setAccessibleName(uiText("关于智录"));
-        text->setWordWrap(true);
-        text->setTextInteractionFlags(Qt::TextBrowserInteraction);
-        text->setFocusPolicy(Qt::NoFocus);
-        QObject::connect(text, &QLabel::linkActivated, text, [](const QString &link) { QDesktopServices::openUrl(QUrl{link}); });
+        layout->setSpacing(0);
         qreal highestRatio = 1.0;
         for (const auto *screen: QGuiApplication::screens())
         {
@@ -3283,11 +3298,136 @@ namespace GyanisScribe::Main
                              status->setText(uiText("正在检查…"));
                              m_updateChecker->check();
                          });
-        layout->addWidget(logo);
-        layout->addWidget(text);
-        layout->addWidget(checkButton, 0, Qt::AlignLeft);
-        layout->addWidget(installButton, 0, Qt::AlignLeft);
-        layout->addWidget(status);
+        // 关于页沿用设置页的卡片语法：板块标题在上，卡片底板与描边由 SurfaceWidget 统一画，
+        // 间距与其它设置页同为 32px；保留 content 的 16px 左边距以对齐设置页正文网格。
+        using namespace GyanisScribe::Gui;
+        const auto makeCard = [content]() -> SurfaceWidget *
+        {
+            auto *card = new SurfaceWidget{Core::CornerRole::Panel, SurfaceFillRole::Surface, content};
+            card->setOutlineVisible(true);
+            card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+            return card;
+        };
+        const auto makeCaption = [content](const QString &text) -> QLabel *
+        {
+            auto *caption = new QLabel{text, content};
+            caption->setObjectName(QStringLiteral("settingsSectionTitle"));
+            caption->setWordWrap(true);
+            caption->setTextFormat(Qt::PlainText);
+            applyTextRole(*caption, TextRole::Body);
+            return caption;
+        };
+        const auto makeSecondary = [](const QString &text, QWidget *parent) -> QLabel *
+        {
+            auto *label = new QLabel{text, parent};
+            label->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+            label->setObjectName(QStringLiteral("settingsRowDescription"));
+            label->setWordWrap(true);
+            label->setTextFormat(Qt::PlainText);
+            label->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+            applyTextRole(*label, TextRole::Body);
+            return label;
+        };
+        const auto makeLink = [](const QString &markup, const QString &accessible, QWidget *parent) -> QLabel *
+        {
+            auto *label = new QLabel{markup, parent};
+            label->setAccessibleName(accessible);
+            label->setWordWrap(true);
+            label->setTextFormat(Qt::RichText);
+            label->setTextInteractionFlags(Qt::TextBrowserInteraction);
+            label->setOpenExternalLinks(false);
+            label->setFocusPolicy(Qt::NoFocus);
+            QObject::connect(label, &QLabel::linkActivated, label, [](const QString &link) { QDesktopServices::openUrl(QUrl{link}); });
+            return label;
+        };
+
+        // 品牌卡：标志、名称、版本与两句定位说明
+        auto *hero = makeCard();
+        auto *heroLayout = new QHBoxLayout{hero};
+        heroLayout->setContentsMargins(24, 24, 24, 24);
+        heroLayout->setSpacing(20);
+        auto *identity = new QVBoxLayout;
+        identity->setContentsMargins(0, 0, 0, 0);
+        identity->setSpacing(4);
+        auto *name = new QLabel{uiText("智录 GyanisScribe"), hero};
+        name->setWordWrap(true);
+        name->setTextFormat(Qt::PlainText);
+        applyTextRole(*name, TextRole::PageTitle);
+        identity->addWidget(name);
+        identity->addWidget(makeSecondary(uiText("版本 %1").arg(QApplication::applicationVersion()), hero));
+        identity->addSpacing(8);
+        identity->addWidget(makeSecondary(uiText("截图、标注、贴图、取色、录屏与文字识别的桌面效率工具。"), hero));
+        identity->addWidget(makeSecondary(uiText("界面与图标全部为本项目原创；本软件免费供任何人使用。"), hero));
+        identity->addStretch(1);
+        heroLayout->addWidget(logo, 0, Qt::AlignTop);
+        heroLayout->addLayout(identity, 1);
+        layout->addWidget(hero);
+
+        // 资源卡：仓库与第三方许可两条信息行
+        layout->addSpacing(32);
+        layout->addWidget(makeCaption(uiText("资源与许可")));
+        layout->addSpacing(12);
+        auto *resources = makeCard();
+        auto *resourcesLayout = new QVBoxLayout{resources};
+        resourcesLayout->setContentsMargins(0, 0, 0, 0);
+        resourcesLayout->setSpacing(0);
+        const auto makeInfoRow = [resources](const QString &title, QLabel *value) -> QWidget *
+        {
+            auto *row = new QWidget{resources};
+            auto *rowLayout = new QHBoxLayout{row};
+            rowLayout->setContentsMargins(24, 14, 24, 14);
+            rowLayout->setSpacing(16);
+            auto *label = new QLabel{title, row};
+            label->setWordWrap(true);
+            label->setTextFormat(Qt::PlainText);
+            applyTextRole(*label, TextRole::Body);
+            // 值列给足宽度且不换行：长仓库地址整行显示，而不是被挤成三截；窄窗下由 QLabel 自己的宽度兜底
+            value->setWordWrap(false);
+            rowLayout->addWidget(label, 0, Qt::AlignVCenter);
+            rowLayout->addStretch(1);
+            rowLayout->addWidget(value, 0, Qt::AlignVCenter | Qt::AlignRight);
+            return row;
+        };
+        auto *repositoryLink = makeLink(QStringLiteral("<a href=\"https://github.com/Gyanis9/GyanisScribe\">github.com/Gyanis9/GyanisScribe</a>"), uiText("项目仓库"), resources);
+        resourcesLayout->addWidget(makeInfoRow(uiText("项目仓库"), repositoryLink));
+        resourcesLayout->addWidget(new AboutRule{resources});
+        auto *licenseValue = new QLabel{QStringLiteral("docs/ThirdPartyLicenses.md"), resources};
+        licenseValue->setWordWrap(true);
+        licenseValue->setTextFormat(Qt::PlainText);
+        licenseValue->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        licenseValue->setObjectName(QStringLiteral("settingsRowDescription"));
+        licenseValue->setAccessibleName(uiText("第三方组件与许可证"));
+        applyTextRole(*licenseValue, TextRole::Body);
+        resourcesLayout->addWidget(makeInfoRow(uiText("第三方组件与许可证"), licenseValue));
+        layout->addWidget(resources);
+
+        // 更新卡：说明在上，检查与安装按钮靠右，状态行独占一行随结果变化
+        layout->addSpacing(32);
+        layout->addWidget(makeCaption(uiText("软件更新")));
+        layout->addSpacing(12);
+        auto *updateCard = makeCard();
+        auto *updateLayout = new QVBoxLayout{updateCard};
+        updateLayout->setContentsMargins(24, 24, 24, 24);
+        updateLayout->setSpacing(8);
+        auto *updateTitle = new QLabel{uiText("保持智录为最新版本"), updateCard};
+        updateTitle->setWordWrap(true);
+        updateTitle->setTextFormat(Qt::PlainText);
+        applyTextRole(*updateTitle, TextRole::DialogTitle);
+        updateLayout->addWidget(updateTitle);
+        updateLayout->addWidget(makeSecondary(uiText("检查新版本，并在软件内直接下载安装。"), updateCard));
+        updateLayout->addSpacing(8);
+        auto *actions = new QHBoxLayout;
+        actions->setContentsMargins(0, 0, 0, 0);
+        actions->setSpacing(kSpacingSmall);
+        actions->addStretch(1);
+        actions->addWidget(checkButton);
+        actions->addWidget(installButton);
+        // 布局接管新父控件时会把显式隐藏态清掉，这里重新压回初始的隐藏态，等检查结果再决定是否露出
+        installButton->setVisible(false);
+        updateLayout->addLayout(actions);
+        updateLayout->addWidget(status);
+        layout->addWidget(updateCard);
+        layout->addStretch(1);
         page->addBodyWidget(content);
         return page;
     }

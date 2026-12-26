@@ -5,6 +5,7 @@
 #include "Core/Privacy/RedactImage.h"
 #include "Gui/Controls/Button.h"
 #include "Gui/Controls/CheckBox.h"
+#include "Gui/Controls/GlassFrame.h"
 #include "Gui/Controls/LineEdit.h"
 #include "Gui/Controls/TextEdit.h"
 #include "Gui/Privacy/PrivacyReviewDialog.h"
@@ -19,7 +20,6 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
-#include <QPixmap>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScreen>
@@ -342,16 +342,17 @@ namespace GyanisScribe::Gui
         leftColumn->setSpacing(kSpacingSmall);
         mainRow->addLayout(leftColumn, 1);
 
-        m_previewLabel = new QLabel{this};
-        m_previewLabel->setObjectName(QStringLiteral("bugReportPreviewImage"));
-        m_previewLabel->setMinimumSize(420, 320);
-        m_previewLabel->setScaledContents(false);
-        m_previewLabel->setAlignment(Qt::AlignCenter);
+        // 预览由玻璃包裹层自绘并随控件尺寸重画；成员仍是 QLabel，外部按 QLabel 查找的约定不变
+        auto *preview = new Gui::GlassImagePreview{this};
+        preview->setObjectName(QStringLiteral("bugReportPreviewImage"));
+        preview->setMinimumSize(420, 320);
+        preview->setAlignment(Qt::AlignCenter);
         // 缩放后的图会反过来影响标签的建议尺寸：忽略它，版面大小只由左栏剩余的宽度决定
-        m_previewLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
-        m_previewLabel->setAccessibleName(uiText("截图预览"));
-        m_previewLabel->setToolTip(uiText("此处显示将随报告保存的截图副本；自动打码直接改在这张副本上。"));
-        leftColumn->addWidget(m_previewLabel, 1);
+        preview->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+        preview->setAccessibleName(uiText("截图预览"));
+        preview->setToolTip(uiText("此处显示将随报告保存的截图副本；自动打码直接改在这张副本上。"));
+        leftColumn->addWidget(preview, 1);
+        m_previewLabel = preview;
 
         m_redactionStatus = new QLabel{this};
         m_redactionStatus->setObjectName(QStringLiteral("bugReportRedactionStatus"));
@@ -510,12 +511,8 @@ namespace GyanisScribe::Gui
 
     void BugReportDialog::updatePreviewImage()
     {
-        if (m_reportImage.isNull())
-        {
-            m_previewLabel->clear();
-            return;
-        }
-        m_previewLabel->setPixmap(QPixmap::fromImage(m_reportImage).scaled(QSize{420, 320}, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        // 空图时玻璃层什么都不画，直接交给控件处理
+        m_previewLabel->setImage(m_reportImage);
     }
 
     void BugReportDialog::setStatus(const QString &text, const bool error)

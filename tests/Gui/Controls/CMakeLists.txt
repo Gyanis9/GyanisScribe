@@ -76,3 +76,19 @@ endif ()
 add_dependencies(TestControlsDialog DeployQtRuntime)
 include(GoogleTest)
 gtest_discover_tests(TestControlsDialog)
+# 截图玻璃包裹层：四边围合、模糊环境光、主题取值与窄窗收缩，独立进程持有一份 QApplication
+add_executable(TestControlsGlass TestGlassFrame.cpp)
+target_link_libraries(TestControlsGlass PRIVATE
+        Gui
+        Core
+        GTest::gtest
+        GTest::gtest_main
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Widgets)
+if (MSVC)
+    target_compile_options(TestControlsGlass PRIVATE /W4 /WX)
+endif ()
+add_dependencies(TestControlsGlass DeployQtRuntime)
+include(GoogleTest)
+gtest_discover_tests(TestControlsGlass)

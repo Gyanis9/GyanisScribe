@@ -572,9 +572,11 @@ namespace
         };
         ringCoversTarget();
         const QPoint beforeScroll = overlay->mapTo(&view.host, QPoint(0, 0));
-        scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->value() - 36);
+        QScrollBar *bar = scroll->verticalScrollBar();
+        // 聚焦滚动可能恰好把字段停到视口边缘，先确保有可回退的滚动量再验焦点环跟随。
+        bar->setValue(bar->value() >= 36 ? bar->value() - 36 : std::min(36, bar->maximum()));
         settle();
-        ASSERT_GT(scroll->verticalScrollBar()->value(), 0);
+        ASSERT_GT(bar->value(), 0);
         ASSERT_TRUE(target->isVisible());
         EXPECT_NE(overlay->mapTo(&view.host, QPoint(0, 0)), beforeScroll);
         ringCoversTarget();

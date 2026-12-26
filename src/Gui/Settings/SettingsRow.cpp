@@ -1,8 +1,11 @@
 #include "Gui/Settings/SettingsRow.h"
 
+#include "Core/Geometry/ContinuousCorner.h"
 #include "Gui/Settings/SettingsPage.h"
 #include "Gui/Theme/CornerStyle.h"
 #include "Gui/Theme/DesignTokens.h"
+
+#include <QEnterEvent>
 
 #include <QAbstractSpinBox>
 #include <QCheckBox>
@@ -390,11 +393,46 @@ namespace GyanisScribe::Gui
     void SettingsRow::paintEvent(QPaintEvent *event)
     {
         QWidget::paintEvent(event);
+        QPainter painter(this);
+        if (m_hovered && isEnabled())
+        {
+            // 悬停底色内缩 1px，避免压住分组卡片的描边。
+            const QRectF bounds = QRectF(rect()).adjusted(1, 1, -1, -1);
+            const ThemePalette &palette = activePalette();
+            if (activeThemeKind() == ThemeKind::HighContrast)
+            {
+                painter.fillRect(bounds, palette.hover);
+            }
+            else
+            {
+                const Core::CornerShape shape = Core::cornerShapeFor(Core::CornerRole::Compact, bounds.size());
+                Core::paintContinuousCorner(painter, bounds, shape, palette.hover, QPen{Qt::NoPen});
+            }
+        }
         if (!m_showTopDivider)
         {
             return;
         }
-        QPainter painter(this);
         painter.fillRect(0, 0, width(), themeBorderWidth(activeThemeKind()), activePalette().border);
+    }
+
+    void SettingsRow::enterEvent(QEnterEvent *event)
+    {
+        QWidget::enterEvent(event);
+        if (!m_hovered)
+        {
+            m_hovered = true;
+            update();
+        }
+    }
+
+    void SettingsRow::leaveEvent(QEvent *event)
+    {
+        QWidget::leaveEvent(event);
+        if (m_hovered)
+        {
+            m_hovered = false;
+            update();
+        }
     }
 } // namespace GyanisScribe::Gui

@@ -11,6 +11,7 @@
 #include "Gui/Controls/Button.h"
 #include "Gui/Controls/CheckBox.h"
 #include "Gui/Controls/ComboBox.h"
+#include "Gui/Controls/GlassFrame.h"
 #include "Gui/Controls/LineEdit.h"
 #include "Gui/Controls/MessageDialog.h"
 #include "Gui/Controls/ScrollBar.h"
@@ -25,7 +26,6 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDateTime>
-#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
@@ -35,9 +35,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
-#include <QPixmap>
 #include <QPushButton>
-#include <QResizeEvent>
 #include <QSaveFile>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -107,20 +105,6 @@ namespace
         slider->setRange(minimum, maximum);
         slider->setValue(value);
         return slider;
-    }
-
-    /**
-     * @brief 把预览图按标签当前大小等比缩上去
-     * @param image 最近的预览图
-     * @param label 预览标签
-     */
-    void showPreviewPixmap(const QImage &image, QLabel &label)
-    {
-        if (image.isNull())
-        {
-            return;
-        }
-        label.setPixmap(QPixmap::fromImage(image).scaled(label.size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
     }
 
     /**
@@ -361,37 +345,21 @@ namespace GyanisScribe::Gui
         renderPreview();
     }
 
-    void ShareDialog::resizeEvent(QResizeEvent *event)
-    {
-        QDialog::resizeEvent(event);
-        showPreviewPixmap(m_previewImage, *m_preview);
-    }
-
-    bool ShareDialog::eventFilter(QObject *watched, QEvent *event)
-    {
-        if (watched == m_preview && event->type() == QEvent::Resize)
-        {
-            showPreviewPixmap(m_previewImage, *m_preview);
-        }
-        return QDialog::eventFilter(watched, event);
-    }
-
     void ShareDialog::buildUi()
     {
         auto *root = new QHBoxLayout{this};
         root->setContentsMargins(kSpacingLarge, kSpacingLarge, kSpacingLarge, kSpacingLarge);
         root->setSpacing(kSpacingLarge);
 
-        m_preview = new QLabel{this};
+        // 预览由玻璃包裹层自绘并随控件尺寸重画，不再需要在 resizeEvent/eventFilter 里手工缩图
+        m_preview = new GlassImagePreview{this};
         m_preview->setObjectName(QStringLiteral("sharePreview"));
         m_preview->setMinimumSize(320, 240);
-        m_preview->setScaledContents(false);
         m_preview->setAlignment(Qt::AlignCenter);
         // 缩放后的图会反过来影响标签的建议尺寸：忽略它，版面大小只由左栏剩余的宽度决定
         m_preview->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
         m_preview->setAccessibleName(uiText("美化预览"));
         m_preview->setToolTip(uiText("此处显示应用当前样式后的效果；复制或保存的图片仍为原尺寸。"));
-        m_preview->installEventFilter(this);
         root->addWidget(m_preview, 1);
 
         auto *scroll = new QScrollArea{this};
@@ -785,7 +753,7 @@ namespace GyanisScribe::Gui
             return;
         }
         m_previewImage = *rendered;
-        showPreviewPixmap(m_previewImage, *m_preview);
+        m_preview->setImage(m_previewImage);
     }
 
     void ShareDialog::updateTemplateActions()

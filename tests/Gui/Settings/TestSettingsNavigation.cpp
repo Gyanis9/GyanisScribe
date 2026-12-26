@@ -574,10 +574,15 @@ namespace
                     ++accentColumns;
                 }
             }
-            EXPECT_EQ(accentColumns, 2) << themeName << ": selected accent strip";
             if (kind == ThemeKind::HighContrast)
             {
+                // 高对比度保留满宽 2px 焦点式描边，其余主题使用内缩的暖中性圆角底。
+                EXPECT_EQ(accentColumns, 2) << themeName << ": selected border";
                 expectColor(colorAt(nav, QPoint{selectedRect.left() + 1, selectedRect.center().y()}), palette.accent, themeName + " selected border");
+            }
+            else
+            {
+                EXPECT_EQ(accentColumns, 0) << themeName << ": selected item uses a neutral pill without an accent strip";
             }
 
             movePointer(nav, fillPoint(nav, common));
@@ -614,44 +619,90 @@ namespace
             QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, fillPoint(nav, capture));
             settle();
 
+            // 一级分类是分组标题：更大、更粗、用正文主色，点按只在展开箭头底座上给反馈。
             QListWidgetItem *header = findHeader(nav, QStringLiteral("数据"));
             ASSERT_NE(header, nullptr);
-            EXPECT_EQ(header->font().weight(), QFont::DemiBold);
-            EXPECT_EQ(header->font().pointSize(), 10);
+            EXPECT_EQ(header->font().weight(), QFont::Bold);
+            EXPECT_EQ(header->font().pointSize(), theme->font().pointSize() + 1);
             EXPECT_EQ(theme->font().weight(), QFont::Normal);
             EXPECT_EQ(theme->font().pointSize(), 10);
             const QRect headerRect = nav.visualItemRect(header);
-            const QImage headerShot = viewport->grab().toImage();
-            int nearest = 765;
-            for (int y = headerRect.top(); y <= headerRect.bottom(); ++y)
+            // 展开状态用向下的箭头；折叠后换成向右的箭头，并隐藏该组子项。
+            const auto disclosureInk = [&](const QRect &row)
             {
-                for (int x = headerRect.left() + 44; x <= headerRect.right(); ++x)
+                const QImage shot = viewport->grab().toImage();
+                int strongest = 765;
+                for (int y = row.top(); y <= row.bottom(); ++y)
                 {
-                    const QColor pixel = headerShot.pixelColor(x, y);
-                    const int distance = std::abs(pixel.red() - palette.secondaryText.red()) +
-                                         std::abs(pixel.green() - palette.secondaryText.green()) +
-                                         std::abs(pixel.blue() - palette.secondaryText.blue());
-                    nearest = std::min(nearest, distance);
+                    for (int x = row.left() + 12; x <= row.left() + 34; ++x)
+                    {
+                        const QColor pixel = shot.pixelColor(x, y);
+                        const int distance = std::abs(pixel.red() - palette.secondaryText.red()) +
+                                             std::abs(pixel.green() - palette.secondaryText.green()) +
+                                             std::abs(pixel.blue() - palette.secondaryText.blue());
+                        strongest = std::min(strongest, distance);
+                    }
                 }
-            }
-            EXPECT_LE(nearest, 6) << themeName << ": section header should use secondaryText";
+                return strongest;
+            };
+            EXPECT_LE(disclosureInk(headerRect), 6) << themeName << ": expanded disclosure uses secondary ink";
+            const auto textInkNear = [&](const QRect &row, const QColor &candidate, const int fromX)
+            {
+                const QImage shot = viewport->grab().toImage();
+                int nearest = 765;
+                for (int y = row.top(); y <= row.bottom(); ++y)
+                {
+                    for (int x = fromX; x <= row.right() - 4; ++x)
+                    {
+                        const QColor pixel = shot.pixelColor(x, y);
+                        const int distance = std::abs(pixel.red() - candidate.red()) +
+                                             std::abs(pixel.green() - candidate.green()) +
+                                             std::abs(pixel.blue() - candidate.blue());
+                        nearest = std::min(nearest, distance);
+                    }
+                }
+                return nearest;
+            };
+            EXPECT_LE(textInkNear(headerRect, palette.text, headerRect.left() + 30), 6) << themeName << ": enabled header uses primary text";
+            // 单击标题只切换展开状态，不改变当前选中项。
+            const QVariant beforeToggle = nav.currentPageId();
+            QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, fillPoint(nav, header));
+            settle();
+            EXPECT_EQ(nav.currentPageId(), beforeToggle);
+            EXPECT_FALSE(nav.isSectionExpanded(QStringLiteral("数据")));
+            EXPECT_TRUE(findPage(nav, QStringLiteral("历史"))->isHidden());
+            EXPECT_TRUE(findPage(nav, QStringLiteral("记忆库"))->isHidden());
+            EXPECT_LE(disclosureInk(headerRect), 6) << themeName << ": collapsed disclosure uses secondary ink";
+            QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, fillPoint(nav, header));
+            settle();
+            EXPECT_TRUE(nav.isSectionExpanded(QStringLiteral("数据")));
+            EXPECT_FALSE(findPage(nav, QStringLiteral("历史"))->isHidden());
+            // 父级悬停与按下只点亮箭头底座，不铺整行；与子项胶囊反馈明显不同。
+            const QRect hoveredHeader = nav.visualItemRect(header);
+            ASSERT_FALSE(hoveredHeader.isEmpty());
+            movePointer(nav, QPoint{hoveredHeader.left() + 23, hoveredHeader.center().y()});
+            expectColor(colorAt(nav, QPoint{hoveredHeader.left() + 17, hoveredHeader.center().y()}), palette.hover, themeName + " header hover chip");
+            expectColor(colorAt(nav, fillPoint(nav, header)), palette.surface, themeName + " header row outside chip stays quiet");
+            QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, fillPoint(nav, header));
+            settle();
+            expectColor(colorAt(nav, QPoint{hoveredHeader.left() + 17, hoveredHeader.center().y()}), palette.pressed, themeName + " header pressed chip");
+            QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, fillPoint(nav, header));
+            settle();
+            // 按下与抬起落在同一标题上：这次点击把刚展开的分组再次收起，当前页未变。
+            EXPECT_FALSE(nav.isSectionExpanded(QStringLiteral("数据")));
+            EXPECT_EQ(nav.currentPageId(), beforeToggle);
             nav.setEnabled(false);
             settle();
-            const QImage disabledShot = viewport->grab().toImage();
-            int disabledNearest = 765;
-            for (int y = headerRect.top(); y <= headerRect.bottom(); ++y)
-            {
-                for (int x = headerRect.left() + 44; x <= headerRect.right(); ++x)
-                {
-                    const QColor pixel = disabledShot.pixelColor(x, y);
-                    const int distance = std::abs(pixel.red() - palette.secondaryText.red()) +
-                                         std::abs(pixel.green() - palette.secondaryText.green()) +
-                                         std::abs(pixel.blue() - palette.secondaryText.blue());
-                    disabledNearest = std::min(disabledNearest, distance);
-                }
-            }
-            EXPECT_LE(disabledNearest, 6) << themeName << ": disabled header stays readable";
+            EXPECT_LE(textInkNear(headerRect, palette.secondaryText, headerRect.left() + 30), 6) << themeName << ": disabled header stays readable";
             nav.setEnabled(true);
+            settle();
+            // 当前页切回已折叠分组时自动展开，归属提示随之回来。
+            EXPECT_TRUE(nav.selectPage(QStringLiteral("opaque/history")));
+            settle();
+            EXPECT_TRUE(nav.isSectionExpanded(QStringLiteral("数据")));
+            EXPECT_EQ(nav.currentPageId().toString(), QStringLiteral("opaque/history"));
+            EXPECT_FALSE(findPage(nav, QStringLiteral("历史"))->isHidden());
+            leaveViewport(nav);
             settle();
         }
     }

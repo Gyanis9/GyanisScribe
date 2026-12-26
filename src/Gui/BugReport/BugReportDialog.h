@@ -30,6 +30,7 @@ class QTextEdit;
 namespace GyanisScribe::Gui
 {
     class Button;
+    class GlassImagePreview;
 
     /**
      * @brief Bug 报告对话框
@@ -166,7 +167,7 @@ namespace GyanisScribe::Gui
         std::vector<int>                      m_selectedRows;                  ///< 当前勾选并已打码的行号
         Core::ToolKind                        m_tool = Core::ToolKind::Mosaic; ///< 当前打码方式
 
-        QLabel      *m_previewLabel    = nullptr; ///< 左侧截图预览
+        GlassImagePreview *m_previewLabel = nullptr; ///< 左侧截图预览：自绘玻璃包裹层，仍是 QLabel
         QLabel      *m_redactionStatus = nullptr; ///< 预览下方的打码状态
         QLabel      *m_status          = nullptr; ///< 动作结果状态行
         QLineEdit   *m_title           = nullptr; ///< 报告标题

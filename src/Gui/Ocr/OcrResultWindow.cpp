@@ -13,6 +13,7 @@
 #include "Core/Ocr/OcrTextExporter.h"
 #include "Gui/Controls/Button.h"
 #include "Gui/Controls/ComboBox.h"
+#include "Gui/Controls/GlassFrame.h"
 #include "Gui/Controls/TextEdit.h"
 #include "Gui/Resources/IconProvider.h"
 #include "Gui/Theme/DesignTokens.h"
@@ -48,73 +49,8 @@ namespace
     constexpr int kPreviewMinimumWidth  = 320;
     constexpr int kPreviewMinimumHeight = 240;
 
-    /// 高亮框的线宽，逻辑像素
-    constexpr int kHighlightPenWidth = 2;
-
     /// 置信度从小数换成百分数的倍率
     constexpr double kConfidencePercentScale = 100.0;
-
-    /**
-     * @brief 左侧原图预览：等比摆图，再把当前行的方框圈出来
-     * @details 它不认识识别结果，只接一张图与一个方框；方框由外层用 Core 的换算算好递进来，
-     *          摆图与画框因此必然同源，不会点着第 3 行圈住第 2 行。
-     */
-    class Preview : public QWidget
-    {
-    public:
-        Preview()
-        {
-            setMinimumSize(kPreviewMinimumWidth, kPreviewMinimumHeight);
-        }
-
-        /// 要画的图；传空图就等于什么都不画
-        void setImage(const QImage &image)
-        {
-            m_image = image;
-            update();
-        }
-
-        /// 当前高亮方框（预览控件坐标）与颜色；空方框表示不圈任何行
-        void setHighlight(const std::optional<QRect> &highlight, const QColor &color)
-        {
-            m_highlight = highlight;
-            m_color     = color;
-            update();
-        }
-
-    protected:
-        void paintEvent(QPaintEvent *) override
-        {
-            QPainter painter{this};
-            if (m_image.isNull())
-            {
-                return;
-            }
-
-            const auto display = GyanisScribe::Core::displayRectFor(size(), m_image.size());
-            if (display.isEmpty())
-            {
-                return;
-            }
-
-            // 底图先画，行框后画：框是叠加在图上的说明，不该被图盖住
-            painter.drawImage(display, m_image);
-            if (!m_highlight)
-            {
-                return;
-            }
-
-            QPen pen{m_color};
-            pen.setWidth(kHighlightPenWidth);
-            painter.setPen(pen);
-            painter.drawRect(*m_highlight);
-        }
-
-    private:
-        QImage               m_image;            ///< 原图
-        std::optional<QRect> m_highlight;        ///< 当前行的方框
-        QColor               m_color{Qt::black}; ///< 方框颜色，由外层按主题给
-    };
 
     /**
      * @brief 造一个带图标、tooltip 与无障碍名的工具按钮
@@ -233,8 +169,11 @@ namespace GyanisScribe::Gui
         auto *root = new QHBoxLayout{this};
         root->setContentsMargins(GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge, GyanisScribe::Gui::kSpacingLarge);
         root->setSpacing(GyanisScribe::Gui::kSpacingMedium);
-        m_preview = new Preview;
-        m_preview->setObjectName(QStringLiteral("ocrPreview"));
+        // 左侧原图预览：整幅图落在玻璃包裹层里，行框叠在图上；方框由外层按 imageRect 换算后递进来
+        auto *preview = new Gui::GlassFrameWidget;
+        preview->setMinimumSize(kPreviewMinimumWidth, kPreviewMinimumHeight);
+        preview->setObjectName(QStringLiteral("ocrPreview"));
+        m_preview = preview;
         root->addWidget(m_preview, 3);
 
         auto *right = new QVBoxLayout;
@@ -481,9 +420,12 @@ namespace GyanisScribe::Gui
 
     void OcrResultWindow::refreshPreview()
     {
-        auto *preview = dynamic_cast<Preview *>(m_preview);
+        auto *preview = static_cast<Gui::GlassFrameWidget *>(m_preview);
         preview->setImage(m_image);
-        m_highlight = highlightRectFor(m_result, m_lineIndex, m_image.size(), m_preview->size());
+        // 行框按图片在玻璃框内的实际落位缩放并平移到控件坐标，摆图与画框同源
+        const QRect display = preview->imageRect();
+        const std::optional<QRect> line = highlightRectFor(m_result, m_lineIndex, m_image.size(), display.size());
+        m_highlight = line ? std::optional<QRect>{line->translated(display.topLeft())} : std::nullopt;
         preview->setHighlight(m_highlight, m_theme.palette().accent);
     }
 

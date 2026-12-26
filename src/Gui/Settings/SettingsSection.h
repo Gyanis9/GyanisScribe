@@ -75,10 +75,13 @@ namespace GyanisScribe::Gui
     private:
         SettingsSection(QString title, QString description, bool subsection, QWidget *parent);
         void updateDividers();
+        /** @brief 绘制分组卡片：浅色圆角底板与 1px 描边，标题留在卡片外。 */
+        void paintEvent(QPaintEvent *event) override;
 
         QLabel *m_titleLabel = nullptr;
         QVBoxLayout *m_layout = nullptr;
         QVBoxLayout *m_entriesLayout = nullptr;
         QList<QWidget *> m_entries;
+        bool m_subsection = false;
     };
 } // namespace GyanisScribe::Gui

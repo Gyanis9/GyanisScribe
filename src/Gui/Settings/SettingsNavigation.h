@@ -21,9 +21,9 @@ namespace GyanisScribe::Gui
 {
     /**
      * @brief 按分区组织的设置目录
-     * @details 只持有列表项与页面标识，不创建页面也不读取配置。分区标题只用于显示，
-     *          不可选择、不可聚焦；页面标识由调用方提供，不依赖行号。目录由自绘委托
-     *          显示选中、悬停与按下态，并沿用公共的键盘焦点环。
+     * @details 只持有列表项与页面标识，不创建页面也不读取配置。分区标题读作分组标题，
+     *          不可被选中或键盘聚焦，但可点击切换展开/折叠；页面标识由调用方提供，不依赖行号。
+     *          目录由自绘委托显示父级与子项各自的悬停、按下与选中态，并沿用公共的键盘焦点环。
      */
     class SettingsNavigation final : public ListWidget
     {
@@ -79,6 +79,14 @@ namespace GyanisScribe::Gui
          * @param compact true 为 176px，false 为 224px
          */
         void setCompact(bool compact);
+
+        /**
+         * @brief 查询分组当前是否展开
+         * @param section 分组标题
+         * @return 未登记的分组按展开处理
+         * @note 当前页所在分组始终保持展开，只有其它多页分组可被用户折叠
+         */
+        [[nodiscard]] bool isSectionExpanded(const QString &section) const;
 
     signals:
         /**
@@ -151,8 +159,9 @@ namespace GyanisScribe::Gui
         struct Section
         {
             QString                 name;   ///< 分区标题
-            QListWidgetItem        *header = nullptr; ///< 不可选的标题行
+            QListWidgetItem        *header = nullptr; ///< 不可选的标题行：点击切换展开/折叠
             QList<QListWidgetItem *> pages; ///< 按登记顺序的页面行
+            bool                    collapsed = false; ///< 用户折叠状态；当前页所在分组会被强制展开
         };
 
         void onCurrentItemChanged(QListWidgetItem *current);
@@ -163,6 +172,7 @@ namespace GyanisScribe::Gui
          */
         void updateSectionHeaders();
         void applyEntryFonts();
+        void toggleSection(QListWidgetItem *header);
         void clearPressed();
         [[nodiscard]] QListWidgetItem *findEntryItem(const QVariant &pageId) const;
         [[nodiscard]] Section *findSection(const QString &name);
@@ -172,6 +182,7 @@ namespace GyanisScribe::Gui
         QList<Section> m_sections;  ///< 分区，按首次出现顺序
         QVariant       m_currentId; ///< 当前选择对应的页面身份
         QVariant       m_pressedId; ///< 左键按住中的页面身份
+        QListWidgetItem *m_pressedItem = nullptr; ///< 左键按住中的行（父级标题也记录按下态）
         bool           m_updating = false; ///< 程序重入选择时屏蔽用户信号
         bool           m_compact  = false; ///< 当前是否为紧宽档
     };
