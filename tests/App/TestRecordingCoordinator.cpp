@@ -749,6 +749,8 @@ TEST_F(RecordingCoordinatorFixture, UnsupportedCaptureExclusionRecordsWithoutSho
     for (const auto &request: {requestFor(RecordMode::FullScreen, QRect{}), requestFor(RecordMode::Region, QRect{2, 2, 4, 4})})
     {
         const auto previous = m_platform.m_excludedHandles.size();
+        m_finished = false;
+        m_frameSize = {};
         ASSERT_TRUE(m_coordinator->startRecording(request));
         ASSERT_TRUE(m_coordinator->isRecording());
         EXPECT_FALSE(m_coordinator->isHudVisible());

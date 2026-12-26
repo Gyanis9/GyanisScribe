@@ -1129,9 +1129,18 @@ TEST_F(CornerControlsFixture, ThemedPopupViewsKeepTheSquircleSurface)
                 << static_cast<int>(kind) << " 档下弹层视图没铺该档 surface；中心取色 " << image.pixelColor(100, 100).name(QColor::HexArgb).toStdString();
         // 弹层是压在别的内容上的浮层：三档都要一圈 borderStrong 微边缘，浅深档 1px、高对比度档 2px。
         // 顶边中点在文字与项高亮之外，那里没有这一档的 borderStrong 就说明描边只落在高对比度档
-        EXPECT_EQ(image.pixelColor(image.width() / 2, 0), GyanisScribe::Gui::paletteFor(kind).borderStrong)
-                << static_cast<int>(kind) << " 档下弹层视图的顶边没有 borderStrong 微边缘；顶边取色 "
-                << image.pixelColor(image.width() / 2, 0).name(QColor::HexArgb).toStdString();
+        // 描边走抗锯齿路径，直边上某一通道也可能有 1 级的覆盖舍入；要求不透明且各通道贴近 borderStrong，
+        // 不能把 surface 或透明像素当成描边。与半透明手柄的取样判据相同：alpha 精确、RGB 每通道 ±2
+        const QColor topEdge = image.pixelColor(image.width() / 2, 0);
+        const QColor border = GyanisScribe::Gui::paletteFor(kind).borderStrong;
+        EXPECT_EQ(topEdge.alpha(), border.alpha())
+                << static_cast<int>(kind) << " 档下弹层视图的顶边没有不透明的 borderStrong 微边缘；顶边取色 "
+                << topEdge.name(QColor::HexArgb).toStdString();
+        const auto describeTopEdge = [&]()
+        { return std::format("{} 档下弹层顶边取色 {}", static_cast<int>(kind), topEdge.name(QColor::HexArgb).toStdString()); };
+        EXPECT_LE(std::abs(topEdge.red() - border.red()), 2) << describeTopEdge();
+        EXPECT_LE(std::abs(topEdge.green() - border.green()), 2) << describeTopEdge();
+        EXPECT_LE(std::abs(topEdge.blue() - border.blue()), 2) << describeTopEdge();
         EXPECT_EQ(image.pixelColor(0, 0).alpha(), 0) << static_cast<int>(kind) << " 档下弹层视图左上角不透明，方角底又回来了；左上角取色 "
                                                      << image.pixelColor(0, 0).name(QColor::HexArgb).toStdString();
     }
