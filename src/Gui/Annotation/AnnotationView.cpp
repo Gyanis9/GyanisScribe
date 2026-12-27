@@ -1013,10 +1013,12 @@ namespace GyanisScribe::Gui
             return;
         }
 
-        // 尺寸不变，只换底图：标注坐标不动、撤销历史保留，屏上位置仍按选框原点铺
+        // 新底图的左上角在冻屏里挪了：图形与撤销历史里存的坐标整体反向平移，屏幕上仍钉在原敏感内容处。
+        // 先钉新原点再换底图：rebaseCanvas 同步发 canvasChanged，GPU 层在那次回调里就按新原点重烘。
+        const QPoint offset = m_stageCanvasOrigin - m_stageSelection.topLeft();
         m_panOffset         = {};
         m_stageCanvasOrigin = m_stageSelection.topLeft();
-        m_engine.refreshCanvas(*cropped);
+        m_engine.rebaseCanvas(*cropped, offset);
         emit selectionCommitted(m_stageSelection);
     }
 
@@ -1166,10 +1168,10 @@ namespace GyanisScribe::Gui
         }
         if (m_stageMovingSelection)
         {
-            m_stageMoveMoved    = true;
-            m_stageCanvasOrigin = target.topLeft();
+            // 移动期间不动画布原点：图形钉在冻屏的屏幕原处，提交时随底图一起搬坐标系
+            m_stageMoveMoved = true;
         }
-        // 缩放期间画布原点不动：新露出来的那块先压暗，图形钉在屏幕原处
+        // 缩放与移动期间画布原点都不动：新露出来的那块先压暗，图形钉在屏幕原处
         m_stageSelection    = target;
         m_stageDimSelection = target;
         // ponytail: 整视图重绘换取“任何旧边框/抓点/浮层旧位置都不残留”；
@@ -1732,9 +1734,31 @@ namespace GyanisScribe::Gui
 
     void AnnotationView::wheelEvent(QWheelEvent *event)
     {
-        auto delta = event->angleDelta();
+        const auto angle = event->angleDelta();
+        const bool shifted = event->modifiers().testFlag(Qt::ShiftModifier);
+        // 带 Ctrl/Alt/Meta 的滚轮留给别的意图（贴图缩放/旋转一类），只有不带修饰键的纵向滚轮才调线宽
+        const bool plainWheel = event->modifiers() == Qt::NoModifier;
+        // 指针必须落在画布上：全屏静止层里视图铺满整屏，压暗区上的裸滚轮不该改线宽
+        const bool overCanvas = !m_engine.canvas().logicalSize.isEmpty() && canvasDisplayRect().contains(event->position().toPoint());
+        // 滚轮优先级：Shift+纵向始终是横滚平移（看得更细，线宽另有入口）；当前工具吃线宽且指针在画布上时
+        // 无修饰键的纵向滚轮改调线宽，不足一格或已到两端也由视图吃掉不平移，免得调宽连带滚动画布；其余情况才平移。
+        if (overCanvas && angle.y() != 0 && plainWheel && Core::toolUsesLineWidth(m_engine.activeTool()))
+        {
+            // 高精度滚轮（触控板）一格可能远小于 120：余量留到下一拍，攒满一格才走一档
+            m_widthWheelRemainder += angle.y();
+            const int notches = m_widthWheelRemainder / 120;
+            if (notches != 0)
+            {
+                m_widthWheelRemainder -= notches * 120;
+                emit widthStepRequested(notches);
+            }
+            event->accept();
+            return;
+        }
+        m_widthWheelRemainder = 0;
+        auto delta = angle;
         // Shift 把纵向滚轮切成横滚：与多数看图工具同一套键位
-        if (delta.x() == 0 && event->modifiers().testFlag(Qt::ShiftModifier))
+        if (delta.x() == 0 && shifted)
         {
             delta = QPoint{delta.y(), 0};
         }
@@ -1954,7 +1978,8 @@ namespace GyanisScribe::Gui
             {
                 if (m_engine.activeTool() == Core::ToolKind::Select)
                 {
-                    m_engine.clearSelection();
+                    // 选中状态先留着：这一按可能是拖动选框（换底图后选中与历史都要还在）；
+                    // 没挪动的单击才在松手时清掉，与以前一致。
                     m_mousePointWidget        = event->pos();
                     m_hasPendingStageSelectionDrag = false;
                     m_pendingStageSelectionDrag    = QPoint{};
@@ -2308,6 +2333,8 @@ namespace GyanisScribe::Gui
                 commitStageSelectionMove();
             } else
             {
+                // 按在选框里没挪动：仍是单击清选中
+                m_engine.clearSelection();
                 update(currentDisplayRect());
             }
             event->accept();

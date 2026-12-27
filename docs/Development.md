@@ -181,7 +181,7 @@ runner 上需要显式提供的三项配置（Qt 路径、vcvars64、Conan 档�
 
 ### 标注窗全屏选框层拖动
 
-- **结构门禁**：4K（3840×2160）大选区连续 40 步拖动，顶层窗口 Move/Resize 必须为 0；拖动/缩放在 16ms 节拍上合并（第一次立即生效，松手按抬起点冲刷），每次落帧都整视图重绘（放弃旧的局部脏区优化，换取任何旧边框、抓点或浮层旧位置都不残留）；全屏层的选框边框不再由子控件绘制，而是自己的原生窗口：`StageBorderWindow` 把全局逻辑选框按捕获屏 DPR 换算成物理矩形并渲染预乘图，交给 `Platform::Windows::LayeredBorderWindow` 上屏；移动与尺寸/抓点变化都以 `UpdateLayeredWindow` 同时提交位置与表面（不再单独 `SetWindowPos`；否则 DWM/MPO 可能把旧表面多留几帧，表现为移动路径上的旧蓝框拖影）。原生创建失败、运行时上屏/显示失败或非 Windows 时回退到 `StageBorderOverlay` 子覆盖层（不得删除，一轮只记一条 warning、不再重试），它在自己的脏环内先画底图（冻屏、压暗、图形），再画新边框/抓点，旧边框不依赖父视图重绘；压暗边也随鼠标事件更新，仅补旧/新压暗矩形的对称差，图形与画布原点仍按 16ms 节拍落帧；边框与压暗边必须同拍，否则快速拖动时两者错位会露出亮/暗条带。开窗只画整帧，落定后不再重绘。测试门禁：边框已不在视图的渲染结果里，判据不得用 `view->grab()`，真实屏幕一律用 `QScreen::grabWindow` 抓像素；原生 smoke 用例核对分层窗的属主、样式与位置，以及拖动即时跟手、标注窗隐藏时一起隐藏；180Hz 录屏抽帧验收由本人在实机执行。用例为 `FourKSelectionDragRepaintsWholeFramesWithoutMovingTheWindow`、`SelectionMoveRepaintsTheWholeView`、`SelectionMoveRepaintsTheWholeViewAndKeepsShapesAtTheNewPosition`、`StageBorderFollowsThePointerWithinOneDragTick`、`StageBorderOverlayErasesItsOwnPreviousFrame`、`StageBorderOverlayErasesTheOldBorderOnScreen`、`FastDragWithVisibleGripsLeavesNoOldBorderOnScreen`、`StageOpenPaintsOnlyWholeFrames`、`NativeBorderWindowTracksTheSelectionAndHidesWithTheStage`、`LayeredBorderWindowIsLayeredClickThroughAndOwned`、`StageBorderPhysicalRectFollowsDpr`、`StageFrameRendererKeepsInteriorTransparentAndFrameAccent`、`StageFrameRendererScalesToDevicePixelRatio`。
+- **结构门禁**：4K（3840×2160）大选区连续 40 步拖动，顶层窗口 Move/Resize 必须为 0；拖动/缩放在 16ms 节拍上合并（第一次立即生效，松手按抬起点冲刷），每次落帧都整视图重绘（放弃旧的局部脏区优化，换取任何旧边框、抓点或浮层旧位置都不残留）；全屏层的选框边框不再由子控件绘制，而是自己的原生窗口：`StageBorderWindow` 把全局逻辑选框按捕获屏 DPR 换算成物理矩形并渲染预乘图，交给 `Platform::Windows::LayeredBorderWindow` 上屏；移动与尺寸/抓点变化都以 `UpdateLayeredWindow` 同时提交位置与表面（不再单独 `SetWindowPos`；否则 DWM/MPO 可能把旧表面多留几帧，表现为移动路径上的旧蓝框拖影）。原生创建失败、运行时上屏/显示失败或非 Windows 时回退到 `StageBorderOverlay` 子覆盖层（不得删除，一轮只记一条 warning、不再重试），它在自己的脏环内先画底图（冻屏、压暗、图形），再画新边框/抓点，旧边框不依赖父视图重绘；压暗边也随鼠标事件更新，仅补旧/新压暗矩形的对称差，图形与画布原点仍按 16ms 节拍落帧；边框与压暗边必须同拍，否则快速拖动时两者错位会露出亮/暗条带。开窗只画整帧，落定后不再重绘。测试门禁：边框已不在视图的渲染结果里，判据不得用 `view->grab()`，真实屏幕一律用 `QScreen::grabWindow` 抓像素；原生 smoke 用例核对分层窗的属主、样式与位置，以及拖动即时跟手、标注窗隐藏时一起隐藏；180Hz 录屏抽帧验收由本人在实机执行。用例为 `FourKSelectionDragRepaintsWholeFramesWithoutMovingTheWindow`、`SelectionMoveRepaintsTheWholeView`、`SelectionMoveRepaintsTheWholeViewAndKeepsShapesAnchored`、`StageBorderFollowsThePointerWithinOneDragTick`、`StageBorderOverlayErasesItsOwnPreviousFrame`、`StageBorderOverlayErasesTheOldBorderOnScreen`、`FastDragWithVisibleGripsLeavesNoOldBorderOnScreen`、`StageOpenPaintsOnlyWholeFrames`、`NativeBorderWindowTracksTheSelectionAndHidesWithTheStage`、`LayeredBorderWindowIsLayeredClickThroughAndOwned`、`StageBorderPhysicalRectFollowsDpr`、`StageFrameRendererKeepsInteriorTransparentAndFrameAccent`、`StageFrameRendererScalesToDevicePixelRatio`。
 - **方法**：离屏平台下的结构判据，不测绝对帧时间；实机手感由本人验收，不在自动门禁里代替。
 
 ### 标注窗 GPU 单表面（Stage B）
@@ -347,6 +347,7 @@ README 与使用指南中的界面图全部由 `tests/Main/UiShotTool.cpp` 离�
 | 录屏最长时长 | +2 | 913 |
 | 点名另一块屏幕 | +1 | 914 |
 | AppController 直测 | +8 | 922 |
+| 画布滚轮调标注线宽 | +9 | 931（待全量复核） |
 
 后续里程碑与两档名单如下：
 
@@ -374,7 +375,7 @@ README 与使用指南中的界面图全部由 `tests/Main/UiShotTool.cpp` 离�
 
 贴图上直接标注（与标注窗同一套工具与快捷键，`Esc` 收工后烘焙回原图）、文件与链接拖到贴图上生成新图（动图连来源一并带走并继续播放，多件依次错开）、历史选区与 `R` / `Shift+R` 循环挑选、界面元素检测（悬停细分到按钮、输入框一级，`,` / `.` 在层级间升降）、自动保存与快速保存热键、截图音效、`Ctrl+P` 打印、成品边框与投影、取色六档写法与最近取色、命令行（`--capture` / `--to` / `--exec` / `--pin` / `--pick`）、贴图组管理窗、录屏倒计时与编码器设置、GIF 档帧率联动、剪贴板文件转贴图、高亮加宽三档、文字标注多行输入（回车换行、`Ctrl+回车` 落定）、箭头头部款式与大小各三档、贴图的翻转/灰度/反色（视图变换不进成品）、贴图裁剪（拖框落定，动图不进这一档）、「复制为文件」（剪贴板中交一条本地路径）、贴图多选（`Ctrl`+点选，整组移动/缩放/开关）、「只显示这一张」、贴图背景色（白板，五项预设与自定义）。
 
-标注线型三档（实线/虚线/点线）、标注圆角矩形、标注缩放的中心点（`Ctrl`）与等比例（`Shift`）两档、标注的椭圆形状档（马赛克/高斯模糊收进内切椭圆，高亮/橡皮擦换圆头）、文字描边色三档（自动反差/白/黑）、序号多组计数（三组各排各的号）、放大镜工具（源框 2 倍放大为旁边插图，右侧放不下时翻到左侧）、标注窗 `F5` 刷新截图（重抓该区域换底图，标注、选中与撤销历史均保留）、选区尺寸输入（`S`）与任意长宽比锁（`A`，锁定的档位跨轮次记住）、圆角截图开关与拖框三分网格、贴图右键「自定义尺寸…」（输入「宽x高」缩到精确宽度，或填写倍率如 `2x`、`50%`）与「窗口阴影」（围一圈投影，坐标与吸附均不变）、二维码/条形码识别（zxing-cpp 后端，认出即进剪贴板、不关窗）、全套 SVG 图标按统一画法规格重绘（24 网格、内容压 2..22、1.5 单档线宽、截图/录屏两族共用外框，规格与判据见 `docs/UiStyleGuide.md`），并修正高 DPI 图标副本被渲染成两倍大且裁半的 `IconProvider` 口径错误（`render()` 改为显式给出逻辑边界）、贴图方向键逐像素移动（裸按一格、`Shift` 十格，多选整组按同一位移跟随）与 `Ctrl+V` 用剪贴板内容替换当前贴图（图像、文本卡片、颜色卡片均可替换，摆位与倍率不变，动图当场拒绝并给出替代做法）。
+标注线型三档（实线/虚线/点线）、标注圆角矩形、标注缩放的中心点（`Ctrl`）与等比例（`Shift`）两档、标注的椭圆形状档（马赛克/高斯模糊收进内切椭圆，高亮/橡皮擦换圆头）、文字描边色三档（自动反差/白/黑）、序号多组计数（三组各排各的号）、放大镜工具（源框 2 倍放大为旁边插图，右侧放不下时翻到左侧）、标注窗 `F5` 刷新截图（重抓该区域换底图，标注、选中与撤销历史均保留）、选区尺寸输入（`S`）与任意长宽比锁（`A`，锁定的档位跨轮次记住）、圆角截图开关与拖框三分网格、贴图右键「自定义尺寸…」（输入「宽x高」缩到精确宽度，或填写倍率如 `2x`、`50%`）与「窗口阴影」（围一圈投影，坐标与吸附均不变）、二维码/条形码识别（zxing-cpp 后端，认出即进剪贴板、不关窗）、全套 SVG 图标按统一画法规格重绘（24 网格、内容压 2..22、1.5 单档线宽、截图/录屏两族共用外框，规格与判据见 `docs/UiStyleGuide.md`），并修正高 DPI 图标副本被渲染成两倍大且裁半的 `IconProvider` 口径错误（`render()` 改为显式给出逻辑边界）、贴图方向键逐像素移动（裸按一格、`Shift` 十格，多选整组按同一位移跟随）与 `Ctrl+V` 用剪贴板内容替换当前贴图（图像、文本卡片、颜色卡片均可替换，摆位与倍率不变，动图当场拒绝并给出替代做法）、画布滚轮调标注线宽（指针在画布内且当前工具使用线宽时，无修饰键纵向滚轮沿 2/4/6/8 阶梯增减线宽并夹在两端，滑块提示实时显示像素值，选中图形预览与默认值同步；`Shift` 横滚、修饰键与不适用工具仍平移）。
 
 `F5` 刷新的行为是：重抓当前贴图覆盖的那块屏幕内容并替换画面，摆位、缩放、角度与透明度均不变。抓取前需暂时移开当前贴图（贴图为置顶窗口，不隐藏会抓到「贴图自身」，第二次起画面冻结在第一帧），抓取完成后无论成败都恢复原样。按住不放时由键盘自动重复连续触发，可观察实时画面挑选一帧，松手后定格在最后抓取的一帧；右键「刷新这一张」走同一路径。缩到小图与动图两档时该菜单项为灰色并注明原因（方块面积不是图像面积；替换的静态帧会被下一帧覆盖）。
 

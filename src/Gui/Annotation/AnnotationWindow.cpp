@@ -158,6 +158,15 @@ namespace GyanisScribe::Gui
         layout->addWidget(m_view);
         // 全屏层画完第一帧再通知宿主收遮罩：中间不露实时桌面
         QObject::connect(m_view, &AnnotationView::firstFramePainted, this, &AnnotationWindow::firstFramePainted);
+        // 画布上滚轮调线宽：走工具栏的滑块路径，选中图形预览/撤销/默认值与拖滑块一致；只在标注进行中生效
+        QObject::connect(m_view, &AnnotationView::widthStepRequested, this,
+                         [this](const int steps)
+                         {
+                             if (m_roundActive)
+                             {
+                                 m_toolbar->stepWidth(steps);
+                             }
+                         });
         // 选框每滑一帧，工具栏与面板跟着重摆；落定时再报给宿主记账
         QObject::connect(m_view, &AnnotationView::stageSelectionMoved, this,
                          [this](const QRect &selection)

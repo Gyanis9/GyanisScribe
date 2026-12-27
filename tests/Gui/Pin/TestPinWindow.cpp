@@ -3884,4 +3884,110 @@ namespace GyanisScribe
         EXPECT_EQ(window.geometry().right(), available.left() + Core::kEdgeStripWidth - 1);
     }
 
+    /**
+     * @brief 钉住贴图直接标注的画布滚轮调线宽：步进、夹住、滑块与提示同步，且不缩放/旋转贴图；收工后失效
+     * @details 贴图画面本身就是画布区域：按 R 切矩形后裸纵向滚轮向上走一档（4→6），到顶停住，
+     *          到底停住；带 Ctrl 的滚轮不归线宽管；手动拖滑块后滚轮从新档位接着走；
+     *          收工之后同一视图上的滚轮不能再改线宽。
+     */
+    TEST_F(PinWindowFixture, WheelOverCanvasStepsWidthWithoutScalingThePin)
+    {
+        auto &window = makeWindow();
+        window.startAnnotation();
+        ASSERT_TRUE(window.isAnnotating());
+        auto *view    = window.findChild<Gui::AnnotationView *>();
+        auto *toolbar = window.findChild<Gui::AnnotationToolbar *>();
+        ASSERT_NE(view, nullptr);
+        ASSERT_NE(toolbar, nullptr);
+        auto *slider = toolbar->findChild<QSlider *>();
+        ASSERT_NE(slider, nullptr);
+        pressKey(window, Qt::Key_R);
+        ASSERT_TRUE(toolbar->toolButtonAt(1)->isChecked()) << "按 R 没切到矩形";
+        ASSERT_EQ(toolbar->currentWidth(), 4);
+
+        const auto wheel = [view](const int angleY, const Qt::KeyboardModifiers modifiers)
+        {
+            const QPointF local{20.0, 20.0};
+            QWheelEvent event{local, QPointF{view->mapToGlobal(local.toPoint())}, QPoint{}, QPoint{0, angleY}, Qt::NoButton, modifiers, Qt::NoScrollPhase, false};
+            QApplication::sendEvent(view, &event);
+        };
+
+        wheel(120, Qt::NoModifier);
+        EXPECT_EQ(toolbar->currentWidth(), 6) << "画布内裸滚轮向上一格没有从 4 走到 6";
+        EXPECT_EQ(slider->value(), 2) << "滚轮改了线宽，滑块没同步";
+        EXPECT_EQ(slider->toolTip(), QString::fromUtf8("线宽（当前 6 像素；在画布上滚动滚轮可调节）")) << "提示没实时反馈当前粗细";
+        EXPECT_TRUE(nearEqual(window.scale(), 1.0, kScaleTolerance)) << "调线宽时把贴图缩了";
+        EXPECT_TRUE(nearEqual(window.rotationDegrees(), 0.0, kDegreesTolerance)) << "调线宽时把贴图转了";
+
+        wheel(120, Qt::NoModifier);
+        EXPECT_EQ(toolbar->currentWidth(), 8);
+        wheel(120, Qt::NoModifier);
+        EXPECT_EQ(toolbar->currentWidth(), 8) << "顶档再往上该停住";
+        wheel(-120 * 10, Qt::NoModifier);
+        EXPECT_EQ(toolbar->currentWidth(), 2) << "向下滚到底没夹在 2";
+        EXPECT_EQ(slider->value(), 0);
+        wheel(-120, Qt::NoModifier);
+        EXPECT_EQ(toolbar->currentWidth(), 2) << "底档再往下该停住";
+
+        // 带 Ctrl 的滚轮不归线宽管
+        const int widthBeforeCtrl = toolbar->currentWidth();
+        wheel(120, Qt::ControlModifier);
+        EXPECT_EQ(toolbar->currentWidth(), widthBeforeCtrl) << "Ctrl+滚轮不该改线宽";
+
+        // 手动拖滑块后，滚轮从滑块的新档位接着走
+        slider->setValue(1);
+        ASSERT_EQ(toolbar->currentWidth(), 4);
+        wheel(120, Qt::NoModifier);
+        EXPECT_EQ(toolbar->currentWidth(), 6) << "拖过滑块后滚轮没从新档位接着走";
+        EXPECT_EQ(slider->value(), 2);
+
+        // 不吃线宽的工具（选择）上滚轮不改线宽
+        pressKey(window, Qt::Key_V);
+        ASSERT_TRUE(toolbar->toolButtonAt(0)->isChecked()) << "按 V 没切到选择";
+        const int widthAtSelect = toolbar->currentWidth();
+        wheel(120, Qt::NoModifier);
+        EXPECT_EQ(toolbar->currentWidth(), widthAtSelect) << "选择工具不吃线宽，滚轮却改了线宽";
+
+        // 收工之后标注编辑态结束，同一视图上的滚轮不再改线宽
+        window.finishAnnotation();
+        ASSERT_FALSE(window.isAnnotating());
+        wheel(120, Qt::NoModifier);
+        EXPECT_EQ(toolbar->currentWidth(), widthAtSelect) << "收工后画布滚轮还改了线宽";
+    }
+
+    /**
+     * @brief 钉住贴图直接标注重开一轮后画布滚轮调线宽恢复生效
+     * @details 收工后重新进入标注，工具键与滚轮都照常走桥，线宽接着上一轮记忆的档位步进。
+     */
+    TEST_F(PinWindowFixture, WheelOverCanvasStepsWidthAgainOnTheNextAnnotationRound)
+    {
+        auto &window = makeWindow();
+        window.startAnnotation();
+        auto *view    = window.findChild<Gui::AnnotationView *>();
+        auto *toolbar = window.findChild<Gui::AnnotationToolbar *>();
+        ASSERT_NE(view, nullptr);
+        ASSERT_NE(toolbar, nullptr);
+        pressKey(window, Qt::Key_R);
+        ASSERT_TRUE(toolbar->toolButtonAt(1)->isChecked());
+        const auto wheel = [view](const int angleY)
+        {
+            const QPointF local{20.0, 20.0};
+            QWheelEvent event{local, QPointF{view->mapToGlobal(local.toPoint())}, QPoint{}, QPoint{0, angleY}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false};
+            QApplication::sendEvent(view, &event);
+        };
+
+        wheel(120);
+        ASSERT_EQ(toolbar->currentWidth(), 6) << "用例前提：第一轮滚轮没改线宽";
+        window.finishAnnotation();
+        ASSERT_FALSE(window.isAnnotating());
+        wheel(120);
+        EXPECT_EQ(toolbar->currentWidth(), 6);
+
+        window.startAnnotation();
+        ASSERT_TRUE(window.isAnnotating());
+        pressKey(window, Qt::Key_R);
+        ASSERT_TRUE(toolbar->toolButtonAt(1)->isChecked());
+        wheel(120);
+        EXPECT_EQ(toolbar->currentWidth(), 8) << "重开一轮后画布滚轮没恢复调线宽";
+    }
 } // namespace GyanisScribe

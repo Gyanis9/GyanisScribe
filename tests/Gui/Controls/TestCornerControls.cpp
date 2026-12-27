@@ -14,6 +14,7 @@
 #include "Gui/Controls/SurfaceWidget.h"
 #include "Gui/Controls/TextEdit.h"
 #include "Gui/Theme/ControlPalette.h"
+#include "Gui/Theme/CornerStyle.h"
 #include "Gui/Theme/SquircleStyle.h"
 #include "Gui/Theme/ThemeManager.h"
 
@@ -35,6 +36,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
+#include <QKeySequence>
 #include <QPushButton>
 #include <QStringListModel>
 #include <QStyle>
@@ -590,7 +592,10 @@ TEST_F(CornerControlsFixture, MenuPaintsSquirclePanelAndActiveItem)
     EXPECT_EQ(image.pixelColor(itemBackground).alpha(), 255);
     EXPECT_EQ(image.pixelColor(itemBackground), GyanisScribe::Gui::activePalette().hover);
     EXPECT_EQ(image.pixelColor(0, 0).alpha(), 0) << "菜单左上角必须透明，不能露出方形面板";
-    EXPECT_EQ(image.pixelColor(menu.width() / 2, menu.height() - 8), GyanisScribe::Gui::activePalette().surface);
+    // 底部采样要落在面板里：窗口四周有一圈留给阴影的透明边，menu.height() - 8 已经掉进阴影带了
+    const int shadow = GyanisScribe::Gui::menuShadowMargin();
+    const QRect panel = QRect{menu.rect()}.adjusted(shadow, shadow, -shadow, -shadow);
+    EXPECT_EQ(image.pixelColor(menu.width() / 2, panel.bottom() - 2), GyanisScribe::Gui::activePalette().surface);
 }
 
 /**
@@ -619,7 +624,155 @@ TEST_F(CornerControlsFixture, MenuHighlightUsesCompactShape)
     ASSERT_TRUE(compact.contains(sample)) << "取样点不在紧凑档形状内，判据的前提不成立";
     ASSERT_FALSE(panel.contains(sample)) << "取样点落在面板档形状内，分辨不出 Compact 与 Panel";
     EXPECT_EQ(image.pixelColor(item.left() + 3, item.top() + 2), GyanisScribe::Gui::activePalette().hover) << "当前项高亮的角部不是紧凑档形状";
-    EXPECT_LT(image.pixelColor(item.left(), item.top()).alpha(), 16) << "高亮左上角不应是方形";
+    // 项的角外露出的是面板底，不是高亮自己铺的悬停色：高亮是圆的，方形铺底会把这格也填成 hover
+    EXPECT_NE(image.pixelColor(item.left(), item.top()), GyanisScribe::Gui::activePalette().hover) << "高亮左上角不应是方形";
+}
+
+
+/**
+ * @brief 钉住菜单的 Codex 式密度、投影让位与分隔线在三档主题下都真实可见
+ * @details 行高 32、面板内边距 6、分隔线行高 9 都由 SquircleStyle 的 sizeFromContents 给出；
+ *          窗口四周留 12px 透明边放阴影（高对比度无阴影），根菜单 popup 后窗口整体让出一格阴影，
+ *          面板左上角才落在调用方给的点上。分隔线由 SquircleStyle 在 CE_MenuItem 上画，
+ *          判据取分隔线行中央的像素等于本档 border；若样式表把菜单规则写成 background: transparent，
+ *          QStyleSheetStyle 会吞掉这一层，这里会抓到面板底色而不是分隔线色。
+ */
+TEST_F(CornerControlsFixture, MenuUsesCodexDensityAndDrawsSeparatorsInEachTheme)
+{
+    using namespace GyanisScribe::Gui;
+    struct ThemeGuard
+    {
+        ThemeKind previous = activeThemeKind();
+        ~ThemeGuard()
+        {
+            setTextThemeKind(previous);
+        }
+    } guard;
+    const QPoint requested{400, 300};
+    for (const ThemeKind kind: {ThemeKind::Light, ThemeKind::Dark, ThemeKind::HighContrast})
+    {
+        setTextThemeKind(kind);
+        const ThemePalette &palette = activePalette();
+        const int shadow = menuShadowMargin();
+        EXPECT_EQ(shadow, kind == ThemeKind::HighContrast ? 0 : kMenuShadowMargin);
+
+        Menu menu;
+        auto *first = menu.addAction(QStringLiteral("第一项"));
+        first->setShortcut(QKeySequence{QStringLiteral("Ctrl+Shift+X")});
+        menu.addSeparator();
+        auto *disabled = menu.addAction(QStringLiteral("禁用项"));
+        disabled->setEnabled(false);
+        menu.popup(requested);
+        QCoreApplication::processEvents();
+
+        EXPECT_EQ(menu.pos(), requested - QPoint(shadow, shadow)) << "根菜单窗口没有让出阴影，面板会偏离请求点";
+        const QRect firstRect = menu.actionGeometry(first);
+        EXPECT_EQ(firstRect.height(), kMenuItemHeight);
+        EXPECT_EQ(firstRect.top(), shadow + kMenuPanelPadding) << "首项没有落在面板内边距之内";
+        EXPECT_EQ(firstRect.left(), shadow + kMenuPanelPadding);
+        EXPECT_EQ(firstRect.right(), menu.width() - shadow - kMenuPanelPadding - 1);
+        auto *separator = menu.actions().at(1);
+        const QRect separatorRect = menu.actionGeometry(separator);
+        EXPECT_EQ(separatorRect.height(), kMenuSeparatorHeight);
+        EXPECT_EQ(separatorRect.width(), firstRect.width());
+
+        const QImage image = menu.grab().toImage();
+        ASSERT_FALSE(image.isNull());
+        const int lineThickness = themeBorderWidth(kind);
+        const int lineY = separatorRect.top() + (separatorRect.height() - lineThickness) / 2;
+        const QColor lineColor = image.pixelColor(separatorRect.center().x(), lineY);
+        EXPECT_EQ(lineColor, palette.border) << "分隔线没有画出来或颜色不对";
+        const QColor aboveLine = image.pixelColor(separatorRect.center().x(), separatorRect.top());
+        const QColor belowLine = image.pixelColor(separatorRect.center().x(), lineY + lineThickness);
+        EXPECT_EQ(aboveLine, palette.surface);
+        EXPECT_EQ(belowLine, palette.surface);
+        // 线的两端各让出 10px 内边距；高对比度档 2px 粗，线上下各多占一格
+        EXPECT_EQ(image.pixelColor(separatorRect.left() + kMenuLeftPadding - 1, lineY), palette.surface);
+        EXPECT_EQ(image.pixelColor(separatorRect.right() - kMenuRightPadding + 1, lineY), palette.surface);
+        // 面板描边：浅色与深色 1px、高对比度 2px，线色取 borderStrong
+        const int midY = menu.height() / 2;
+        EXPECT_EQ(image.pixelColor(shadow, midY), palette.borderStrong);
+        EXPECT_EQ(image.pixelColor(menu.width() - 1 - shadow, midY), palette.borderStrong);
+        if (kind == ThemeKind::HighContrast)
+        {
+            EXPECT_EQ(image.pixelColor(shadow + 1, midY), palette.borderStrong) << "高对比度面板描边不足 2px";
+        }
+        else
+        {
+            // 取左侧阴影带中点（避开面板圆角外侧，最外层圆角路径正好把 (0,0) 让成透明）
+            const int shadowAlpha = image.pixelColor(shadow / 2, midY).alpha();
+            EXPECT_GT(shadowAlpha, 0) << "浅色/深色档没有投影";
+            EXPECT_LT(shadowAlpha, 255);
+        }
+
+        // 快捷键用次要文本色靠右排：取首项中间几行里与面板底色不同的像素（避开圆角抗锯齿边缘；
+        // 高对比度档的 ClearType 彩边不保证红蓝通道同时变暗，只看是否仍是底色），最右一笔必须贴近右侧内边距线
+        const int rightLine = firstRect.right() + 1 - kMenuRightPadding;
+        int rightmostInk = -1;
+        for (int y = firstRect.top() + firstRect.height() / 4; y <= firstRect.bottom() - firstRect.height() / 4; ++y)
+        {
+            for (int x = firstRect.left(); x <= firstRect.right(); ++x)
+            {
+                if (image.pixelColor(x, y) != palette.surface)
+                {
+                    rightmostInk = qMax(rightmostInk, x);
+                }
+            }
+        }
+        EXPECT_GT(rightmostInk, rightLine - 60) << "快捷键没有靠右对齐";
+        EXPECT_LE(rightmostInk, rightLine) << "快捷键越出右侧内边距";
+        menu.hide();
+        QCoreApplication::processEvents();
+    }
+}
+
+/**
+ * @brief 钉住根菜单让出整格阴影、子菜单只横向让位的弹出定位
+ * @details QMenu::popup 把窗口左上角放到给定点，根菜单要让面板左上角而不是窗口左上角落在调用方给的点上，
+ *          所以在 showEvent 里上移、左移一格阴影。子菜单的纵坐标由 Qt 按「首项与父项顶齐」算好（已含阴影边），
+ *          再上移会让子菜单首项高出父项，因此只横向让位；高对比度档无阴影，两者都不动。
+ */
+TEST_F(CornerControlsFixture, RootMenuAnchorsItsPanelWhileSubmenuLeavesTheVerticalPositionAlone)
+{
+    using namespace GyanisScribe::Gui;
+    struct ThemeGuard
+    {
+        ThemeKind previous = activeThemeKind();
+        ~ThemeGuard()
+        {
+            setTextThemeKind(previous);
+        }
+    } guard;
+    for (const ThemeKind kind: {ThemeKind::Light, ThemeKind::Dark, ThemeKind::HighContrast})
+    {
+        setTextThemeKind(kind);
+        const int shadow = kind == ThemeKind::HighContrast ? 0 : kMenuShadowMargin;
+
+        Menu root;
+        root.addAction(QStringLiteral("整屏截图"));
+        // 与 TrayController 的多屏子菜单同一条构造路径：Gui::Menu 再 addMenu(QMenu*)，不是 QMenu::addMenu(text)
+        Menu submenu{QStringLiteral("显示器")};
+        root.addMenu(&submenu);
+        auto *subItem = submenu.addAction(QStringLiteral("显示器 1"));
+        ASSERT_NE(subItem, nullptr);
+
+        const QPoint rootRequested{400, 300};
+        root.popup(rootRequested);
+        QCoreApplication::processEvents();
+        EXPECT_EQ(root.pos(), rootRequested - QPoint(shadow, shadow)) << "根菜单窗口没有让出整格阴影";
+
+        const QPoint subRequested{460, 330};
+        submenu.popup(subRequested);
+        QCoreApplication::processEvents();
+        EXPECT_EQ(submenu.pos(), subRequested - QPoint(shadow, 0)) << "子菜单纵向不该再让阴影，否则首项与父项错开";
+        const QRect subFirst = submenu.actionGeometry(subItem);
+        EXPECT_EQ(subFirst.height(), kMenuItemHeight);
+        EXPECT_EQ(subFirst.top(), shadow + kMenuPanelPadding) << "子菜单首项没有落在自己的面板内边距之内";
+
+        submenu.hide();
+        root.hide();
+        QCoreApplication::processEvents();
+    }
 }
 
 /**

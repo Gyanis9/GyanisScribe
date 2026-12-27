@@ -78,11 +78,11 @@
 
 - **分层**：窗口底 `windowBackground`、卡片 `surface`、控件 `controlFill` 三档之间仅差少量明度。浅色档由 `#F6F8F7` 到 `#FBFCFC`，深色档由 `#121517` 到 `#1B1F21`；两档的窗口底都比卡片略深，连续曲率圆角外不露出与卡片同色的缺口。悬停 `hover` 与按下 `pressed` 在各自档位上再加重一档；禁用与只读使用 `mutedFill`，滑块槽与微调框上下按钮的悬停底也取该角色。卡片圆角按 `Card` 档（20px、平滑度 0.80，见第 3 节），内边距为 `kSpacingMedium`，边界由一圈 1px `borderStrong` 给出。
 - **容器**：仅设置页阅读面（`#pageCard`）有一圈静息描边。浅色和深色档均由窗口底与卡片底的明度差和这圈线共同划出圆角边界；`borderStrong` 与 `surface` 至少在颜色通道上相差 16 级。按钮、工具按钮与列表仍不描边。输入类（行编辑、下拉框、微调框、快捷键框、标注行内编辑器与文本区）静息带一条 1px `borderStrong` 边：`controlFill` 与卡片 `surface` 仅差一档微明度，没有边时输入框会融入卡片；禁用与只读退一档到 `border`，高对比度档仍按契约使用 2px。浅色与深色为按钮和输入类保留一条 1px 透明边框占位（数字框不带占位，改为抬高内容最小高度），使控件总高一律 28——按钮、输入框与下拉框在样式表里各写 26，加上 1px 透明边框刚好 28；数字框不带占位，内容高按 22 写，sizeHint 量到 26、落进表单行才是 28。换色只换底，不换尺寸。高对比度档的 2px 描边是契约，不按此归一化：按钮、输入框与下拉框一律 30，数字框 sizeHint 28，由 `ThemeManagerFixture.ControlHeightsStayPinnedPerTheme` 按档钉住。
-- **浮层微边缘**：覆盖在其他内容之上的面板在自绘时保留一圈 `borderStrong` 边缘（浅色与深色 1px、高对比度 2px）。Qt 样式表没有 box-shadow，浮层只能依靠这道边缘与底层内容分开。使用该边缘的包括 `Gui::Menu`、`QToolTip`、`QComboBox QAbstractItemView`、`#hudRoot`、`#AnnotationToolbar` 与 Toast 气泡。
+- **浮层微边缘**：覆盖在其他内容之上的面板在自绘时保留一圈 `borderStrong` 边缘（浅色与深色 1px、高对比度 2px）。使用该边缘的包括 `Gui::Menu`、`QToolTip`、`QComboBox QAbstractItemView`、`#hudRoot`、`#AnnotationToolbar` 与 Toast 气泡。菜单在边缘之外另画一圈 12px 的柔和投影（浅色与深色），让自绘面板从阅读面上浮起；高对比度档不留阴影，只保留 2px 描边。
 - **选中与勾选**：导航当前项、列表选中项、勾选的工具按钮使用 `accentSoft` 填充；复选框指示器勾选时使用 `accent` 填充，对勾按 `onAccent` 自绘（勾选且禁用时改用次要文本色，见第 4 节）。
 - **形状**：圆角半径与平滑度按 `Core::CornerRole` 分档（见第 3 节），QSS 不再写 `border-radius`；可见形状由 `Core::continuousCornerPath` 与 `Gui` 的自绘控件绘制。标注工具栏为 26px 紧凑档（图标 20），节距使用 `kSpacingHairline`(2)；所有工具档的宽度不超过 1536，由 `ToolbarFixture.EveryToolStaysWithinTheCommonScreenWidth` 钉死。
 - **按钮**：次级按钮静息为 `controlFill` 填充，悬停 `hover`、按下 `pressed`、禁用 `mutedFill`；主按钮（`:default`）使用 `accent` 填充，悬停 `accentHover`，禁用同样落回 `mutedFill`。静息按钮与卡片底必须有可测量的明度差，否则「导出配置」这类次级按钮只剩一串文字（`ThemeManagerFixture.SecondaryButtonsStayDistinguishableAtRest`）。铺在 `surface` 上的对话框（如 Bug 报告）里这一档差会被压到 1.09:1，此时按钮可开 `Button::setOutlineVisible(true)` 补一圈 1px `borderStrong`，与 `ListWidget`、`SurfaceWidget` 的同名开关同义；设置页分组卡的底是 `mutedFill`，页内的「浏览…」「导出配置…」「恢复默认」等按钮同样开这一档；控制区因此不必靠加重填充抢视觉权重，主次仍由 `:default` 的 `accent` 填充表达（`ThemeManagerFixture.OutlinedButtonsGetAnEdgeInEveryTheme`）。
-- **菜单**：字号 9pt（`kMenuTextPointSize`），项内边距 `4px 18px 4px 8px`，分隔线外边距 `2px 6px`；托盘、主窗口「更多」与贴图右键菜单共用这一档。
+- **菜单**：字号 9pt（`kMenuTextPointSize`），行高 32（`kMenuItemHeight`），面板内边距 6（`kMenuPanelPadding`），分隔线行高 9（`kMenuSeparatorHeight`）。行内不写 QSS 内边距，所有度量由 `Gui::SquircleStyle` 在 `sizeFromContents` 里给出：左侧 10 起排图标（16px，与文字间距 8）或勾选标记，右侧 10 收尾；快捷键与文字至少隔 24，用次要文本色右对齐；带子菜单的行预留 20 的箭头槽；内容超出屏幕时顶部/底部各留 24 的滚动提示行。分隔线是一条从行左 10 到行右 10 的 `border` 实色横线（高对比度 2px），垂直居中于 9px 行内。高对比度档的悬停项与面板一样加 2px 主色描边。托盘、主窗口「更多」与贴图右键菜单共用这一档。
 - **焦点**：输入面使用双环（2px 主色内环、2px 空隙、32% 透明度的 2px 外环），按钮与复选框使用单环，由 `Gui::FocusRingController` 的覆盖层绘制，环的轮廓按目标控件取连续曲率角色。浅色与深色档的标注工具栏不安装焦点环，聚焦边由控件自绘 1px 主色边。高对比度档不安装覆盖层，2px 主色边同样由自绘代码绘制（见第 7 节）。
 - **rgba 例外**：滚动条滑块在色板中没有角色，按 rgba 字面量写在 `Gui::ScrollBar` 的 `handleColor()` 中（浅色档 16%/32%、深色档 14%/28% 透明度的中性色）。同解门禁只扫描 `#RRGGBB`，修改时需连同该段注释一并检查。其余线条（勾选框指示器的悬停边、菜单分隔符、工具栏竖线）一律使用实色角色。
 - **高对比度档**：不随微明度分层，使用纯黑、纯白、2px 描边与纯黄选区；标注工具栏处将内容尺寸各让 1px，节距与另两档保持同宽，否则一排工具会将宽度顶破 1536。
@@ -114,7 +114,7 @@
 
 - `Gui::SurfaceWidget` / `SurfaceLabel` 绘制具名容器与品牌底板的底和边；`Gui::Button` / `ToolButton`、`LineEdit`、`ComboBox`、`FontComboBox`、`TextEdit`、`ListWidget`、`Menu`、`Slider`、`ScrollBar`、`CheckBox`、`SpinBox` 分别在各自的绘制入口先画形状，再交给基类绘制内容；`Gui::ListView` 与 `ItemDelegate` 负责下拉弹层的面板与项高亮。
 - `Gui::FocusRingController` 的覆盖层按目标控件取 `Indicator`、`Compact` 或 `Control` 形状，内外环均由 `continuousCornerPath` 生成。
-- `Gui/Theme/ControlPalette` 的 `buttonColors` / `toolButtonColors` / `inputColors` 将状态映射为填充与描边；`Gui::themeBorderWidth` 返回 1px（浅色、深色）或 2px（高对比度）；`Gui::SquircleStyle` 作为代理样式，置空自绘菜单与提示弹层的原生面板，并置空自绘输入类的原生输入面板与边框，避免方形底盖住连续曲率；系统文本控件的标准右键菜单为原生 `QMenu`，面板与悬停高亮仍交给原生风格。
+- `Gui/Theme/ControlPalette` 的 `buttonColors` / `toolButtonColors` / `inputColors` 将状态映射为填充与描边；`Gui::themeBorderWidth` 返回 1px（浅色、深色）或 2px（高对比度）；`Gui::SquircleStyle` 作为代理样式，置空自绘菜单与提示弹层的原生面板，并置空自绘输入类的原生输入面板与边框，避免方形底盖住连续曲率。`Gui::Menu` 的 `paintEvent` 负责面板、描边与阴影，`SquircleStyle` 负责每一项（高亮、图标、勾选、文字、快捷键、子菜单箭头、分隔线）与滚动提示的尺寸和绘制；系统文本控件的标准右键菜单为原生 `QMenu`，面板与悬停高亮仍交给原生风格。
 
 QSS 只保留颜色、排版与透明边框占位：
 
@@ -122,7 +122,7 @@ QSS 只保留颜色、排版与透明边框占位：
 - 浅色与深色的按钮、行编辑与下拉框保留 `1px solid transparent`，高对比度档保留 `2px solid transparent` 的边框占位；控件总高按档不变（按钮、输入框与下拉框一律 28，高对比度档一律 30），由 `ThemeManagerFixture.ControlHeightsStayPinnedPerTheme` 钉住。
 - 数字框不带边框占位：Qt 6.12 的 `QStyleSheetStyle` 在关闭原生按钮后，会按微调框自身的边框与内边距裁剪内部行编辑，把行编辑收成 1px 宽，导致数值文本存在却无法绘制。因此内容最小高度按 22 写（高对比度档 24），叠加微调框上下各 2px 的自有边框后 sizeHint 量到 26 与 28，落进表单行才是 28 与 30；内部行编辑的规则只给出文字色、透明底与左右 12px 缩进。
 - 按钮与输入类的透明底、透明边与内边距只应用于带 `squircle` 属性的自绘类，微调框的内部行编辑只继承透明底；`QMessageBox`、`QInputDialog`、`QColorDialog` 中的原生按钮与 `QLineEdit` / `QComboBox` / `QSpinBox` 保持系统外观。`QToolTip` 规则不能声明任何 `border`，否则样式引擎会自行绘制完提示面板，`SquircleStyle` 收不到 `PE_PanelTipLabel`。
-- 菜单与下拉弹层的顶层窗口关闭自动填底并开启透明背景；菜单面板由 `Gui::Menu` 自绘，`SquircleStyle` 只置空自绘菜单的原生面板，标准右键菜单（原生 `QMenu`）保留原生面板与悬停高亮。下拉弹层由 `Gui::ListView` 在容器底上描一圈 `borderStrong` 微边缘（浅色与深色 1px、高对比度 2px）。提示弹层由 `SquircleStyle` 在 `PE_PanelTipLabel` 上重画面板；`polish` 时为提示窗开启透明底并关闭自动填底，`SH_ToolTip_Mask` 返回 0，原生方形窗口底与掩膜不会切掉连续曲率的角。
+- 菜单与下拉弹层的顶层窗口关闭自动填底并开启透明背景；菜单窗口四周留出 12px 透明边放阴影，面板由 `Gui::Menu::paintEvent` 逐层叠画半透明投影后填充 `surface`、描一圈 `borderStrong`，`SquircleStyle` 自绘菜单项与滚动提示，标准右键菜单（原生 `QMenu`）保留原生面板与悬停高亮。根菜单显示时窗口整体左上移一格阴影，使面板左上角落在调用方请求的坐标上；子菜单只横向让出阴影，纵坐标跟随 Qt 的「首项与父项齐头」位置。面板内边距（`PM_MenuHMargin` / `PM_MenuVMargin`）因此是 `kMenuPanelPadding + menuShadowMargin()`，QMenu 排项与滚动区才都落在面板内侧。下拉弹层由 `Gui::ListView` 在容器底上描一圈 `borderStrong` 微边缘（浅色与深色 1px、高对比度 2px）。提示弹层由 `SquircleStyle` 在 `PE_PanelTipLabel` 上重画面板；`polish` 时为提示窗开启透明底并关闭自动填底，`SH_ToolTip_Mask` 返回 0，原生方形窗口底与掩膜不会切掉连续曲率的角。
 - 上述不变量分别由 `StyleSheetsHaveNoBorderRadius`、`SourceHasNoRawShapeWidgetConstruction`、`SourceHasNoRoundedRectDrawingOrInlineRadii`、`TooltipRuleKeepsNoBorderDeclaration`、`InputTransparencyStaysScopedToTheSquircleClasses`、`ButtonRulesStayScopedToTheSquircleClasses`、`MenuRulesStayScopedToTheSquircleMenus` 与 `MenuRuleClearsTheStyleSheetWindowBackground` 钉住。
 
 ## 4. 每个窗口的样式与状态
@@ -146,7 +146,7 @@ QSS 只保留颜色、排版与透明边框占位：
 - **类与文件**：`src/App/TrayController.cpp`。
 - **样式来源**：不设「更多」，全部动作平铺在一层，用分隔线按功能族分组：截屏与拾取（截图 / 整屏截图 / 重复上次选区 / 截取当前窗口 / 滚动长截图 / 清场截图 / 拾取界面元素）、贴图（贴图 / 新建空白画布标注 / 关闭全部贴图 / 收起 · 显示全部贴图 / 取消全部贴图穿透 / 重新贴出 / 下一组贴图 / 贴图组管理）、记录与识别（步骤记录 / 识别文字 / 识别图片文件 / 屏幕取色）、录屏、窗口出口（设置 / 关于智录 / 退出）。常用动作因此留在第一层，不为低频动作把整族推进子菜单。条目、图标名、快捷键键位同居于 `trayMenuEntries()` 一张表，表里的先后即菜单先后，空条目落成一条分隔线；平台能力过滤只作用于 `visibleTrayMenuEntries`。多屏时「整屏截图」就地换成带屏名的子菜单，位置不变。
 - **状态**：动作带真实快捷键提示，菜单项图标随主题重新获取。`TrayMenuPlacement` 只服务无托盘时的动作条：`Primary` 摆成常设按钮，其余进动作条的「更多」；托盘菜单不看这一档，一律整条铺出去。
-- **面板**：底色与描边只由 `Gui::Menu::paintEvent` 按 `activePalette().surface` / `borderStrong` 自绘；三份 QSS 的 `QMenu[squircle="true"]` 必须声明 `background: transparent`。漏掉这条时 `QStyleSheetStyle` 会用自己的调色板铺满整块，而那份调色板可能落后当前主题一档，菜单面板会停在上一档，与当前档的文字色撞成一片看不出文字。
+- **面板**：底色与描边只由 `Gui::Menu::paintEvent` 按 `activePalette().surface` / `borderStrong` 自绘，项与分隔线由 `SquircleStyle` 用 `activePalette()` 绘制，不再在 QSS 里写项内边距或分隔线。三份 QSS 的 `QMenu[squircle="true"]` 只声明 `background: none`。不能写成 `transparent`：`QStyleSheetStyle::drawControl(CE_MenuItem)` 认为任何背景（哪怕全透明）都「可画」，会用自己的分支吞掉菜单项与分隔线，`SquircleStyle` 的 `CE_MenuItem` / `CE_MenuScroller` 就收不到绘制请求，行高与占位还在但什么都画不出来。也不能删掉整条规则，否则样式引擎会用自己的调色板铺满整块（那份调色板可能落后当前主题一档），并叠加原生菜单项。
 
 ### 标注窗
 
@@ -158,7 +158,7 @@ QSS 只保留颜色、排版与透明边框占位：
 
 - **类与文件**：`src/Gui/Annotation/AnnotationToolbar.cpp`。
 - **样式来源**：`Gui::AnnotationToolbar::paintEvent` 按 `CornerRole::Panel` 自绘卡片（`surface` 底，加 `themeBorderWidth` 的 `borderStrong` 微边缘：浅色与深色 1px、高对比度 2px；QSS 只保留同宽透明占位），使用 `kSpacingHairline` 间距与 26px 按钮档（`Gui::ToolButton` 按 `CornerRole::Compact` 自绘，图标 20；所有工具档宽度 ≤1536 由用例钉死）。段与段之间为自绘的 `ToolbarSeparator`（5px 宽，中间 1px `border` 色，两侧各 2px）。字体下拉 `#annotationFontCombo` 关闭可编辑行编辑，自绘族名与 chevron，与同排 `QComboBox` / `QSpinBox` 同高。颜色按钮右下角叠加一枚 6px 自绘 chevron，提示可弹出色板；`kToolbarSliderWidth` = 56，字体下拉上限 120。颜色只占一枚按钮，弹出菜单中才包含 `kAnnotationPaletteColors` 八色块、`RecentColors.h` 的 `kRecentColorCapacity`(6) 最近用色与「自定义颜色…」。最右侧是关闭标注的 `X`，与 `Esc` 走同一条收场路径。
-- **状态**：默认为「选择」档（`V`，不落笔；点中已有图形才选中，按住可拖动）。当前工具按钮（`:checked`）使用 `accentSoft` 填充（高对比度档另加 2px 主色边），线宽与字号只走阶梯；颜色按钮上的色块即当前形状的颜色，滚轮落在其上时才调整不透明度；可见段按当前工具收放（`updateContextVisibility`）。该档不安装焦点环覆盖层（6px 外扩会压到相邻的 26px 按钮），聚焦边由 `buttonColors` / `toolButtonColors` 自绘（浅色与深色 1px、高对比度 2px 主色），尺寸不跳。
+- **状态**：默认为「选择」档（`V`，不落笔；点中已有图形才选中，按住可拖动）。当前工具按钮（`:checked`）使用 `accentSoft` 填充（高对比度档另加 2px 主色边），线宽与字号只走阶梯；颜色按钮上的色块即当前形状的颜色，滚轮落在其上时才调整不透明度；标注窗画布上的无修饰键纵向滚轮优先调当前工具线宽（仅指针在画布内且工具使用线宽时，滚轮向上增大、向下减小、两端夹住，滑块提示实时显示像素读数），`Shift` 横滚、带修饰键、指针在画布外或工具不使用线宽时仍走平移；可见段按当前工具收放（`updateContextVisibility`）。该档不安装焦点环覆盖层（6px 外扩会压到相邻的 26px 按钮），聚焦边由 `buttonColors` / `toolButtonColors` 自绘（浅色与深色 1px、高对比度 2px 主色），尺寸不跳。
 
 ### 截图遮罩
 

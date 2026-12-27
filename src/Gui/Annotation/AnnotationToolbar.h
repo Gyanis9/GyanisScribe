@@ -161,6 +161,14 @@ namespace GyanisScribe::Gui
         /// 当前线宽（逻辑像素），取值只会落在 Gui::kAnnotationWidths 的阶梯上
         [[nodiscard]] int currentWidth() const;
 
+        /**
+         * @brief 把线宽沿阶梯走几档：正数加粗、负数变细，两端夹住
+         * @param steps 档数
+         * @details 画布滚轮的入口。只挪滑块，widthChanged/rememberDefaults 由既有 valueChanged 路径
+         *          发：滑块位置、选中图形预览与默认值因此与手动拖滑块完全同一条路。当前工具不吃线宽时不动。
+         */
+        void stepWidth(int steps);
+
         /// 换主题后按名字重取按钮图标，并把颜色块按新描边色重画（色块不走 IconProvider 的通用刷新）
         void refreshThemeIcons();
 
@@ -474,6 +482,9 @@ namespace GyanisScribe::Gui
 
         /// 把当前颜色画到工具栏那枚颜色按钮上，并把不透明度写进提示
         void refreshColorButton();
+
+        /// 把当前线宽像素读数写进线宽滑块提示（控件名「线宽」不变）
+        void refreshWidthTooltip();
 
         /**
          * @brief 把配置里存的默认线宽与字号落到滑块和下拉框上

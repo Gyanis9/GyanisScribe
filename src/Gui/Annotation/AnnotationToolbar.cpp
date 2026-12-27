@@ -365,13 +365,13 @@ namespace GyanisScribe::Gui
         m_widthSlider->setPageStep(1);
         m_widthSlider->setFixedWidth(Gui::kToolbarSliderWidth);
         m_widthSlider->setAccessibleName(GyanisScribe::Base::uiText("线宽"));
-        m_widthSlider->setToolTip(GyanisScribe::Base::uiText("线宽"));
         QObject::connect(m_widthSlider, &QSlider::valueChanged, this,
                          [this](int step)
                          {
                              if (step >= 0 && static_cast<std::size_t>(step) < kAnnotationWidths.size())
                              {
                                  emit widthChanged(kAnnotationWidths[static_cast<std::size_t>(step)]);
+                                 refreshWidthTooltip();
                                  // 记成默认档：下次开标注窗不用再从 4 重新调，这是「工具记住了我」的那半
                                  rememberDefaults();
                              }
@@ -529,6 +529,7 @@ namespace GyanisScribe::Gui
         m_stateIsInitial = false;
         m_currentColor   = m_palette.front();
         updateOpacityHint();
+        refreshWidthTooltip();
         updateContextVisibility();
     }
 
@@ -984,10 +985,8 @@ namespace GyanisScribe::Gui
         const bool outlineOn    = m_outlineButton != nullptr && m_outlineButton->isChecked();
         const bool backgroundOn = m_backgroundButton != nullptr && m_backgroundButton->isChecked();
 
-        // 线宽：描一条笔迹的那些工具用得上（橡皮擦按它算擦除宽度、高亮乘上加宽倍数）；马赛克/高斯模糊/
-        // 文字/序号/放大镜不吃它，藏起来
-        place(m_widthSlider, toolIs({Core::ToolKind::Rectangle, Core::ToolKind::Ellipse, Core::ToolKind::Arrow, Core::ToolKind::Pen, Core::ToolKind::Highlight,
-                                     Core::ToolKind::Line, Core::ToolKind::Polyline, Core::ToolKind::Magnifier, Core::ToolKind::Eraser}));
+        // 线宽：适用工具由 Core::toolUsesLineWidth 统一判定（视图的滚轮拦截也用同一份表）
+        place(m_widthSlider, Core::toolUsesLineWidth(m_activeTool));
         place(m_fillButton, toolIs({Core::ToolKind::Rectangle, Core::ToolKind::Ellipse}));
         place(m_roundedRectButton, toolIs({Core::ToolKind::Rectangle}));
         place(m_lineStyleButton, toolIs({Core::ToolKind::Rectangle, Core::ToolKind::Ellipse, Core::ToolKind::Arrow, Core::ToolKind::Pen, Core::ToolKind::Line,
@@ -1076,6 +1075,15 @@ namespace GyanisScribe::Gui
     int AnnotationToolbar::currentWidth() const
     {
         return kAnnotationWidths[static_cast<std::size_t>(m_widthSlider->value())];
+    }
+
+    void AnnotationToolbar::stepWidth(const int steps)
+    {
+        if (!Core::toolUsesLineWidth(m_activeTool))
+        {
+            return;
+        }
+        m_widthSlider->setValue(std::clamp(m_widthSlider->value() + steps, m_widthSlider->minimum(), m_widthSlider->maximum()));
     }
 
     int AnnotationToolbar::currentFontSize() const
@@ -1231,6 +1239,17 @@ namespace GyanisScribe::Gui
     {
         m_icons.refreshIcons(*this);
         refreshColorButton();
+        refreshWidthTooltip();
+    }
+
+    void AnnotationToolbar::refreshWidthTooltip()
+    {
+        if (m_widthSlider == nullptr)
+        {
+            return;
+        }
+        // 无障碍名保持「线宽」：那是滑条的控件名；提示里带当前像素读数，滚轮或拖动后都同步刷新
+        m_widthSlider->setToolTip(GyanisScribe::Base::uiText("线宽（当前 %1 像素；在画布上滚动滚轮可调节）").arg(currentWidth()));
     }
 
     void AnnotationToolbar::refreshColorButton()

@@ -72,6 +72,12 @@ namespace GyanisScribe::Core
                 static_cast<void>(m_tool->takeShapeAt(m_index));
             }
 
+            /// 底图换原点时把命令里存的几何一起搬过去，执行状态不变
+            void translate(const QPoint &delta)
+            {
+                translateShape(m_shape, delta);
+            }
+
         private:
             AnnotationTool *m_tool;  ///< 目标工具，所有权在引擎
             int             m_index; ///< 插入位置
@@ -98,6 +104,12 @@ namespace GyanisScribe::Core
             void undo() override
             {
                 m_tool->insertShape(m_index, m_shape);
+            }
+
+            /// 底图换原点时把撤销要放回的几何一起搬过去
+            void translate(const QPoint &delta)
+            {
+                translateShape(m_shape, delta);
             }
 
         private:
@@ -302,6 +314,13 @@ namespace GyanisScribe::Core
                 return true;
             }
 
+            /// 底图换原点时撤销与重做两头的几何都要搬，不然撤回去会落回旧坐标
+            void translate(const QPoint &delta)
+            {
+                translateShape(m_before, delta);
+                translateShape(m_after, delta);
+            }
+
         private:
             int             m_typeId;        ///< 合并标识：缩放与旋转各一个
             AnnotationTool *m_tool;          ///< 目标工具，所有权在引擎
@@ -388,6 +407,27 @@ namespace GyanisScribe::Core
             QString         m_before; ///< 改之前的文字
             QString         m_text;   ///< 目标文字
         };
+
+        /// 把撤销栈里一条命令（连同宏的子命令）存的几何整体平移
+        void translateHistoryCommand(QUndoCommand *command, const QPoint &delta)
+        {
+            if (auto *insert = dynamic_cast<InsertShapeCommand *>(command))
+            {
+                insert->translate(delta);
+            }
+            else if (auto *remove = dynamic_cast<RemoveShapeCommand *>(command))
+            {
+                remove->translate(delta);
+            }
+            else if (auto *replace = dynamic_cast<ReplaceShapeCommand *>(command))
+            {
+                replace->translate(delta);
+            }
+            for (int child = 0; child < command->childCount(); ++child)
+            {
+                translateHistoryCommand(const_cast<QUndoCommand *>(command->child(child)), delta);
+            }
+        }
 
     } // namespace
 
@@ -493,6 +533,41 @@ namespace GyanisScribe::Core
         m_zCacheDirty = true;
         m_backdropDirty = true;
         // 撤销栈清空后索引可能还是 0，裁掉边框也未必换 cacheKey；重裁必须自己推进内容修订号
+        ++m_contentRevision;
+        emit canvasChanged();
+    }
+
+    void AnnotationEngine::rebaseCanvas(Base::CapturedImage image, const QPoint &offset)
+    {
+        m_canvas = std::move(image);
+        // 新画布的原点挪了：屏幕上的图形全按同一偏移搬过去，选中集里存的索引与层叠号都不变
+        for (const auto &tool: m_tools)
+        {
+            for (int index = 0; index < tool->shapeCount(); ++index)
+            {
+                tool->translateShapeBy(index, offset);
+            }
+        }
+        if (m_handleDrag.has_value())
+        {
+            translateShape(m_handleDrag->before, offset);
+            m_handleDrag->localBox.translate(offset);
+        }
+        // 剪贴板存的是画布坐标的副本：不一起搬，换原点后粘贴会落回旧位置
+        for (auto &[tool, shape]: m_clipboard)
+        {
+            Q_UNUSED(tool);
+            translateShape(shape, offset);
+        }
+        // 撤销与重做两头存的都是旧原点下的坐标，一起搬才谈得上「历史还能用」；命令本身与其合并状态不动
+        for (int index = 0; index < m_undoStack.count(); ++index)
+        {
+            // const 只挡调用方，栈归引擎所有：这里只改命令保存的几何，不执行也不改栈位置
+            translateHistoryCommand(const_cast<QUndoCommand *>(m_undoStack.command(index)), offset);
+        }
+        // 图形被整体平移而层叠号不变：统一标脏，下一次绘制从当前集合重建层序
+        m_zCacheDirty = true;
+        m_backdropDirty = true;
         ++m_contentRevision;
         emit canvasChanged();
     }

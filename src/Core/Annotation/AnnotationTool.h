@@ -52,6 +52,30 @@ namespace GyanisScribe::Core
     };
 
     /**
+     * @brief 这档工具吃不吃线宽滑块
+     * @details 描一条笔迹的那些工具用得上（橡皮擦按它算擦除宽度、高亮乘上加宽倍数、放大镜用在插图边框）；
+     *          马赛克/高斯模糊/文字/序号/选择不吃。工具栏的显隐与视图的滚轮拦截共用这一份表。
+     */
+    [[nodiscard]] constexpr bool toolUsesLineWidth(const ToolKind kind) noexcept
+    {
+        switch (kind)
+        {
+        case ToolKind::Rectangle:
+        case ToolKind::Ellipse:
+        case ToolKind::Arrow:
+        case ToolKind::Pen:
+        case ToolKind::Highlight:
+        case ToolKind::Line:
+        case ToolKind::Polyline:
+        case ToolKind::Magnifier:
+        case ToolKind::Eraser:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    /**
      * @brief 绘制现场
      * @details 马赛克要取源图在被盖那一块的像素，放大镜要取下层已画完的画面，其余工具用不上这些字段。
      * @note source 与 painter 画的必须是同一块画布：pixelScale 是「物理像素 ÷ 逻辑坐标」的比值，

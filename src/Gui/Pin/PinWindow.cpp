@@ -1104,6 +1104,15 @@ namespace GyanisScribe::Gui
         if (m_annotateView == nullptr)
         {
             m_annotateView = new Gui::AnnotationView{*m_annotateEngine, this};
+            // 画布上滚轮调线宽：工具栏在同一次 startAnnotation 里随后创建，回调到达时已存在
+            connect(m_annotateView, &Gui::AnnotationView::widthStepRequested, this,
+                    [this](const int steps)
+                    {
+                        if (m_annotating && m_annotateToolbar != nullptr)
+                        {
+                            m_annotateToolbar->stepWidth(steps);
+                        }
+                    });
         }
         // 视图铺满整窗：此时旋转已归零，窗口框就是画布框
         m_annotateView->setGeometry(contentRect().toRect());

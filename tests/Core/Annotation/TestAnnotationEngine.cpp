@@ -14,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -2189,4 +2190,275 @@ TEST_F(EngineFixture, MagnifierBackdropRebuildsAfterRefreshRecropAndReload)
     EXPECT_EQ(m_engine.backdropBuildCountForTesting(), builds);
     EXPECT_EQ(m_engine.exportImage().pixelColor(inset.center()), expectedCenterPixel(firstFrame));
     EXPECT_EQ(m_engine.backdropBuildCountForTesting(), builds) << "重载后的静止重绘又多烘了一次背景";
+}
+
+
+namespace
+{
+    /// 同一屏位上的实际像素与期望像素对拍：期望图按 offset 搬到新画布原点，落在外面的该是 blank
+    QPoint firstMismatch(const QImage &actual, const QImage &expected, const QPoint &offset, const QColor &blank)
+    {
+        for (int y = 0; y < actual.height(); ++y)
+        {
+            for (int x = 0; x < actual.width(); ++x)
+            {
+                const QPoint at{x, y};
+                const QPoint source = at - offset;
+                const QColor wanted = expected.rect().contains(source) ? expected.pixelColor(source) : blank;
+                if (actual.pixelColor(at) != wanted)
+                {
+                    return at;
+                }
+            }
+        }
+        return QPoint{-1, -1};
+    }
+
+    /// 200x100 纯白底图：与 EngineFixture 的初始画布同规格
+    QImage blankWhiteCanvas()
+    {
+        QImage image(200, 100, QImage::Format_ARGB32_Premultiplied);
+        image.fill(QColor(255, 255, 255));
+        return image;
+    }
+
+    /// 白底同尺寸新画布：裁切起点往右下挪 shift，新画布里每一格取旧屏位上 q + shift 的底图像素，空处为白
+    /// @details 与 engine.rebaseCanvas(image, -shift) 成对使用：旧画布的原点在新画布里的坐标是 -shift，
+    ///          所以新画布上的 q 对应旧画布上的 q - (-shift) = q + shift。同一块屏幕内容因此在新旧画布里相差 -shift。
+    CapturedImage shiftedCanvas(const QImage &source, const QPoint &shift)
+    {
+        CapturedImage canvas;
+        canvas.image = blankWhiteCanvas();
+        for (int y = 0; y < canvas.image.height(); ++y)
+        {
+            for (int x = 0; x < canvas.image.width(); ++x)
+            {
+                const QPoint from{x + shift.x(), y + shift.y()};
+                if (source.rect().contains(from))
+                {
+                    canvas.image.setPixelColor(x, y, source.pixelColor(from));
+                }
+            }
+        }
+        canvas.devicePixelRatio = 1.0;
+        canvas.logicalSize      = QSize(200, 100);
+        canvas.screenName       = QStringLiteral("FakeScreen-1");
+        return canvas;
+    }
+
+} // namespace
+
+/**
+ * @brief 钉住换底图原点后的打码锚定：图形、选中与成品像素一起迁到新坐标系，同一块敏感内容仍被盖住
+ * @details 选区往右下挪 30/20：新画布里的同一内容坐标各减 30/20，马赛克图形也得减同样的量。
+ *          逐像素与搬家前成品对拍：框没跟着搬，或网格没跟着图形走，重合处就会露馅；
+ *          旧屏位（新画布上的空白区）该露出底图，说明马赛克没有留在原地。
+ */
+TEST_F(EngineFixture, RebaseCanvasKeepsMosaicAnchoredOnTheSameSourceContent)
+{
+    loadColorfulCanvas();
+    const RedactionRequest box{.logicalRect = QRect(62, 42, 80, 36), .elliptical = false, .mosaicBlockSize = 8};
+    ASSERT_TRUE(m_engine.addRedactions(std::span<const RedactionRequest>(&box, 1), ToolKind::Mosaic).has_value());
+    ASSERT_EQ(m_engine.selections().size(), 1U);
+    const auto   selection = m_engine.selections().front();
+    const QImage before    = m_engine.exportImage();
+    const auto   boundsBefore = m_engine.selectionBounds();
+    ASSERT_TRUE(boundsBefore.has_value());
+    EXPECT_TRUE(anyPixelInsideChanged(m_canvasImage, before, *boundsBefore)) << "前提没成立：打码框里原本就看不出变化";
+    ASSERT_NE(before.pixelColor(boundsBefore->center()), m_canvasImage.pixelColor(boundsBefore->center())) << "前提没成立：中心像素没被马赛克改掉";
+    const quint64 beforeRevision = m_engine.contentRevision();
+
+    const QPoint shift{30, 20};
+    const QPoint offset = -shift;
+    m_engine.rebaseCanvas(shiftedCanvas(m_canvasImage, shift), offset);
+
+    ASSERT_EQ(m_engine.selections().size(), 1U) << "换底图把当前选中清掉了";
+    EXPECT_EQ(m_engine.selections().front().tool, selection.tool) << "换底图后选中项指到了别的工具";
+    EXPECT_EQ(m_engine.selections().front().shapeIndex, selection.shapeIndex) << "换底图后选中项丢了原图形";
+    const auto boundsAfter = m_engine.selectionBounds();
+    ASSERT_TRUE(boundsAfter.has_value());
+    EXPECT_EQ(*boundsAfter, boundsBefore->translated(offset)) << "打码框没有跟着底图原点一起平移";
+    const auto movedShape = m_engine.shapeForTesting(m_engine.selections().front());
+    ASSERT_TRUE(movedShape.has_value());
+    EXPECT_EQ(movedShape->rect, boundsBefore->translated(offset)) << "图形自己存的框还留在旧原点下";
+    EXPECT_GT(m_engine.contentRevision(), beforeRevision) << "换底图没让内容版本号前进";
+
+    const QImage after = m_engine.exportImage();
+    const QPoint firstKink = firstMismatch(after, before, offset, QColor(255, 255, 255));
+    if (firstKink != QPoint(-1, -1))
+    {
+        ADD_FAILURE() << "换原点后的打码成品与搬家前对不上，第一处 (" << firstKink.x() << ',' << firstKink.y() << ") 实际 "
+                      << after.pixelColor(firstKink).name().toStdString() << " 期望 " << before.pixelColor(firstKink - offset).name().toStdString();
+    }
+    // 底色与图形一起搬：只要求重合处逐像素相等；旧屏位露出搬过来的彩色底图（而不是马赛克）
+}
+
+/**
+ * @brief 钉住换底图原点后整摞历史都还指着同一块内容：撤销缩放中间态、撤销插入、再重做都落在新坐标系
+ * @details 每走一步都拿当前成品与搬家前记下的对应成品在新原点下对拍；哪条命令存的是旧坐标，哪一步就回旧屏位。
+ */
+TEST_F(EngineFixture, RebaseCanvasMigratesUndoAndRedoHistoryToTheNewCoordinates)
+{
+    const auto     rectangle = drawRectangle(QPoint(30, 30), QPoint(110, 70));
+    ASSERT_TRUE(m_engine.select(rectangle).has_value());
+    const QImage original = m_engine.exportImage();
+    const auto   originalBounds = m_engine.selectionBounds();
+    ASSERT_TRUE(originalBounds.has_value());
+
+    ASSERT_TRUE(m_engine.beginSelectionDrag(SelectionHandle::Right, QPoint(110, 50)).has_value());
+    ASSERT_TRUE(m_engine.updateSelectionDrag(QPoint(130, 50), {}).has_value());
+    ASSERT_TRUE(m_engine.updateSelectionDrag(QPoint(160, 50), {}).has_value());
+    m_engine.endSelectionDrag();
+    const QImage resized = m_engine.exportImage();
+    const auto   resizedBounds = m_engine.selectionBounds();
+    ASSERT_TRUE(resizedBounds.has_value());
+    ASSERT_FALSE(resized == original) << "前提没成立：缩放没改变画面";
+
+    const QPoint shift{30, 20};
+    const QPoint offset = -shift;
+    m_engine.rebaseCanvas(shiftedCanvas(m_canvasImage, shift), offset);
+
+    const auto expectFrame = [&](const QImage &wanted, const std::string &step)
+    {
+        const QImage actual = m_engine.exportImage();
+        const QPoint kink   = firstMismatch(actual, wanted, offset, QColor(255, 255, 255));
+        if (kink != QPoint(-1, -1))
+        {
+            ADD_FAILURE() << step << "：新原点下与搬家前同一屏位的成品对不上，第一处 (" << kink.x() << ',' << kink.y() << ')';
+        }
+    };
+    expectFrame(resized, "换底图之后应停在缩放后的样子");
+
+    ASSERT_TRUE(m_engine.undo().has_value());
+    expectFrame(original, "撤销缩放");
+    const auto undone = m_engine.selectionBounds();
+    ASSERT_TRUE(undone.has_value());
+    EXPECT_EQ(*undone, originalBounds->translated(offset)) << "撤销缩放后选框回到旧原点下的位置（缩放命令存的起始几何没搬）";
+    ASSERT_TRUE(m_engine.redo().has_value());
+    expectFrame(resized, "重做缩放");
+    const auto redone = m_engine.selectionBounds();
+    ASSERT_TRUE(redone.has_value());
+    EXPECT_EQ(*redone, resizedBounds->translated(offset)) << "重做缩放落到旧原点下的位置（缩放命令存的终点几何没搬）";
+
+    ASSERT_TRUE(m_engine.undo().has_value());
+    ASSERT_TRUE(m_engine.undo().has_value());
+    ASSERT_TRUE(m_engine.selections().empty()) << "撤销插入之后还留着选中";
+    expectFrame(blankWhiteCanvas(), "撤销插入");
+    ASSERT_TRUE(m_engine.redo().has_value());
+    expectFrame(original, "重做插入");
+
+    // 插入被撤掉时选中集已清空，重做回来不会自己恢复选中：用命中与导出像素双重确认图形落在新坐标下
+    EXPECT_FALSE(m_engine.selectionAt(QPoint(105, 50)).has_value()) << "重做插入把图形放回旧原点（插入命令存的几何没搬）";
+    EXPECT_TRUE(m_engine.selectionAt(originalBounds->translated(offset).topLeft() + QPoint(5, 5)).has_value()) << "重做插入的图形在搬家后的位置点不中";
+    ASSERT_TRUE(m_engine.redo().has_value());
+    expectFrame(resized, "再重做缩放");
+    EXPECT_FALSE(m_engine.canRedo());
+}
+
+/**
+ * @brief 钉住换底图原点后被删掉的图形仍能撤销回来，而且回到新坐标系里的原屏位
+ */
+TEST_F(EngineFixture, RebaseCanvasMigratesRemovedShapesSoUndoRestoresThemAtTheNewCoordinates)
+{
+    const auto     rectangle = drawRectangle(QPoint(30, 30), QPoint(110, 70));
+    ASSERT_TRUE(m_engine.select(rectangle).has_value());
+    const QImage original = m_engine.exportImage();
+    ASSERT_TRUE(m_engine.removeSelection().has_value());
+    EXPECT_TRUE(m_engine.selections().empty());
+
+    const QPoint shift{30, 20};
+    const QPoint offset = -shift;
+    m_engine.rebaseCanvas(shiftedCanvas(m_canvasImage, shift), offset);
+    EXPECT_FALSE(m_engine.selectionAt(QPoint(5, 15)).has_value()) << "被删掉的图形在换底图时不该被放回去";
+    EXPECT_EQ(m_engine.exportImage().pixelColor(30 + offset.x(), 50 + offset.y()), QColor(255, 255, 255));
+    ASSERT_TRUE(m_engine.canUndo());
+
+    ASSERT_TRUE(m_engine.undo().has_value());
+    const auto restoredHit = m_engine.selectionAt(QPoint(5, 15));
+    ASSERT_TRUE(restoredHit.has_value()) << "撤销删除没把图形放回搬家后的位置";
+    EXPECT_EQ(restoredHit->tool, rectangle.tool);
+    EXPECT_EQ(restoredHit->shapeIndex, rectangle.shapeIndex);
+    EXPECT_FALSE(m_engine.selectionAt(QPoint(105, 40)).has_value()) << "撤销删除把图形放回了旧原点下的位置（旧框内、新框外的探点仍能命中）";
+    const auto restoredShape = m_engine.shapeForTesting(rectangle);
+    ASSERT_TRUE(restoredShape.has_value());
+    EXPECT_EQ(restoredShape->rect.topLeft(), QPoint(30 + offset.x(), 30 + offset.y())) << "撤销回来的图形存的几何还留在旧原点下";
+    EXPECT_EQ(restoredShape->rect.size(), QSize(81, 41)) << "搬家把图形尺寸改掉了（QRect 闭区间：30→110 宽 81）";
+    const QImage restored = m_engine.exportImage();
+    const QPoint kink = firstMismatch(restored, original, offset, QColor(255, 255, 255));
+    EXPECT_EQ(kink, QPoint(-1, -1)) << "撤销回来的图形与新底图上的内容错位了";
+
+    ASSERT_TRUE(m_engine.undo().has_value());
+    EXPECT_TRUE(m_engine.selections().empty());
+    const QImage empty = m_engine.exportImage();
+    EXPECT_EQ(firstMismatch(empty, blankWhiteCanvas(), offset, QColor(255, 255, 255)), QPoint(-1, -1))
+        << "再撤一步没有把图形收走";
+    ASSERT_TRUE(m_engine.redo().has_value());
+    EXPECT_EQ(firstMismatch(m_engine.exportImage(), original, offset, QColor(255, 255, 255)), QPoint(-1, -1)) << "重做把图形放回旧原点或丢掉了几何";
+}
+
+/**
+ * @brief 钉住剪贴板与在途手柄会话也随底图原点迁移：换底图后粘贴不落回旧位，拖到一半还能接着拖
+ */
+TEST_F(EngineFixture, RebaseCanvasMovesClipboardAndInFlightHandleSessionWithTheCanvas)
+{
+    const auto rectangle = drawRectangle(QPoint(30, 30), QPoint(110, 70));
+    ASSERT_TRUE(m_engine.select(rectangle).has_value());
+    ASSERT_TRUE(m_engine.copySelection().has_value());
+    const auto boundsBeforeDrag = m_engine.selectionBounds();
+    ASSERT_TRUE(boundsBeforeDrag.has_value());
+    ASSERT_EQ(m_engine.exportImage().pixelColor(30, 30), QColor(255, 0, 0)) << "前提没成立：左边缘该在 x=30";
+
+    const QPoint shift{30, 20};
+    const QPoint offset = -shift;
+    // 只搬底图不改图形时的参照：这里底图是空的白色，图形应当整体落在新原点下
+    m_engine.rebaseCanvas(shiftedCanvas(m_canvasImage, shift), offset);
+
+    // 换底图后接着拖右手柄：仍在途的会话得从搬家后的起点框重算
+    const QPoint grip = QPoint(110 + offset.x(), 50 + offset.y());
+    ASSERT_TRUE(m_engine.selectionAt(grip).has_value()) << "搬家后的右边线上点不中图形";
+    ASSERT_TRUE(m_engine.beginSelectionDrag(SelectionHandle::Right, grip).has_value());
+    ASSERT_TRUE(m_engine.updateSelectionDrag(QPoint(140 + offset.x(), 50 + offset.y()), {}).has_value());
+    m_engine.endSelectionDrag();
+    const auto dragged = m_engine.selectionBounds();
+    ASSERT_TRUE(dragged.has_value());
+    EXPECT_EQ(dragged->left(), boundsBeforeDrag->left() + offset.x()) << "拖着右边时左边被拉回了旧原点（手柄会话存的起始框没搬）";
+    EXPECT_EQ(dragged->top(), boundsBeforeDrag->top() + offset.y()) << "拖着右边时上边被拉回了旧原点";
+    EXPECT_NEAR(dragged->right(), 140 + offset.x(), 2.5) << "换底图后接着拖手柄没落到新坐标终点";
+
+    ASSERT_TRUE(m_engine.undo().has_value());
+    const auto undoneDrag = m_engine.selectionBounds();
+    ASSERT_TRUE(undoneDrag.has_value());
+    EXPECT_EQ(*undoneDrag, boundsBeforeDrag->translated(offset)) << "撤销这趟手柄拖动没回到换底图后的起始位置";
+
+    m_engine.clearSelection();
+    ASSERT_TRUE(m_engine.pasteClipboard().has_value());
+    const auto pasted = m_engine.selectionBounds();
+    ASSERT_TRUE(pasted.has_value());
+    EXPECT_EQ(pasted->topLeft(), boundsBeforeDrag->topLeft() + offset + QPoint(8, 8)) << "换底图后粘贴落回了旧原点下的位置";
+    EXPECT_EQ(m_engine.exportImage().pixelColor(pasted->left() + 1, pasted->top() + 1), QColor(255, 0, 0)) << "粘贴出的副本没落在新坐标系算出的位置";
+}
+
+/**
+ * @brief 钉住换底图的原点偏移也作用在旋转命令上：先转、搬家、再撤销，图形回到搬家后的未转位置而不是旧原点
+ */
+TEST_F(EngineFixture, RebaseCanvasMigratesReplaceCommandsForRotationToo)
+{
+    const auto rectangle = drawRectangle(QPoint(30, 30), QPoint(110, 70));
+    ASSERT_TRUE(m_engine.select(rectangle).has_value());
+    const QImage unrotated = m_engine.exportImage();
+    ASSERT_TRUE(m_engine.beginSelectionDrag(SelectionHandle::Rotate, QPoint(70, 10)).has_value());
+    ASSERT_TRUE(m_engine.updateSelectionDrag(QPoint(130, 50), {}).has_value());
+    m_engine.endSelectionDrag();
+    const QImage rotated = m_engine.exportImage();
+    ASSERT_FALSE(rotated == unrotated) << "前提没成立：旋转没改变画面";
+
+    const QPoint shift{30, 20};
+    const QPoint offset = -shift;
+    m_engine.rebaseCanvas(shiftedCanvas(m_canvasImage, shift), offset);
+    EXPECT_EQ(firstMismatch(m_engine.exportImage(), rotated, offset, QColor(255, 255, 255)), QPoint(-1, -1));
+    ASSERT_TRUE(m_engine.undo().has_value());
+    EXPECT_EQ(firstMismatch(m_engine.exportImage(), unrotated, offset, QColor(255, 255, 255)), QPoint(-1, -1))
+        << "撤销旋转回错了位置（旋转命令存的几何没随搬家平移）";
+    ASSERT_TRUE(m_engine.redo().has_value());
+    EXPECT_EQ(firstMismatch(m_engine.exportImage(), rotated, offset, QColor(255, 255, 255)), QPoint(-1, -1));
 }

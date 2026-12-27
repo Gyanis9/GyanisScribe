@@ -72,6 +72,14 @@ namespace GyanisScribe::Core
         void recropCanvas(Base::CapturedImage image, const QPoint &offset) override;
 
         /**
+         * @brief 换平移了原点的画布并保留历史，见 IAnnotationEngine::rebaseCanvas()
+         * @param image 新画布
+         * @param offset 旧左上在新画布里的位置（旧左上 − 新左上）
+         * @details 重写基类接口：图形、撤销/重做命令里的几何与在途句柄一起平移，选中与栈位置不动。
+         */
+        void rebaseCanvas(Base::CapturedImage image, const QPoint &offset) override;
+
+        /**
          * @brief 当前画布，见 IAnnotationEngine::canvas()
          * @return 载入的那一帧
          */

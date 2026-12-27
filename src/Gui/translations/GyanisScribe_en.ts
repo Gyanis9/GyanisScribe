@@ -2264,6 +2264,10 @@
             <translation>Stroke width</translation>
         </message>
         <message>
+            <source>线宽（当前 %1 像素；在画布上滚动滚轮可调节）</source>
+            <translation>Stroke width (current %1 px; scroll on the canvas to adjust)</translation>
+        </message>
+        <message>
             <source>字号</source>
             <translation>Font size</translation>
         </message>

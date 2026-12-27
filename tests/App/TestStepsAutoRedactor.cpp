@@ -766,13 +766,46 @@ TEST_F(StepsAutoRedactorFixture, HighDpiMosaicUsesLogicalSize)
     EXPECT_NE(result.pixelColor(physicalRect.center().x(), physicalRect.top()), original.pixelColor(physicalRect.center().x(), physicalRect.top()))
             << "2 倍屏上框顶的留边像素应当被马赛克覆盖";
 
-    // 旧实现把 12 逻辑像素直接当 12 物理像素用：28 物理像素高的区域会被切成两排；
-    // 按逻辑 12 换算成物理 24 后只有一排，整列像素颜色一致
-    const QColor firstRow = result.pixelColor(physicalRect.center().x(), physicalRect.top());
-    for (int y = physicalRect.top(); y <= physicalRect.bottom(); ++y)
+    // 网格钉在整框物理左上角、块宽按逻辑 12 换算成物理 24：28 物理像素高的区域是
+    // 一整排 24 行的块加 4 行的裁短尾块，块内每行都是该块可见源像素的面积均值。
+    // 取中央一整列（离左右圆角 5 像素以上，只受行块均值影响）：若误按 12 物理像素切块，第 13 行起就会换色。
+    constexpr int kPhysicalBlock = 24;
+    ASSERT_EQ(physicalRect.height(), kPhysicalBlock + 4) << "靶子区域应当是一整块加 4 像素尾块";
+    const int    centerX = physicalRect.center().x();
+    const int    cellLeft  = physicalRect.left() + ((centerX - physicalRect.left()) / kPhysicalBlock) * kPhysicalBlock;
+    const int    cellRight = qMin(cellLeft + kPhysicalBlock - 1, physicalRect.right());
+    const auto   blockMean = [&original](const QRect &block)
     {
-        ASSERT_EQ(result.pixelColor(physicalRect.center().x(), y), firstRow) << "同一块马赛克内部颜色应当一致，y=" << y;
+        quint64 sum[3] = {0, 0, 0};
+        for (int y = block.top(); y <= block.bottom(); ++y)
+        {
+            for (int x = block.left(); x <= block.right(); ++x)
+            {
+                const QColor pixel = original.pixelColor(x, y);
+                sum[0] += static_cast<quint64>(pixel.red());
+                sum[1] += static_cast<quint64>(pixel.green());
+                sum[2] += static_cast<quint64>(pixel.blue());
+            }
+        }
+        const quint64 count = static_cast<quint64>(block.width()) * static_cast<quint64>(block.height());
+        const auto    mean  = [count](const quint64 total) { return static_cast<int>((total + count / 2) / count); };
+        return QColor(mean(sum[0]), mean(sum[1]), mean(sum[2]));
+    };
+    const QRect fullBlock{cellLeft, physicalRect.top(), cellRight - cellLeft + 1, kPhysicalBlock};
+    const QRect tailBlock{cellLeft, physicalRect.top() + kPhysicalBlock, cellRight - cellLeft + 1, physicalRect.height() - kPhysicalBlock};
+    ASSERT_EQ(fullBlock.width(), kPhysicalBlock) << "中央列应落在一整块 24 像素宽的格子里";
+    ASSERT_EQ(tailBlock.width(), kPhysicalBlock);
+    const QColor fullColor = blockMean(fullBlock);
+    const QColor tailColor = blockMean(tailBlock);
+    for (int y = fullBlock.top(); y <= fullBlock.bottom(); ++y)
+    {
+        ASSERT_EQ(result.pixelColor(centerX, y), fullColor) << "整块内部颜色应当一致且等于该块源像素均值，y=" << y;
     }
+    for (int y = tailBlock.top(); y <= tailBlock.bottom(); ++y)
+    {
+        ASSERT_EQ(result.pixelColor(centerX, y), tailColor) << "裁短尾块内部颜色应当一致且等于该块源像素均值，y=" << y;
+    }
+    EXPECT_NE(fullColor, tailColor) << "块边界应落在第 24 个物理像素之后（逻辑 12 × 2 倍屏）";
 }
 
 #if defined(GYANISSCRIBE_HAS_ZXING)

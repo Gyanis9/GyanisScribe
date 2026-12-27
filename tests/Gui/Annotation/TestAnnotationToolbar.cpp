@@ -1232,6 +1232,78 @@ TEST_F(ToolbarFixture, SliderStepsMapToLadderWidths)
 }
 
 /**
+ * @brief 钉住 stepWidth 与滑块同解：往上加粗、往下变细、两端夹住，提示读数跟着走
+ * @details 滚轮走的就是这一个入口，它必须和手动拖滑块改出同一个宽度、发同一个信号；
+ *          顶档再往上、底档再往下不能越界也不能重发。
+ */
+TEST_F(ToolbarFixture, StepWidthWalksLadderClampsAndSyncsSlider)
+{
+    SignalLog log;
+    auto      toolbar = makeToolbarLogged(log);
+    auto     *slider  = toolbar->findChild<QSlider *>();
+    ASSERT_NE(slider, nullptr);
+    ASSERT_EQ(toolbar->currentWidth(), 4) << "默认工具是选择，先切矩形再判线宽";
+    toolbar->setActiveTool(ToolKind::Rectangle);
+    EXPECT_EQ(slider->toolTip(), QString::fromUtf8("线宽（当前 4 像素；在画布上滚动滚轮可调节）")) << "初值读数没写上";
+
+    toolbar->stepWidth(1);
+    EXPECT_EQ(toolbar->currentWidth(), 6) << "往上一格从 4 到 6";
+    EXPECT_EQ(slider->value(), 2) << "滑块没跟着滚轮走";
+    EXPECT_EQ(slider->toolTip(), QString::fromUtf8("线宽（当前 6 像素；在画布上滚动滚轮可调节）")) << "读数没跟上";
+
+    toolbar->stepWidth(1);
+    EXPECT_EQ(toolbar->currentWidth(), 8);
+    toolbar->stepWidth(1);
+    EXPECT_EQ(toolbar->currentWidth(), 8) << "顶档再往上该停住";
+    ASSERT_EQ(log.widths, std::vector<int>({6, 8})) << "夹住后不该重发 widthChanged";
+
+    toolbar->stepWidth(-10);
+    EXPECT_EQ(toolbar->currentWidth(), 2) << "一次多格该夹到底档";
+    EXPECT_EQ(slider->value(), 0);
+    toolbar->stepWidth(-1);
+    EXPECT_EQ(toolbar->currentWidth(), 2) << "底档再往下该停住";
+    ASSERT_EQ(log.widths, std::vector<int>({6, 8, 2})) << "越界那段多发了信号";
+
+    // 反过来手动拖滑块，stepWidth 从新档位接着走，两边始终是同一份状态
+    slider->setValue(2);
+    EXPECT_EQ(toolbar->currentWidth(), 6);
+    toolbar->stepWidth(1);
+    EXPECT_EQ(toolbar->currentWidth(), 8);
+    EXPECT_EQ(slider->value(), 3);
+    EXPECT_EQ(log.widths, std::vector<int>({6, 8, 2, 6, 8}));
+}
+
+/**
+ * @brief 钉住不吃线宽的工具上滚轮步进无效
+ * @details 马赛克、文字、选择没有描边粗细：视图不会为它们发步进，宿主误调时这里也不能悄悄改掉线宽
+ *          或替它们发一次 widthChanged。
+ */
+TEST_F(ToolbarFixture, StepWidthIgnoresToolsWithoutStrokeWidth)
+{
+    SignalLog log;
+    auto      toolbar = makeToolbarLogged(log);
+    auto     *slider  = toolbar->findChild<QSlider *>();
+    ASSERT_NE(slider, nullptr);
+    const int before = slider->value();
+    ASSERT_EQ(before, 1);
+
+    for (const auto tool: {ToolKind::Select, ToolKind::Mosaic, ToolKind::Text, ToolKind::Number, ToolKind::Blur})
+    {
+        toolbar->setActiveTool(tool);
+        toolbar->stepWidth(1);
+        toolbar->stepWidth(-1);
+        EXPECT_EQ(toolbar->currentWidth(), 4) << "不吃线宽的工具不该被滚轮改宽";
+        EXPECT_EQ(slider->value(), before);
+    }
+    EXPECT_TRUE(log.widths.empty()) << "没改宽度却发了 widthChanged";
+
+    toolbar->setActiveTool(ToolKind::Arrow);
+    toolbar->stepWidth(1);
+    EXPECT_EQ(toolbar->currentWidth(), 6) << "回到吃线宽的工具该恢复步进";
+    EXPECT_EQ(log.widths, std::vector<int>({6}));
+}
+
+/**
  * @brief 钉住颜色菜单里的色块与动作按钮各归各位
  * @details 点色块发 colorChanged；点八个动作各发一次对应信号，混在一起的话「复制」就会去存文件。
  *          最右那枚 X 只发 closeClicked，不能顺手把图交出去。

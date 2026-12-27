@@ -3551,6 +3551,7 @@ TEST_F(AnnotationWindowFixture, WheelPansLongCanvasAndClampsToOverflow)
     QApplication::processEvents();
     auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
 
     window->resize(200, 100);
     QApplication::processEvents();
@@ -3586,6 +3587,274 @@ TEST_F(AnnotationWindowFixture, WheelPansLongCanvasAndClampsToOverflow)
 
     wheel(1, Qt::ShiftModifier);
     EXPECT_EQ(view->panOffsetForTesting(), QPoint(48, 0)) << "横向有溢出时 Shift 滚轮没有把纵向滚切成横滚";
+}
+
+/**
+ * @brief 钉住画布滚轮调线宽：步进、夹住、滑块/提示/选中图形同步，连续滚轮一步撤销，不连带平移
+ * @details 点工具栏「矩形」后画一条并选中，滚轮每格走一档（4→6→8），顶档再往上停住；
+ *          向下滚走回底档并在 2 停住；拖滑块再滚轮从新档位接着走。滚轮走的也是 toolbar 的滑块路径，
+ *          选中的矩形随之改线宽且连滚多档只占一步撤销。
+ */
+TEST_F(AnnotationWindowFixture, WheelOverCanvasStepsWidthAndSyncsSliderPreviewAndUndo)
+{
+    auto window = makeWindow();
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
+    QApplication::processEvents();
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    auto *slider = window->toolbar().findChild<QSlider *>();
+    ASSERT_NE(slider, nullptr);
+    ASSERT_EQ(engine().activeTool(), ToolKind::Rectangle);
+    ASSERT_EQ(window->toolbar().currentWidth(), 4);
+
+    const auto selectedShapeWidth = [this]() -> int
+    {
+        const auto *annotationEngine = dynamic_cast<const GyanisScribe::Core::AnnotationEngine *>(&engine());
+        if (annotationEngine == nullptr)
+        {
+            return -1;
+        }
+        const auto shape = annotationEngine->shapeForTesting(GyanisScribe::Core::AnnotationSelection{ToolKind::Rectangle, 0});
+        return shape.has_value() ? shape->lineWidth : -1;
+    };
+    ASSERT_TRUE(drawAndSelect({20, 20}, {80, 60}).has_value()) << "用例前提没画上矩形";
+    ASSERT_EQ(selectedShapeWidth(), 4) << "用例前提选中项的线宽不是默认档";
+
+    const auto wheel = [view](const int angleY)
+    {
+        const QPointF local{100.0, 50.0};
+        QWheelEvent event{local, QPointF{view->mapToGlobal(local.toPoint())}, QPoint{}, QPoint{0, angleY}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false};
+        QApplication::sendEvent(view, &event);
+    };
+
+    wheel(120);
+    EXPECT_EQ(window->toolbar().currentWidth(), 6) << "滚轮向上一格没有从 4 走到 6";
+    EXPECT_EQ(slider->value(), 2) << "滚轮改了线宽，滑块没跟着走";
+    EXPECT_EQ(slider->toolTip(), QString::fromUtf8("线宽（当前 6 像素；在画布上滚动滚轮可调节）")) << "滚轮调整时提示没实时反馈当前粗细";
+    EXPECT_EQ(selectedShapeWidth(), 6) << "滚轮改了线宽，选中的矩形预览没跟上";
+
+    wheel(120);
+    EXPECT_EQ(window->toolbar().currentWidth(), 8);
+    EXPECT_EQ(slider->value(), 3);
+    EXPECT_EQ(selectedShapeWidth(), 8);
+    wheel(120);
+    EXPECT_EQ(window->toolbar().currentWidth(), 8) << "顶档再往上该停住";
+    EXPECT_EQ(slider->value(), 3);
+    EXPECT_EQ(selectedShapeWidth(), 8);
+
+    wheel(-120);
+    EXPECT_EQ(window->toolbar().currentWidth(), 6);
+    EXPECT_EQ(slider->value(), 2);
+    EXPECT_EQ(selectedShapeWidth(), 6);
+    wheel(-120 * 10);
+    EXPECT_EQ(window->toolbar().currentWidth(), 2) << "向下滚该一直走到并夹在底档";
+    EXPECT_EQ(slider->value(), 0);
+    EXPECT_EQ(slider->toolTip(), QString::fromUtf8("线宽（当前 2 像素；在画布上滚动滚轮可调节）"));
+    EXPECT_EQ(selectedShapeWidth(), 2);
+    wheel(-120);
+    EXPECT_EQ(window->toolbar().currentWidth(), 2) << "底档再往下该停住";
+    EXPECT_EQ(selectedShapeWidth(), 2);
+
+    // 手动拖滑块和滚轮是同一份状态：滑块拖到 6 像素后，滚轮从 6 接着走
+    slider->setValue(2);
+    EXPECT_EQ(window->toolbar().currentWidth(), 6);
+    EXPECT_EQ(selectedShapeWidth(), 6) << "拖滑块没把选中图形改到新线宽";
+    wheel(120);
+    EXPECT_EQ(window->toolbar().currentWidth(), 8) << "拖过滑块后滚轮没从滑块的新档位接着走";
+    EXPECT_EQ(slider->value(), 3);
+    EXPECT_EQ(selectedShapeWidth(), 8);
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 0)) << "调线宽顺手把画布滚了";
+
+    // 这一串滚轮与拖滑块落在同一目标上，撤销一步回到最初的 4 像素
+    ASSERT_TRUE(engine().undo().has_value());
+    EXPECT_EQ(selectedShapeWidth(), 4) << "连续滚轮改线宽占了多步撤销，一步没回到最初的 4 像素";
+}
+
+/**
+ * @brief 钉住滚轮优先级：裸纵向滚轮在画布内归线宽；带修饰键、在画布外或工具不吃线宽时照旧走平移
+ * @details 长画布（200×400 放进 200×100 视口）上裸滚轮调宽后偏移必须还是 0，不能顺手滚走画布；
+ *          Ctrl+滚轮落回原平移路；Shift+滚轮始终是横滚（换 400×100 宽画布验一格 48）；文字工具不吃线宽，
+ *          裸滚轮仍应平移；画布小于视口时居中，落在画布外的裸滚轮也不改线宽。
+ */
+TEST_F(AnnotationWindowFixture, WheelOverCanvasStepsWidthAndKeepsOtherGesturesPanning)
+{
+    auto window = makeWindow();
+    const auto wheelOn = [](GyanisScribe::Gui::AnnotationView &view, const QPointF local, const int angleY, const Qt::KeyboardModifiers modifiers)
+    {
+        QWheelEvent event{local, QPointF{view.mapToGlobal(local.toPoint())}, QPoint{}, QPoint{0, angleY}, Qt::NoButton, modifiers, Qt::NoScrollPhase, false};
+        QApplication::sendEvent(&view, &event);
+    };
+
+    window->startAnnotation(makeCanvas({200, 400}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{100, 100, 200, 400});
+    QApplication::processEvents();
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    window->resize(200, 100);
+    QApplication::processEvents();
+    ASSERT_EQ(engine().activeTool(), ToolKind::Rectangle);
+    ASSERT_EQ(window->toolbar().currentWidth(), 4);
+
+    wheelOn(*view, {100.0, 50.0}, 120, Qt::NoModifier);
+    EXPECT_EQ(window->toolbar().currentWidth(), 6) << "画布内的裸纵向滚轮该调线宽";
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 0)) << "调线宽顺带把长画布平移了，两种滚轮行为打架";
+
+    wheelOn(*view, {100.0, 50.0}, -120, Qt::ControlModifier);
+    EXPECT_EQ(window->toolbar().currentWidth(), 6) << "Ctrl+滚轮不归线宽管，不该改线宽";
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 48)) << "带 Ctrl 的滚轮没有落回原来的平移路";
+
+    // 换横向溢出的宽画布：Shift 把纵向滚轮切成横滚，不能改线宽
+    auto wideCanvas = makeCanvas(QSize(400, 100));
+    wideCanvas.logicalRegion = QRect(100, 100, 400, 100);
+    window->startAnnotation(wideCanvas, QRect(0, 0, 1920, 1080), QRect(0, 0, 1920, 1040), QRect(100, 100, 400, 100));
+    QApplication::processEvents();
+    window->resize(200, 100);
+    QApplication::processEvents();
+    const int widthBeforeShift = window->toolbar().currentWidth();
+    ASSERT_EQ(view->panOffsetForTesting(), QPoint(0, 0)) << "换画布后平移偏移没归零";
+    wheelOn(*view, {100.0, 50.0}, -120, Qt::ShiftModifier);
+    EXPECT_EQ(window->toolbar().currentWidth(), widthBeforeShift) << "Shift+滚轮该留给横滚，不改线宽";
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(48, 0)) << "横向有溢出时 Shift+纵向滚轮没有切成横滚";
+
+    // 文字工具不吃线宽：换回竖向长画布，裸滚轮回到平移路，不偷偷改宽度
+    auto *slider = window->toolbar().findChild<QSlider *>();
+    ASSERT_NE(slider, nullptr);
+    window->startAnnotation(makeCanvas({200, 400}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{100, 100, 200, 400});
+    QApplication::processEvents();
+    window->resize(200, 100);
+    QApplication::processEvents();
+    slider->setValue(1);
+    ASSERT_EQ(window->toolbar().currentWidth(), 4);
+    pressKeyOn(*window, Qt::Key_T);
+    ASSERT_EQ(engine().activeTool(), ToolKind::Text) << "按 T 没切到文字工具";
+    wheelOn(*view, {100.0, 50.0}, -120, Qt::NoModifier);
+    EXPECT_EQ(window->toolbar().currentWidth(), 4) << "文字不吃线宽，裸滚轮却改了线宽";
+    EXPECT_EQ(view->panOffsetForTesting(), QPoint(0, 48)) << "文字工具下裸滚轮没有回到平移";
+
+    // 画布比视口小：画布居中在视口内，画布外的裸滚轮不改线宽
+    window->startAnnotation(makeCanvas({100, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{100, 100, 100, 100});
+    QApplication::processEvents();
+    window->resize(200, 200);
+    QApplication::processEvents();
+    ASSERT_EQ(view->canvasDisplayRectForTesting(), QRect(50, 50, 100, 100)) << "用例前提画布没居中在视口里";
+    pressKeyOn(*window, Qt::Key_R);
+    ASSERT_EQ(engine().activeTool(), ToolKind::Rectangle);
+    ASSERT_EQ(window->toolbar().currentWidth(), 4);
+    wheelOn(*view, {10.0, 10.0}, 120, Qt::NoModifier);
+    EXPECT_EQ(window->toolbar().currentWidth(), 4) << "指针在画布外的裸滚轮不该改线宽";
+    wheelOn(*view, {100.0, 100.0}, 120, Qt::NoModifier);
+    EXPECT_EQ(window->toolbar().currentWidth(), 6) << "指针回到画布内后滚轮该恢复调线宽";
+}
+
+/**
+ * @brief 钉住高精度滚轮先攒满一格再走一档，换手势时余量清零
+ * @details 触控板一格常远小于 120：60 两次才该走一档；攒了 60 后插入一次 Shift+滚轮（不属线宽手势），
+ *          余量不能留到下一次裸滚轮里。
+ */
+TEST_F(AnnotationWindowFixture, WheelWidthAccumulatesHighPrecisionDeltasAndResetsOnOtherGestures)
+{
+    auto window = makeWindow();
+    window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
+    QApplication::processEvents();
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_EQ(engine().activeTool(), ToolKind::Rectangle);
+    ASSERT_EQ(window->toolbar().currentWidth(), 4);
+    const auto wheel = [view](const int angleY, const Qt::KeyboardModifiers modifiers)
+    {
+        const QPointF local{100.0, 50.0};
+        QWheelEvent event{local, QPointF{view->mapToGlobal(local.toPoint())}, QPoint{}, QPoint{0, angleY}, Qt::NoButton, modifiers, Qt::NoScrollPhase, false};
+        QApplication::sendEvent(view, &event);
+    };
+
+    wheel(60, Qt::NoModifier);
+    EXPECT_EQ(window->toolbar().currentWidth(), 4) << "不足一格就改了档位";
+    wheel(60, Qt::NoModifier);
+    EXPECT_EQ(window->toolbar().currentWidth(), 6) << "两次 60 攒满一格没走一档";
+    wheel(60, Qt::NoModifier);
+    EXPECT_EQ(window->toolbar().currentWidth(), 6) << "余下的 60 不该提前走档";
+
+    // 插入一次不归线宽管的滚轮手势：余量清零，下一次 60 不能与旧的 60 凑成一格
+    wheel(60, Qt::ShiftModifier);
+    EXPECT_EQ(window->toolbar().currentWidth(), 6) << "Shift+滚轮不该改线宽";
+    wheel(60, Qt::NoModifier);
+    EXPECT_EQ(window->toolbar().currentWidth(), 6) << "余量没清零，旧的 60 与新的 60 凑成了一格";
+    wheel(60, Qt::NoModifier);
+    EXPECT_EQ(window->toolbar().currentWidth(), 8) << "重新攒满 60+60 没走一档";
+}
+
+/**
+ * @brief 钉住全屏静止层只有画布框内改线宽：压暗区上的滚轮归平移，且不攒线宽余量
+ * @details 冻屏层铺满 1920×1080，画布显示区是选区 (100,100,200,100)；压暗区上的裸滚轮老规则是平移，
+ *          不能改线宽，也不能把不足一格的线宽余量带进画布内。
+ */
+TEST_F(AnnotationWindowFixture, WheelOnFrozenStageStepsWidthOnlyInsideCanvas)
+{
+    auto window = makeFrozenWindow();
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    auto *slider = window->toolbar().findChild<QSlider *>();
+    ASSERT_NE(slider, nullptr);
+    ASSERT_EQ(engine().activeTool(), ToolKind::Rectangle);
+    ASSERT_EQ(window->toolbar().currentWidth(), 4);
+    const QRect canvasRect = view->canvasDisplayRectForTesting();
+    ASSERT_EQ(canvasRect, QRect(100, 100, 200, 100)) << "用例前提冻屏显示区不对";
+    const QPointF inside = QPointF{canvasRect.center()};
+    const QPointF outside{10.0, 10.0};
+    ASSERT_TRUE(canvasRect.contains(inside.toPoint()));
+    ASSERT_FALSE(canvasRect.contains(outside.toPoint()));
+    const auto wheel = [view](const QPointF local, const int angleY)
+    {
+        QWheelEvent event{local, QPointF{view->mapToGlobal(local.toPoint())}, QPoint{}, QPoint{0, angleY}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false};
+        QApplication::sendEvent(view, &event);
+    };
+
+    wheel(outside, 120);
+    EXPECT_EQ(window->toolbar().currentWidth(), 4) << "压暗区上的裸滚轮改了线宽";
+    EXPECT_EQ(slider->value(), 1);
+    wheel(outside, 60);   // 压暗区半格：不属线宽路，余量清零
+    wheel(inside, 60);    // 画布内半格：只应攒到 60
+    EXPECT_EQ(window->toolbar().currentWidth(), 4) << "压暗区的半格被带进画布内凑成了一格";
+    wheel(inside, 60);
+    EXPECT_EQ(window->toolbar().currentWidth(), 6) << "画布内两次 60 没走一档";
+    wheel(inside, 120);
+    EXPECT_EQ(window->toolbar().currentWidth(), 8);
+}
+
+/**
+ * @brief 钉住画布滚轮调线宽只在标注编辑态生效：Esc 收工后同一视图上的滚轮不再改线宽，重开一轮恢复
+ */
+TEST_F(AnnotationWindowFixture, WheelWidthStopsOnceTheRoundCloses)
+{
+    auto window = makeWindow();
+    const auto start = [&window]
+    {
+        window->startAnnotation(makeCanvas({200, 100}), QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1040}, QRect{0, 0, 200, 100});
+        QApplication::processEvents();
+    };
+    start();
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(window->isRoundActive());
+    const auto wheel = [view]
+    {
+        const QPointF local{100.0, 50.0};
+        QWheelEvent event{local, QPointF{view->mapToGlobal(local.toPoint())}, QPoint{}, QPoint{0, 120}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false};
+        QApplication::sendEvent(view, &event);
+    };
+
+    ASSERT_EQ(window->toolbar().currentWidth(), 4);
+    wheel();
+    ASSERT_EQ(window->toolbar().currentWidth(), 6) << "用例前提：编辑态下滚轮没改线宽";
+
+    pressKeyOn(*window, Qt::Key_Escape);
+    ASSERT_FALSE(window->isRoundActive()) << "Esc 没收起这一轮";
+    wheel();
+    EXPECT_EQ(window->toolbar().currentWidth(), 6) << "编辑态结束后画布滚轮还改了线宽";
+
+    start();
+    ASSERT_TRUE(window->isRoundActive());
+    wheel();
+    EXPECT_EQ(window->toolbar().currentWidth(), 8) << "重开一轮后滚轮没恢复调线宽";
 }
 
 /**
@@ -3724,6 +3993,7 @@ TEST_F(AnnotationWindowFixture, FrameFollowsVisibleCanvasEdges)
     QApplication::processEvents();
     auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
 
     window->resize(200, 100);
     QApplication::processEvents();
@@ -4841,9 +5111,9 @@ TEST_F(AnnotationWindowFixture, NativeBorderWindowTracksTheSelectionAndHidesWith
 }
 
 /**
- * @brief 钉住标注随选框走：画布坐标不动，屏幕位置按选框位移平移
+ * @brief 钉住标注锚在原屏位置：选框滑走，画过的图形仍钉在原来那块敏感内容上
  */
-TEST_F(AnnotationWindowFixture, MovingTheSelectionMovesTheAnnotationsWithIt)
+TEST_F(AnnotationWindowFixture, MovingTheSelectionKeepsTheAnnotationsAnchored)
 {
     auto window = makeFrozenWindow();
     auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
@@ -4871,8 +5141,8 @@ TEST_F(AnnotationWindowFixture, MovingTheSelectionMovesTheAnnotationsWithIt)
 
     EXPECT_EQ(view->stageSelectionForTesting(), QRect(150, 100, 200, 100)) << "选框没有按拖动位移平移";
     const QImage after = view->grab().toImage();
-    EXPECT_TRUE(redAt(after, QPoint{190, 120})) << "选框移动之后图形没有跟着走";
-    EXPECT_FALSE(redAt(after, QPoint{140, 120})) << "图形留在了旧的屏幕位置";
+    EXPECT_TRUE(redAt(after, QPoint{140, 120})) << "选框移动之后图形跟着走了：它该钉在原屏位置";
+    EXPECT_FALSE(redAt(after, QPoint{190, 120})) << "图形滑到了新屏位，不再盖住原来的敏感内容";
 }
 
 /**
@@ -5176,6 +5446,7 @@ TEST_F(AnnotationWindowFixture, LongCanvasKeepsTheOneToOnePanModel)
     EXPECT_FALSE(window->fullScreenStageForTesting());
     auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
     EXPECT_FALSE(view->frozenStageActiveForTesting());
     EXPECT_EQ(view->sizeHint(), QSize(600, 5000));
     EXPECT_EQ(window->geometry(), QRect(100, 0, 600, 1080));
@@ -5245,13 +5516,15 @@ TEST_F(AnnotationWindowFixture, FourKSelectionDragRepaintsWholeFramesWithoutMovi
 }
 
 /**
- * @brief 钉住整视图重绘，且画过的图形在拖动后仍是新位置
+ * @brief 钉住整视图重绘，且画过的图形在选框拖动后仍钉在原屏位置
  */
-TEST_F(AnnotationWindowFixture, SelectionMoveRepaintsTheWholeViewAndKeepsShapesAtTheNewPosition)
+TEST_F(AnnotationWindowFixture, SelectionMoveRepaintsTheWholeViewAndKeepsShapesAnchored)
 {
     auto window = makeFrozenWindowWithShapeAtCanvas(QPoint{10, 10});
     auto *view  = window->findChild<GyanisScribe::Gui::AnnotationView *>();
     ASSERT_NE(view, nullptr);
+    const QPoint shapeBefore = firstRedPixel(view->grab().toImage());
+    ASSERT_GE(shapeBefore.x(), 0) << "拖动前图形就不见了";
 
     PaintRegionWatcher watcher{view};
     const QPointF      pressGlobal = view->mapToGlobal(QPoint{150, 180});
@@ -5271,8 +5544,8 @@ TEST_F(AnnotationWindowFixture, SelectionMoveRepaintsTheWholeViewAndKeepsShapesA
 
     const QPoint shapeAfter = firstRedPixel(view->grab().toImage());
     ASSERT_GE(shapeAfter.x(), 0) << "拖动后图形不见了";
-    EXPECT_LE(std::abs(shapeAfter.x() - 118), 1) << "图形没有在位移后的新位置重绘";
-    EXPECT_LE(std::abs(shapeAfter.y() - 110), 1) << "图形没有在位移后的新位置重绘";
+    EXPECT_LE(std::abs(shapeAfter.x() - shapeBefore.x()), 1) << "选框拖动把图形带离了原屏位置";
+    EXPECT_LE(std::abs(shapeAfter.y() - shapeBefore.y()), 1) << "选框拖动把图形带离了原屏位置";
 }
 
 /**
@@ -5506,6 +5779,205 @@ TEST_F(AnnotationWindowFixture, ToolbarControlsForwardWindowShortcutsButKeepThei
     EXPECT_EQ(secondClosed.count(), 1) << "焦点在滑条上时 Esc 没有关窗";
     EXPECT_FALSE(second->isVisible()) << "按了 Esc 标注窗还留在屏上";
     EXPECT_FALSE(second->toolbar().isVisible()) << "按了 Esc 工具栏还浮在桌面上";
+}
+
+/**
+ * @brief 拖选框换底图后，已落定的马赛克仍压在原屏敏感内容上，选中与撤销重做都还在，并且还能挪、能删
+ * @details 敏感内容是一块逐像素红蓝交替的棋盘：打了马赛克后每块是红蓝均值，撤掉遮罩才露出纯红或纯蓝，
+ *          单看一个探针就知道遮罩是不是还钉在原位。
+ */
+TEST_F(AnnotationWindowFixture, SelectionMoveKeepsRedactionAnchoredSelectedAndUndoable)
+{
+    const QRect selection{100, 100, 200, 100};
+    const QRect sensitive{110, 110, 40, 40};
+    CapturedImage captured = makeFrozenCanvas(QSize{1920, 1080}, selection);
+    for (int y = sensitive.top(); y <= sensitive.bottom(); ++y)
+    {
+        for (int x = sensitive.left(); x <= sensitive.right(); ++x)
+        {
+            captured.frozenScreen->image.setPixelColor(x, y, ((x + y) & 1) == 0 ? QColor{255, 0, 0} : QColor{0, 0, 255});
+        }
+    }
+    auto window = makeWindow();
+    useQtStageOnly(*window);
+    window->startAnnotation(captured, QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1080}, selection);
+    settleStagePaints(*window);
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+
+    const std::array boxes{GyanisScribe::Core::RedactionRequest{.logicalRect = QRect{10, 10, 40, 40}, .mosaicBlockSize = 8}};
+    ASSERT_TRUE(engine().addRedactions(boxes, ToolKind::Mosaic).has_value());
+    settleStagePaints(*window);
+    ASSERT_EQ(engine().selections().size(), 1U);
+    EXPECT_EQ(engine().selections().front().tool, ToolKind::Mosaic);
+    ASSERT_TRUE(engine().selectionBounds().has_value());
+    EXPECT_EQ(*engine().selectionBounds(), QRect(10, 10, 40, 40));
+
+    const auto purpleAt = [](const QColor &color) { return color.red() > 100 && color.blue() > 100 && color.green() < 80; };
+    const auto pureAt   = [](const QColor &color) { return (color.red() > 200 && color.blue() < 60) || (color.blue() > 200 && color.red() < 60); };
+    ASSERT_TRUE(purpleAt(view->grab().toImage().pixelColor(114, 122))) << "换选框前马赛克就没盖住敏感块：" << view->grab().toImage().pixelColor(114, 122).name().toStdString();
+
+    dragOnView(*view, QPoint{260, 180}, QPoint{210, 180});
+    settleStagePaints(*window);
+    ASSERT_EQ(view->stageSelectionForTesting(), QRect(50, 100, 200, 100));
+    EXPECT_EQ(engine().selections().size(), 1U) << "拖选框换底图把打码的选中态清了";
+    ASSERT_TRUE(engine().selectionBounds().has_value());
+    EXPECT_EQ(*engine().selectionBounds(), QRect(60, 10, 40, 40)) << "选中框没有跟着画布坐标一起平移";
+    QImage viewImage = view->grab().toImage();
+    EXPECT_TRUE(purpleAt(viewImage.pixelColor(114, 122))) << "换底图后马赛克离开了原屏敏感内容：" << viewImage.pixelColor(114, 122).name().toStdString();
+
+    ASSERT_TRUE(engine().undo().has_value());
+    settleStagePaints(*window);
+    viewImage = view->grab().toImage();
+    EXPECT_TRUE(pureAt(viewImage.pixelColor(114, 122)))
+        << "撤销没有收走换底图前落的遮罩，或撤销命令仍记着旧画布坐标：" << viewImage.pixelColor(114, 122).name().toStdString();
+    ASSERT_TRUE(engine().redo().has_value());
+    settleStagePaints(*window);
+    viewImage = view->grab().toImage();
+    EXPECT_TRUE(purpleAt(viewImage.pixelColor(114, 122)))
+        << "重做把遮罩放回了旧画布坐标，没钉在新底图的同一块原图内容上：" << viewImage.pixelColor(114, 122).name().toStdString();
+
+    const GyanisScribe::Core::AnnotationSelection redaction{ToolKind::Mosaic, 0};
+    ASSERT_TRUE(engine().select(redaction).has_value());
+    ASSERT_TRUE(engine().moveSelectionBy(QPoint{8, 0}).has_value());
+    settleStagePaints(*window);
+    ASSERT_TRUE(engine().selectionBounds().has_value());
+    EXPECT_EQ(*engine().selectionBounds(), QRect(68, 10, 40, 40));
+    viewImage = view->grab().toImage();
+    EXPECT_TRUE(pureAt(viewImage.pixelColor(114, 122))) << "换底图后遮罩挪不动，或挪完没露出下面原来的像素";
+    EXPECT_TRUE(purpleAt(viewImage.pixelColor(122, 126))) << "挪完遮罩没有在新位置重新打码";
+
+    ASSERT_TRUE(engine().removeSelection().has_value());
+    settleStagePaints(*window);
+    viewImage = view->grab().toImage();
+    EXPECT_TRUE(pureAt(viewImage.pixelColor(122, 126))) << "换底图后选中的遮罩删不掉";
+}
+
+/**
+ * @brief 拖选框换底图后，红色矩形仍钉在原屏位；撤销重做与重新选中后的移动、删除都还可用
+ */
+TEST_F(AnnotationWindowFixture, SelectionMoveKeepsDrawnAnnotationEditableThroughHistory)
+{
+    auto window = makeFrozenWindowWithShapeAtCanvas(QPoint{10, 10});
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().select(GyanisScribe::Core::AnnotationSelection{ToolKind::Rectangle, 0}).has_value());
+    ASSERT_TRUE(engine().selectionBounds().has_value());
+    const QRect boundsBefore = *engine().selectionBounds();
+    settleStagePaints(*window);
+    const QPoint redBefore = firstRedPixel(view->grab().toImage());
+    ASSERT_GE(redBefore.x(), 0);
+
+    dragOnView(*view, QPoint{260, 180}, QPoint{210, 180});
+    settleStagePaints(*window);
+    ASSERT_EQ(view->stageSelectionForTesting(), QRect(50, 100, 200, 100));
+    ASSERT_EQ(engine().selections().size(), 1U) << "拖选框换底图把选中项清了";
+    ASSERT_TRUE(engine().selectionBounds().has_value());
+    EXPECT_EQ(*engine().selectionBounds(), boundsBefore.translated(QPoint{50, 0}));
+    QPoint redAfter = firstRedPixel(view->grab().toImage());
+    ASSERT_GE(redAfter.x(), 0) << "换底图后矩形不见了";
+    EXPECT_LE(std::abs(redAfter.x() - redBefore.x()), 1) << "矩形跟着新画布原点跑了，离开了原屏位";
+    EXPECT_LE(std::abs(redAfter.y() - redBefore.y()), 1) << "矩形跟着新画布原点跑了，离开了原屏位";
+
+    ASSERT_TRUE(engine().undo().has_value());
+    settleStagePaints(*window);
+    EXPECT_EQ(firstRedPixel(view->grab().toImage()), QPoint(-1, -1)) << "撤销没有收走换底图前的矩形";
+    ASSERT_TRUE(engine().redo().has_value());
+    settleStagePaints(*window);
+    ASSERT_GE(firstRedPixel(view->grab().toImage()).x(), 0) << "重做后矩形没回来";
+    ASSERT_TRUE(engine().select(GyanisScribe::Core::AnnotationSelection{ToolKind::Rectangle, 0}).has_value());
+    settleStagePaints(*window);
+    redAfter = firstRedPixel(view->grab().toImage());
+    EXPECT_LE(std::abs(redAfter.x() - redBefore.x()), 1) << "重做把矩形放回了旧画布坐标";
+    EXPECT_LE(std::abs(redAfter.y() - redBefore.y()), 1) << "重做把矩形放回了旧画布坐标";
+
+    ASSERT_TRUE(engine().moveSelectionBy(QPoint{10, 0}).has_value());
+    ASSERT_TRUE(engine().selectionBounds().has_value());
+    EXPECT_EQ(*engine().selectionBounds(), boundsBefore.translated(QPoint{60, 0}));
+    ASSERT_TRUE(engine().removeSelection().has_value());
+    settleStagePaints(*window);
+    EXPECT_EQ(firstRedPixel(view->grab().toImage()), QPoint(-1, -1)) << "换底图后选中的矩形删不掉";
+    ASSERT_TRUE(engine().undo().has_value());
+    settleStagePaints(*window);
+    ASSERT_GE(firstRedPixel(view->grab().toImage()).x(), 0) << "撤销删除没有把挪过的矩形送回来";
+    ASSERT_TRUE(engine().select(GyanisScribe::Core::AnnotationSelection{ToolKind::Rectangle, 0}).has_value());
+    ASSERT_TRUE(engine().selectionBounds().has_value());
+    EXPECT_EQ(*engine().selectionBounds(), boundsBefore.translated(QPoint{60, 0})) << "撤销删除后矩形回错了画布位置";
+}
+
+/**
+ * @brief 刷新截图（F5）换掉底图后，已加的马赛克仍按同一画布坐标盖住新底图的对应位置，选中与撤销重做都还在
+ * @details 刷新时画布整体换新但坐标原点不动：探针位置不变，变的是底图内容（红蓝棋盘换成深浅绿棋盘）。
+ */
+TEST_F(AnnotationWindowFixture, RefreshCaptureKeepsMosaicAnchoredSelectedAndUndoable)
+{
+    const QRect selection{100, 100, 200, 100};
+    CapturedImage captured = makeFrozenCanvas(QSize{1920, 1080}, selection);
+    for (int y = 110; y < 150; ++y)
+    {
+        for (int x = 110; x < 150; ++x)
+        {
+            captured.frozenScreen->image.setPixelColor(x, y, ((x + y) & 1) == 0 ? QColor{255, 0, 0} : QColor{0, 0, 255});
+        }
+    }
+    auto window = makeWindow();
+    useQtStageOnly(*window);
+    window->startAnnotation(captured, QRect{0, 0, 1920, 1080}, QRect{0, 0, 1920, 1080}, selection);
+    settleStagePaints(*window);
+    auto *view = window->findChild<GyanisScribe::Gui::AnnotationView *>();
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(engine().setActiveTool(ToolKind::Select).has_value());
+    const std::array boxes{GyanisScribe::Core::RedactionRequest{.logicalRect = QRect{10, 10, 40, 40}, .mosaicBlockSize = 8}};
+    ASSERT_TRUE(engine().addRedactions(boxes, ToolKind::Mosaic).has_value());
+    settleStagePaints(*window);
+    const auto purpleAt = [](const QColor &color) { return color.red() > 100 && color.blue() > 100 && color.green() < 80; };
+    ASSERT_TRUE(purpleAt(view->grab().toImage().pixelColor(122, 126))) << "刷新截图前马赛克就没盖住敏感块";
+
+    // 与 CaptureCoordinator::refreshLastCapture 同序：先换画布（新一帧由冻结屏按当前选区裁出），再换整屏冻屏
+    CapturedImage fresh = makeFrozenCanvas(QSize{1920, 1080}, selection, QColor{0, 100, 0});
+    for (int y = 110; y < 150; ++y)
+    {
+        for (int x = 110; x < 150; ++x)
+        {
+            fresh.frozenScreen->image.setPixelColor(x, y, ((x + y) & 1) == 0 ? QColor{0, 230, 0} : QColor{0, 90, 0});
+        }
+    }
+    fresh.image = fresh.frozenScreen->image.copy(selection);
+    fresh.image.setDevicePixelRatio(1.0);
+    fresh.logicalSize = selection.size();
+    window->refreshCapture(fresh);
+    window->refreshFrozenScreen(*fresh.frozenScreen);
+    settleStagePaints(*window);
+    ASSERT_EQ(engine().selections().size(), 1U) << "刷新截图把打码的选中态清了";
+    ASSERT_TRUE(engine().selectionBounds().has_value());
+    EXPECT_EQ(*engine().selectionBounds(), QRect(10, 10, 40, 40));
+
+    const auto meanGreenAt = [](const QColor &color) { return color.red() < 30 && color.blue() < 30 && color.green() >= 140 && color.green() <= 180; };
+    const auto rawGreenAt  = [](const QColor &color) {
+        return color.red() < 30 && color.blue() < 30 && (color.green() > 200 || (color.green() > 60 && color.green() < 120));
+    };
+    QImage viewImage = view->grab().toImage();
+    EXPECT_TRUE(meanGreenAt(viewImage.pixelColor(122, 126)))
+        << "刷新后的马赛克没有盖在新底图同一画布位置上，或还贴的是旧底图：" << viewImage.pixelColor(122, 126).name().toStdString();
+    const QImage exported = engine().exportImage();
+    EXPECT_TRUE(meanGreenAt(exported.pixelColor(22, 26))) << "导出没有把马赛克烘进新底图";
+    EXPECT_TRUE(rawGreenAt(engine().canvas().image.pixelColor(22, 26))) << "导出改动了画布源图，打码不是活图层了";
+
+    ASSERT_TRUE(engine().undo().has_value());
+    settleStagePaints(*window);
+    viewImage = view->grab().toImage();
+    EXPECT_TRUE(rawGreenAt(viewImage.pixelColor(122, 126))) << "刷新截图后撤销不再收走马赛克：" << viewImage.pixelColor(122, 126).name().toStdString();
+    ASSERT_TRUE(engine().redo().has_value());
+    settleStagePaints(*window);
+    viewImage = view->grab().toImage();
+    EXPECT_TRUE(meanGreenAt(viewImage.pixelColor(122, 126))) << "刷新截图后重做没有把遮罩放回原位";
+
+    ASSERT_TRUE(engine().select(GyanisScribe::Core::AnnotationSelection{ToolKind::Mosaic, 0}).has_value());
+    ASSERT_TRUE(engine().removeSelection().has_value());
+    settleStagePaints(*window);
+    viewImage = view->grab().toImage();
+    EXPECT_TRUE(rawGreenAt(viewImage.pixelColor(122, 126))) << "刷新截图后选中的马赛克删不掉";
 }
 
 #ifdef Q_OS_WIN

@@ -87,6 +87,27 @@ namespace gyanis_w6_overhang_ref
         return out;
     }
 
+    /// 把整框的圆角掩膜落在裁剪块的坐标系里：圆角半径封顶为半块与半框
+    inline QImage roundedMasked(const QImage &region, const QRect &full, const QRect &physical, const qreal radius)
+    {
+        QImage mask(region.size(), QImage::Format_ARGB32_Premultiplied);
+        mask.fill(Qt::transparent);
+        {
+            QPainter maskPainter(&mask);
+            maskPainter.setRenderHint(QPainter::Antialiasing, true);
+            maskPainter.setPen(Qt::NoPen);
+            maskPainter.setBrush(Qt::black);
+            maskPainter.drawRoundedRect(QRectF(full.translated(-physical.topLeft())), radius, radius);
+        }
+        QImage masked = region.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QPainter maskedPainter(&masked);
+        maskedPainter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+        maskedPainter.drawImage(0, 0, mask);
+        maskedPainter.end();
+        return masked;
+    }
+
+    /// 按整框左上角起排的等宽网格独立算一块马赛克：每格取可见源像素的面积均值，外缘按整框轮廓抗锯齿
     inline QImage expectedMosaic(const QImage &source, const AnnotationShape &shape, const qreal scale)
     {
         QImage out(source.size(), QImage::Format_ARGB32_Premultiplied);
@@ -97,19 +118,59 @@ namespace gyanis_w6_overhang_ref
         {
             return out;
         }
-        const int blockPixels = qMax(1, qRound(shape.mosaicBlockSize * scale));
-        const int blocksWide = qMax(1, physical.width() / blockPixels);
-        const int blocksTall = qMax(1, physical.height() / blockPixels);
-        const QImage region = source.copy(physical);
-        const QImage downscaled = region.scaled(blocksWide, blocksTall, Qt::IgnoreAspectRatio, Qt::FastTransformation);
-        QImage upscaled = downscaled.scaled(physical.size(), Qt::IgnoreAspectRatio, Qt::FastTransformation);
+        const int    blockPixels = qMax(1, qRound(shape.mosaicBlockSize * scale));
+        const QImage pixels = source.copy(physical).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QImage       blocks(physical.size(), QImage::Format_ARGB32_Premultiplied);
+        blocks.fill(Qt::transparent);
+        // 先枚举整框里的格子，再把它们与可见区求交：裁剪只删掉看不见的部分，不改网格相位
+        for (int gy = full.top(); gy <= full.bottom(); gy += blockPixels)
+        {
+            const QRect row(0, gy, 1, qMin(blockPixels, full.bottom() - gy + 1));
+            for (int gx = full.left(); gx <= full.right(); gx += blockPixels)
+            {
+                const QRect cell(gx, row.top(), qMin(blockPixels, full.right() - gx + 1), row.height());
+                const QRect visible = cell.intersected(physical);
+                if (visible.isEmpty())
+                {
+                    continue;
+                }
+                quint64 sum[4] = {0, 0, 0, 0};
+                for (int y = visible.top(); y <= visible.bottom(); ++y)
+                {
+                    for (int x = visible.left(); x <= visible.right(); ++x)
+                    {
+                        const QRgb pixel = pixels.pixel(x - physical.left(), y - physical.top());
+                        sum[0] += static_cast<quint64>(qRed(pixel));
+                        sum[1] += static_cast<quint64>(qGreen(pixel));
+                        sum[2] += static_cast<quint64>(qBlue(pixel));
+                        sum[3] += static_cast<quint64>(qAlpha(pixel));
+                    }
+                }
+                const quint64 count = static_cast<quint64>(visible.width()) * static_cast<quint64>(visible.height());
+                const auto    mean = [count](const quint64 total) { return static_cast<int>((total + count / 2) / count); };
+                const QRgb    color = qRgba(mean(sum[0]), mean(sum[1]), mean(sum[2]), mean(sum[3]));
+                for (int y = visible.top(); y <= visible.bottom(); ++y)
+                {
+                    for (int x = visible.left(); x <= visible.right(); ++x)
+                    {
+                        blocks.setPixel(x - physical.left(), y - physical.top(), color);
+                    }
+                }
+            }
+        }
+        QImage shaped = blocks;
         if (shape.elliptical)
         {
-            upscaled = ellipseMasked(upscaled, full, physical);
+            shaped = ellipseMasked(blocks, full, physical);
+        }
+        else
+        {
+            const qreal radius = qMin(2.5 * scale, qMin(blockPixels * 0.5, qMin(full.width() * 0.5, full.height() * 0.5)));
+            shaped = roundedMasked(blocks, full, physical, radius);
         }
         QPainter painter(&out);
         painter.scale(scale, scale);
-        painter.drawImage(visibleTargetFor(physical, scale), upscaled);
+        painter.drawImage(visibleTargetFor(physical, scale), shaped);
         return out;
     }
 

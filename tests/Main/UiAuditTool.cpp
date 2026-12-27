@@ -40,6 +40,7 @@
 #include "Core/Settings/SettingsStore.h"
 #include "Gui/Resources/IconProvider.h"
 #include "Gui/Theme/DesignTokens.h"
+#include "Gui/Theme/SquircleStyle.h"
 #include "Gui/Theme/ThemeManager.h"
 
 #include <QApplication>
@@ -542,6 +543,8 @@ int main(int argc, char *argv[])
     }
 
     QApplication application(argc, argv);
+    // 与真实程序一致：样式表落下去之前先装好自绘代理样式，菜单与弹层的面板、行高才走自绘路径
+    GyanisScribe::Gui::SquircleStyle::install();
     QCoreApplication::setOrganizationName(QStringLiteral("Gyanis"));
     QCoreApplication::setApplicationName(QStringLiteral("GyanisScribe-Audit"));
 
@@ -632,19 +635,42 @@ int main(int argc, char *argv[])
             std::fprintf(stderr, "live tray requested but the context menu was not built\n");
             return 1;
         }
-        menu->ensurePolished();
-        menu->adjustSize();
-        const auto filePath = outputDirectory / "tray-menu-live.png";
-        if (!menu->grab().save(QString::fromStdWString(filePath.wstring())))
+        // 三档主题各抓一张：亮色 / 深色 / 高对比的菜单绘制差异（描边、分隔线、禁用文字）
+        // 不能只看默认亮色那一张，主题切换后 install() 会把菜单重建一遍，所以每次重新取 contextMenu()
+        for (const auto &[themeKind, suffix]: {std::pair{GyanisScribe::Gui::ThemeKind::Light, "light"}, std::pair{GyanisScribe::Gui::ThemeKind::Dark, "dark"},
+                                               std::pair{GyanisScribe::Gui::ThemeKind::HighContrast, "high-contrast"}})
         {
-            std::fprintf(stderr, "failed to save the tray menu image\n");
-            return 1;
-        }
-        std::printf("tray-menu: %dx%d\n", menu->width(), menu->height());
-        for (auto *action: menu->actions())
-        {
-            std::printf("tray-menu row: %s | icon=%d | enabled=%d | h=%d\n", action->text().toStdString().c_str(), action->isSeparator() ? 0 : !action->icon().isNull(),
-                        static_cast<int>(action->isEnabled()), menu->actionGeometry(action).height());
+            if (const auto applied = theme.setTheme(themeKind); !applied)
+            {
+                std::fprintf(stderr, "failed to switch tray audit theme\n");
+                return 1;
+            }
+            if (auto *liveIcon = tray.findChild<QSystemTrayIcon *>())
+            {
+                menu = liveIcon->contextMenu();
+            }
+            if (menu == nullptr)
+            {
+                std::fprintf(stderr, "live tray requested but the context menu was not rebuilt\n");
+                return 1;
+            }
+            menu->ensurePolished();
+            menu->adjustSize();
+            const auto filePath = outputDirectory / std::format("tray-menu-live-{}.png", suffix);
+            if (!menu->grab().save(QString::fromStdWString(filePath.wstring())))
+            {
+                std::fprintf(stderr, "failed to save the tray menu image\n");
+                return 1;
+            }
+            std::printf("tray-menu[%s]: %dx%d\n", suffix, menu->width(), menu->height());
+            if (themeKind == GyanisScribe::Gui::ThemeKind::Light)
+            {
+                for (auto *action: menu->actions())
+                {
+                    std::printf("tray-menu row: %s | icon=%d | enabled=%d | h=%d\n", action->text().toStdString().c_str(), action->isSeparator() ? 0 : !action->icon().isNull(),
+                                static_cast<int>(action->isEnabled()), menu->actionGeometry(action).height());
+                }
+            }
         }
         return 0;
     }

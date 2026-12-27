@@ -469,12 +469,13 @@ TEST_F(ThemeManagerFixture, StyleSheetsAndPalettesAgreeInBothDirections)
     }
 
     // 反向全局（QSS 侧）：没有自绘消费方的角色必须至少被一份样式表用着，从样式表里消失就是断色。
+    // 菜单分隔线已迁到 SquircleStyle 自绘，颜色取 activePalette().border，不再写进 QSS。
     // 判据先跑 QSS 这一侧，再把 C++ 消费方名单并进集合——顺序反过来，accentSoft 这类两边都算的角色
     // 会让「QSS 里没了」被名单掩盖。
     for (const auto kind: {ThemeKind::Light, ThemeKind::Dark, ThemeKind::HighContrast})
     {
         const auto &palette = paletteFor(kind);
-        for (const auto &color: {palette.windowBackground, palette.text, palette.secondaryText, palette.border, palette.onAccent, palette.selection, palette.accentSoft})
+        for (const auto &color: {palette.windowBackground, palette.text, palette.secondaryText, palette.onAccent, palette.selection, palette.accentSoft})
         {
             EXPECT_TRUE(usedColors.contains(hexOf(color))) << "色板里的 " << hexOf(color).toStdString() << " 一份 QSS 都没用过";
         }
@@ -751,9 +752,11 @@ TEST_F(ThemeManagerFixture, ControlHeightsStayPinnedPerTheme)
 }
 
 /**
- * @brief 钉住菜单字号与菜单项内边距
- * @details 判据只读三份 QSS 的规则文本：字体由代码按 kMenuTextPointSize 落，
- *          内边距必须三份同构，否则「菜单变小」只在当前主题上成立。
+ * @brief 钉住菜单字号，并确认三份 QSS 不再掺和菜单几何
+ * @details 字体由代码按 kMenuTextPointSize 落；行高、内边距、分隔线与高亮从
+ *          代理样式的同一组常量与 activePalette() 来，QSS 若再写 padding、margin 或 ::item
+ *          会盖掉自绘度量。三份主题因此只留一条 none 背景让原生面板退场——transparent 仍是
+ *          可画背景，会让引擎自己吃掉 CE_MenuItem 与 ::separator。
  */
 TEST_F(ThemeManagerFixture, MenusUseTheCompactMetrics)
 {
@@ -761,8 +764,11 @@ TEST_F(ThemeManagerFixture, MenusUseTheCompactMetrics)
     for (const auto resource: {std::string_view{":/styles/Light.qss"}, std::string_view{":/styles/Dark.qss"}, std::string_view{":/styles/HighContrast.qss"}})
     {
         const auto sheet = readStyleSheet(resource);
-        EXPECT_NE(sheet.indexOf(QStringLiteral("padding: 4px 18px 4px 8px")), -1) << resource;
-        EXPECT_NE(sheet.indexOf(QStringLiteral("margin: 2px 6px")), -1) << resource;
+        EXPECT_NE(sheet.indexOf(QStringLiteral("QMenu[squircle=\"true\"] {\n    background: none;\n}")), -1) << resource;
+        EXPECT_EQ(sheet.indexOf(QStringLiteral("QMenu[squircle=\"true\"]::item")), -1) << resource;
+        EXPECT_EQ(sheet.indexOf(QStringLiteral("QMenu[squircle=\"true\"]::separator")), -1) << resource;
+        EXPECT_EQ(sheet.indexOf(QStringLiteral("padding: 4px 18px 4px 8px")), -1) << resource;
+        EXPECT_EQ(sheet.indexOf(QStringLiteral("margin: 2px 6px")), -1) << resource;
     }
 }
 

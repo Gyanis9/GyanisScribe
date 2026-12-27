@@ -2552,3 +2552,267 @@ TEST(ImageBlurPixelEquivalence, FallsBackToIntegerDivisionAtTheSpanBoundary)
 }
 
 
+
+
+/**
+ * @brief 按引擎同一口径（画布物理像素、画家按倍比缩放）把第一条图形画进透明的物理画布
+ * @param tool 被测工具
+ * @param context 绘制现场，pixelScale 即引擎对 painter 的缩放
+ * @return 物理尺寸的成品图，用于与独立参照逐像素对拍
+ */
+static QImage renderFirstShapePhysical(const AnnotationTool &tool, const PaintContext &context)
+{
+    QImage target(context.source.size(), QImage::Format_ARGB32_Premultiplied);
+    target.fill(Qt::transparent);
+    {
+        QPainter painter(&target);
+        painter.scale(context.pixelScale, context.pixelScale);
+        tool.paintShapeAt(0, painter, context);
+    }
+    return target;
+}
+
+/**
+ * @brief 钉住马赛克每块是一块稳定的纯色：块内每个像素都等于可见源像素的面积均值，相邻块不再被最近邻点采样带跳
+ * @details 靶子用逐像素变化的彩色底图，最近邻点采样在任何错位、取整或半块边界上都会与面积均值对不上。
+ *          同时钉住块宽等于粒度（物理像素）、块面内部一个像素都不保留原图高频细节。
+ */
+TEST_F(AnnotationFixture, MosaicBlocksAreFlatAreaMeansOfTheVisibleSource)
+{
+    const QImage source = gyanis_w6_overhang_ref::colorful(96, 72);
+    MosaicTool tool;
+    AnnotationShape shape;
+    shape.rect            = QRect(5, 7, 48, 32); // 48/8=6 列整块、32/8=4 行整块，不含裁短尾块
+    shape.mosaicBlockSize = 8;
+    shape.elliptical      = false;
+    tool.insertShape(0, shape);
+    ASSERT_EQ(tool.shapeCount(), 1);
+
+    const QImage layer = renderFirstShape(tool, PaintContext{source, 1.0});
+    ASSERT_EQ(layer.size(), source.size());
+
+    // 每块按面积逐通道均值（+块像素数一半后整除），独立于被测实现手算
+    const auto meanColor = [&source](const QRect &block)
+    {
+        quint64 sum[4] = {0, 0, 0, 0};
+        for (int y = block.top(); y <= block.bottom(); ++y)
+        {
+            for (int x = block.left(); x <= block.right(); ++x)
+            {
+                const QRgb pixel = source.pixel(x, y);
+                sum[0] += static_cast<quint64>(qRed(pixel));
+                sum[1] += static_cast<quint64>(qGreen(pixel));
+                sum[2] += static_cast<quint64>(qBlue(pixel));
+                sum[3] += static_cast<quint64>(qAlpha(pixel));
+            }
+        }
+        const quint64 count = static_cast<quint64>(block.width()) * static_cast<quint64>(block.height());
+        const auto    mean  = [count](const quint64 total) { return static_cast<int>((total + count / 2) / count); };
+        return QColor(mean(sum[0]), mean(sum[1]), mean(sum[2]), mean(sum[3]));
+    };
+    QColor means[4][6];
+    for (int row = 0; row < 4; ++row)
+    {
+        for (int col = 0; col < 6; ++col)
+        {
+            const QRect block(shape.rect.left() + col * 8, shape.rect.top() + row * 8, 8, 8);
+            means[row][col] = meanColor(block);
+            // 块面离圆角两像素以上：整块都该是不透明的同一均值色
+            for (int y = block.top() + 2; y <= block.bottom() - 2; ++y)
+            {
+                for (int x = block.left() + 2; x <= block.right() - 2; ++x)
+                {
+                    ASSERT_EQ(layer.pixelColor(x, y), means[row][col]) << "块内出现非均值色或保留原图细节，块 (" << col << ',' << row << ") 内 (" << x << ',' << y << ')';
+                }
+            }
+        }
+    }
+    // 块宽正好 8 物理像素：第 8 枚像素（右边界，块内最后一个）仍属上一块，下一枚才换到下一块的均值
+    EXPECT_EQ(layer.pixelColor(12, 16), means[1][0]);
+    EXPECT_EQ(layer.pixelColor(13, 16), means[1][1]) << "边界后第一枚像素落到了上一块（块宽不是 8）";
+    // 实测相邻两块确实不同：否则上面的边界断言没有区分力
+    EXPECT_NE(means[1][0], means[1][1]) << "参照靶子的相邻两块恰巧同色，换一组靶点";
+    // 框外一个像素都不该有覆盖
+    EXPECT_EQ(qAlpha(layer.pixel(4, 20)), 0);
+    EXPECT_EQ(qAlpha(layer.pixel(53, 20)), 0);
+    EXPECT_EQ(qAlpha(layer.pixel(20, 6)), 0);
+    EXPECT_EQ(qAlpha(layer.pixel(20, 39)), 0);
+}
+
+/**
+ * @brief 钉住马赛克块尺寸与网格随像素倍比按同一逻辑口径缩放：1x/1.5x/2x 下物理块宽 = 粒度×倍比，图案与独立参照逐像素一致
+ * @details 同一逻辑框在三种倍比下成品的物理尺寸按倍比长，块宽也按倍比长（2x 的块恰好 16 物理像素 = 8 逻辑像素），
+ *          而非死锁在固定物理像素上。框里有一截细线：块内只留均一中间色，读不回原图。框探出画布时网格相位仍按整框
+ *          左上起排，不因可见区裁短而重新起头。每个倍比与 OverhangReference 的独立面积均值+抗锯齿掩膜参照按位对拍。
+ */
+TEST_F(AnnotationFixture, MosaicBlockGridScalesWithPixelRatioAndKeepsItsPhase)
+{
+    const QImage base = gyanis_w6_overhang_ref::colorful(240, 180);
+    for (const qreal scale: {1.0, 1.5, 2.0})
+    {
+        const QSize  physicalSize{qRound(base.width() * scale), qRound(base.height() * scale)};
+        const QImage source = base.scaled(physicalSize, Qt::IgnoreAspectRatio, Qt::FastTransformation).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        const int    blockPixels = qMax(1, qRound(8 * scale));
+
+        MosaicTool tool;
+        AnnotationShape shape;
+        shape.rect            = QRect(9, 11, 64, 48);
+        shape.mosaicBlockSize = 8;
+        tool.insertShape(0, shape);
+        ASSERT_EQ(tool.shapeCount(), 1);
+        const QImage layer = renderFirstShapePhysical(tool, PaintContext{source, scale});
+        const QImage expected = gyanis_w6_overhang_ref::expectedMosaic(source, shape, scale);
+        if (layer != expected)
+        {
+            int printed = 0;
+            for (int y = 0; y < source.height() && printed < 6; ++y)
+            {
+                for (int x = 0; x < source.width() && printed < 6; ++x)
+                {
+                    if (layer.pixel(x, y) != expected.pixel(x, y))
+                    {
+                        ++printed;
+                        ADD_FAILURE() << "倍比 " << scale << " 像素 (" << x << ',' << y << ") 实际 " << layer.pixelColor(x, y).name(QColor::HexArgb).toStdString() << " 参照 " << expected.pixelColor(x, y).name(QColor::HexArgb).toStdString();
+                    }
+                }
+            }
+        }
+        ASSERT_EQ(layer, expected) << "倍比 " << scale << "：成品与面积均值+轮廓掩膜参照不一致";
+
+        const int    originX = qRound(shape.rect.x() * scale);
+        const int    originY = qRound(shape.rect.y() * scale);
+        // 块内取 4 个探点（避开圆角）：必须同为不透明的一色，且一直延伸到 originX + blockPixels - 3 为止
+        const QColor first = layer.pixelColor(originX + blockPixels / 2, originY + blockPixels / 2);
+        EXPECT_EQ(first.alpha(), 255);
+        for (const QPoint &probe: {QPoint(originX + blockPixels / 2, originY + 3), QPoint(originX + 3, originY + blockPixels / 2), QPoint(originX + blockPixels - 4, originY + blockPixels / 2), QPoint(originX + blockPixels - 4, originY + blockPixels - 4)})
+        {
+            EXPECT_EQ(layer.pixelColor(probe), first) << "倍比 " << scale << "：首块内色彩不统一，块宽不是 " << blockPixels;
+        }
+        // 紧邻首块右边的像素属于第二块（源内容不同，均值应不同；用独立参照核对）
+        const QPoint secondPixel{originX + blockPixels + 2, originY + blockPixels / 2};
+        if (secondPixel.x() < source.width())
+        {
+            EXPECT_NE(layer.pixelColor(secondPixel), first) << "倍比 " << scale << "：首块宽度超出了 " << blockPixels << " 物理像素";
+        }
+
+        // 同一逻辑框整套往下挪整整两列一块：网格与框一起搬，搬前搬后重合区的块图案逐像素相同
+        const QPoint       delta{qRound(16 * scale), qRound(8 * scale)};
+        AnnotationShape    moved = shape;
+        moved.rect               = shape.rect.translated(16, 8);
+        MosaicTool shifted;
+        shifted.insertShape(0, moved);
+        ASSERT_EQ(shifted.shapeCount(), 1);
+        const QImage movedLayer = renderFirstShapePhysical(shifted, PaintContext{source, scale});
+        ASSERT_EQ(movedLayer, gyanis_w6_overhang_ref::expectedMosaic(source, moved, scale));
+        // 整块平移量是 blockPixels 的整数倍时，网格相对框的布局应完全不变：
+        // 把底图内容同样搬 delta，再对搬后的框打码，同屏位置的成品应与搬前逐像素相同（若网格钉死在源图原点则会对不上）
+        EXPECT_EQ(delta.x() % blockPixels, 0) << "测试前提：平移量该是整数块";
+        EXPECT_EQ(delta.y() % blockPixels, 0) << "测试前提：平移量该是整数块";
+        QImage movedSource(source.size(), QImage::Format_ARGB32_Premultiplied);
+        movedSource.fill(source.pixelColor(source.width() - 1, source.height() - 1));
+        {
+            QPainter shiftPainter(&movedSource);
+            shiftPainter.drawImage(delta, source.copy(QRect(QPoint(0, 0), source.size() - QSize(delta.x(), delta.y()))));
+        }
+        MosaicTool shiftedContent;
+        shiftedContent.insertShape(0, moved);
+        const QImage movedOverMovedContent = renderFirstShapePhysical(shiftedContent, PaintContext{movedSource, scale});
+        // 对比两块框各自左上角起同样大小的一片（含圆角轮廓）：内容搬了 delta、框也搬了 delta，成品应与搬前逐像素相同
+        const QRect relativeCorner(QPoint(originX, originY), QSize(blockPixels * 2, blockPixels));
+        const QRect movedCorner(relativeCorner.translated(delta));
+        EXPECT_EQ(movedOverMovedContent.copy(movedCorner), layer.copy(relativeCorner)) << "倍比 " << scale << "：整框平移整数块并带着内容一起搬后，块阵相位变了（网格没跟着框走）";
+    }
+
+    // 探出画布：网格相位按整框（含画布外那一截）左上起排，裁剪只去掉看不见的部分
+    for (const QRect &rect: {QRect(-6, 4, 48, 32), QRect(60, 50, 48, 32), QRect(3, -5, 40, 30)})
+    {
+        MosaicTool tool;
+        AnnotationShape shape;
+        shape.rect            = rect;
+        shape.mosaicBlockSize = 10;
+        tool.insertShape(0, shape);
+        ASSERT_EQ(tool.shapeCount(), 1);
+        const QImage layer = renderFirstShape(tool, PaintContext{base, 1.0});
+        EXPECT_EQ(layer, gyanis_w6_overhang_ref::expectedMosaic(base, shape, 1.0)) << "裁到边上的框 (" << rect.x() << ',' << rect.y() << ") 网格相位/可见段错了";
+    }
+
+    // 深色细线压在浅底上：8 像素块里夹一条细线，均值只把该块从 245 压到 229 左右，线条读不出来但块也不刺眼
+    QImage document(80, 40, QImage::Format_ARGB32_Premultiplied);
+    document.fill(QColor(245, 245, 245));
+    for (int x = 0; x < 80; ++x)
+    {
+        document.setPixelColor(x, 20, QColor(20, 20, 20));
+    }
+    MosaicTool text;
+    AnnotationShape textShape;
+    textShape.rect            = QRect(0, 0, 80, 40);
+    textShape.mosaicBlockSize = 8;
+    text.insertShape(0, textShape);
+    ASSERT_EQ(text.shapeCount(), 1);
+    const QImage cleaned = renderFirstShape(text, PaintContext{document, 1.0});
+    for (int x = 2; x < 78; ++x)
+    {
+        EXPECT_EQ(cleaned.pixelColor(x, 22), cleaned.pixelColor(x, 17)) << "块内还透出原图细线"; // 同一行块（16..23）里的无线像素应与压线行同色
+    }
+    // 含线的那一行块：64 像素里 8 枚灰黑 → (56*245+8*20+32)/64 = 217；上下无线的块是 245
+    EXPECT_EQ(cleaned.pixelColor(4, 22).red(), 217) << "细线把块拉偏了，面积均值不对";
+    EXPECT_EQ(cleaned.pixelColor(4, 14).red(), 245) << "无线的块应保持原来的浅底均值";
+}
+
+/**
+ * @brief 钉住马赛克外缘抗锯齿、块面依旧硬边：圆角矩形的角与椭圆边缘出现半透明过渡，内部全不透明、椭圆外角全透明
+ * @details 圆角半径与椭圆弧段只柔化轮廓那一道边；如果整块都被模糊，块内会出现中间 alpha 与原图细节的混色。
+ *          这里在透明层上看 alpha：外轮廓存在严格介于 0 与 255 的像素，内部远离轮廓处 alpha 恒为 255。
+ */
+TEST_F(AnnotationFixture, MosaicSoftensOnlyTheContourAndKeepsBlockFacesHard)
+{
+    const QImage source = gyanis_w6_overhang_ref::colorful(200, 100);
+
+    MosaicTool rounded;
+    AnnotationShape rectShape;
+    rectShape.rect            = QRect(10, 10, 48, 32);
+    rectShape.mosaicBlockSize = 8;
+    rectShape.elliptical      = false;
+    rounded.insertShape(0, rectShape);
+    ASSERT_EQ(rounded.shapeCount(), 1);
+    const QImage roundedLayer = renderFirstShape(rounded, PaintContext{source, 1.0});
+    const int cornerAlpha = qAlpha(roundedLayer.pixel(10, 10));
+    EXPECT_GT(cornerAlpha, 0) << "圆角把角上的像素完全切没了";
+    EXPECT_LT(cornerAlpha, 255) << "圆角外缘没有抗锯齿：角像素要么全有要么全无";
+    EXPECT_EQ(qAlpha(roundedLayer.pixel(15, 15)), 255) << "圆角内不到半径处应完全覆盖";
+    // 块面中央一律不透明：柔化只在轮廓上
+    for (int y = 15; y <= 37; ++y)
+    {
+        for (int x = 15; x <= 53; ++x)
+        {
+            ASSERT_EQ(qAlpha(roundedLayer.pixel(x, y)), 255) << "块面内部出现半透明，抗锯齿渗进了成品内部 (" << x << ',' << y << ')';
+        }
+    }
+
+    MosaicTool oval;
+    AnnotationShape ovalShape = rectShape;
+    ovalShape.rect            = QRect(110, 10, 48, 32);
+    ovalShape.elliptical      = true;
+    oval.insertShape(0, ovalShape);
+    ASSERT_EQ(oval.shapeCount(), 1);
+    const QImage ovalLayer = renderFirstShape(oval, PaintContext{source, 1.0});
+    EXPECT_EQ(qAlpha(ovalLayer.pixel(110, 10)), 0) << "椭圆外接框的角上仍被盖住";
+    EXPECT_EQ(qAlpha(ovalLayer.pixel(157, 41)), 0) << "椭圆外接框的右下角仍被盖住";
+    EXPECT_EQ(qAlpha(ovalLayer.pixel(134, 26)), 255) << "椭圆中心未被覆盖";
+    int blendedEdge = 0;
+    for (int y = 9; y <= 42; ++y)
+    {
+        for (int x = 109; x <= 158; ++x)
+        {
+            const int alpha = qAlpha(ovalLayer.pixel(x, y));
+            if (alpha > 0 && alpha < 255)
+            {
+                ++blendedEdge;
+            }
+        }
+    }
+    EXPECT_GT(blendedEdge, 0) << "椭圆边缘没有抗锯齿过渡像素";
+    // 椭圆外缘之外全透明：轮廓掩膜没有把矩形框的其余部分漏出来
+    EXPECT_EQ(qAlpha(ovalLayer.pixel(110, 40)), 0);
+    EXPECT_EQ(qAlpha(ovalLayer.pixel(157, 11)), 0);
+}

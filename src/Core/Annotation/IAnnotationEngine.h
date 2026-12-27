@@ -131,6 +131,16 @@ namespace GyanisScribe::Core
         virtual void recropCanvas(Base::CapturedImage image, const QPoint &offset) = 0;
 
         /**
+         * @brief 换一块平移了原点的画布，并把图形、选中与全部历史迁到新坐标系
+         * @param image 新画布（同一帧换了裁切起点）
+         * @param offset 旧画布左上角在新画布里的位置（旧左上 − 新左上）
+         * @details 与 recropCanvas 的分别只在「留不留历史」：选区平移换了底图原点但画面尺寸不变，
+         *          撤销、重做里存的旧坐标也要跟着平移，不然撤回去会把图形放回原屏位之外的错处。
+         *          选区与句柄保持不动；清历史的重裁仍走 recropCanvas。
+         */
+        virtual void rebaseCanvas(Base::CapturedImage image, const QPoint &offset) = 0;
+
+        /**
          * @brief 当前画布
          * @return 载入的那一帧；没载入过时返回空帧（image 为 null）
          */

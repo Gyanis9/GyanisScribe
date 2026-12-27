@@ -243,31 +243,16 @@ QCheckBox:disabled {
     color: #000000;
 }
 
-/* ---- 菜单与工具提示：面板、描边与当前项高亮由 Gui::Menu 与 SquircleStyle 按连续曲率自绘，
-        这里只留抑制原生框的透明边框占位、内边距与文字色。
+/* ---- 菜单与工具提示：面板、阴影、描边、当前项高亮由 Gui::Menu 自绘；项内图标、勾、文字、
+        快捷键、子菜单箭头、分隔线与滚动提示由 SquircleStyle 按 activePalette() 自绘。
+        这里只留 none 背景：样式表引擎见到任何可画背景或边框都会自己画完这一层，
+        自绘的面板、分隔线与项规则就都收不到；none 才能把整层交回代理样式；
         选择器限定到带 squircle 属性的自绘菜单：QLineEdit 等文本控件用
         createStandardContextMenu() 建的标准右键菜单保留原生面板与悬停高亮。
         工具提示不能有任何 border 声明：样式表引擎只要判得出可画内容就会自己画完这一层，
-        代理风格收不到 PE_PanelTipLabel；内边距各加两像素，补上不再由边框占掉的宽度 ---- */
+        代理风格收不到 PE_PanelTipLabel ---- */
 QMenu[squircle="true"] {
-    background: transparent;
-    border: 2px solid transparent;
-    padding: 4px;
-}
-
-QMenu[squircle="true"]::item {
-    padding: 4px 18px 4px 8px;
-    color: #000000;
-}
-
-QMenu[squircle="true"]::item:disabled {
-    color: #000000;
-}
-
-QMenu[squircle="true"]::separator {
-    height: 1px;
-    background-color: #000000;
-    margin: 2px 6px;
+    background: none;
 }
 
 QToolTip {

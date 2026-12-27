@@ -151,9 +151,12 @@ namespace GyanisScribe::Gui
         void mouseDoubleClickEvent(QMouseEvent *event) override;
 
         /**
-         * @brief 滚轮平移画布
+         * @brief 滚轮：线宽工具调粗细，其余情况平移画布
          * @param event 滚轮事件
-         * @details 一格走固定逻辑像素，`Shift` 把纵向滚轮切成横滚；只有画布比视口长的那个轴会动。
+         * @details 优先级：`Shift` + 纵向滚轮始终是横滚平移；当前工具吃线宽、指针在画布上且是裸纵向滚轮时，
+         *          改发 widthStepRequested 并由视图吃掉事件（不足一格或已到两端也不平移，避免冲突）；
+         *          高精度滚轮的不足一格余量会累计到下一拍再走档。其余（不吃线宽的工具、指针在画布外、
+         *          横滚）按固定逻辑像素平移，只有画布比视口长的那个轴会动。
          */
         void wheelEvent(QWheelEvent *event) override;
 
@@ -239,6 +242,13 @@ namespace GyanisScribe::Gui
          * @details 宿主据此更新捕获区域与区域历史，不重抓屏
          */
         void selectionCommitted(const QRect &globalSelection);
+
+        /**
+         * @brief 画布上滚轮要求把当前线宽走几档：正数加粗、负数变细
+         * @param steps 档数（一格滚轮 = ±1）
+         * @details 视图只报档数，夹到两端与落到滑块/引擎由宿主交工具栏处理；视图不认识工具栏。
+         */
+        void widthStepRequested(int steps);
 
     public:
         /**
@@ -419,7 +429,7 @@ namespace GyanisScribe::Gui
 
         /**
          * @brief 全屏选框层里选框落定：从冻屏裁出新画布换给引擎
-         * @details 用 refreshCanvas 而不是 loadCanvas：尺寸不变，标注坐标与撤销历史都留着；
+         * @details 用 rebaseCanvas：尺寸不变，图形与撤销/重做历史随新原点平移，屏幕上仍压在原内容处；
          *          裁失败只记日志，选框停在这一处，不回退也不动窗口
          */
         void commitStageSelectionMove();
@@ -663,6 +673,7 @@ namespace GyanisScribe::Gui
         QSize               m_panCanvasSize;                     ///< 上一张画布的尺寸：换了尺寸就把偏移清零
         QPoint              m_pendingPanOffset;                  ///< 待落的那一帧平移偏移
         bool                m_hasPendingPanOffset = false;       ///< 有没有一帧偏移还没落
+        int                 m_widthWheelRemainder = 0;           ///< 滚轮调线宽攒下、还不足一格的 angleDelta 余量
 
         bool    m_frozenStageActive = false; ///< 全屏静止选框层是否启用
         QImage  m_frozenImage;               ///< 整屏冻帧，屏幕坐标上的静态背景
@@ -671,7 +682,7 @@ namespace GyanisScribe::Gui
         QRect   m_stageSelection;            ///< 选框，全局逻辑坐标
         QRect   m_stageDimSelection;         ///< 压暗与圆角预览用的选框：拖动时逐事件跟手，图形仍按节拍
         QPoint  m_stageScreenOrigin;         ///< 捕获屏原点，全局逻辑坐标
-        QPoint  m_stageCanvasOrigin;         ///< 画布原点的屏幕坐标：缩放期间停在起始选框，提交后跟到新选框
+        QPoint  m_stageCanvasOrigin;         ///< 画布原点的屏幕坐标：拖动/缩放期间停在起始选框，提交后跟到新选框
         qreal   m_frozenDevicePixelRatio = 1.0; ///< 冻屏的缩放因子：裁新画布时按它换算物理像素
         QString m_frozenScreenName;          ///< 冻屏所属屏幕，裁出来的画布继承这一格
         bool    m_stageMovingSelection = false; ///< 全屏层里正按着选框拖动

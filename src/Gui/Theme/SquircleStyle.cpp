@@ -10,9 +10,13 @@
 
 #include <QAbstractScrollArea>
 #include <QApplication>
+#include <QFontMetrics>
+#include <QIcon>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPalette>
 #include <QPen>
+#include <QPointF>
 #include <QRectF>
 #include <QStyleOptionMenuItem>
 #include <QStyleOptionSlider>
@@ -79,6 +83,37 @@ namespace
     bool isTipLabel(const QWidget *widget)
     {
         return widget != nullptr && widget->inherits("QTipLabel");
+    }
+
+    /**
+     * @brief 自绘菜单项是否需要预留图标/勾选槽
+     * @param item 菜单项绘制参数
+     * @return 菜单内有图标、有可勾选项或本项带勾时为真
+     * @details 与 QMenu::updateActionRects 判定 maxIconWidth 的口径一致：整列要么都留槽，
+     *          要么都不留，同一菜单内文字才会对齐
+     */
+    bool menuItemHasLeadingSlot(const QStyleOptionMenuItem &item)
+    {
+        return item.maxIconWidth > 0 || item.menuHasCheckableItems || item.checkType != QStyleOptionMenuItem::NotCheckable || !item.icon.isNull();
+    }
+
+    /**
+     * @brief 画一枚细线折角箭头
+     * @param painter 目标画家（已开抗锯齿）
+     * @param a 起点
+     * @param tip 尖端
+     * @param b 终点
+     * @param pen 画笔
+     */
+    void drawMenuChevron(QPainter &painter, const QPointF &a, const QPointF &tip, const QPointF &b, const QPen &pen)
+    {
+        QPainterPath path;
+        path.moveTo(a);
+        path.lineTo(tip);
+        path.lineTo(b);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(path);
     }
 } // namespace
 
@@ -168,22 +203,150 @@ namespace GyanisScribe::Gui
         {
             return;
         }
-        // 菜单项的内容清理只对自绘菜单生效：原生菜单的选中高亮必须留住
+        // 菜单项整项自绘只对自绘菜单生效：原生菜单的选中高亮与项文字必须留给大家原生风格
         if (element == CE_MenuItem && isSquircleMenu(widget))
         {
             if (const auto *item = qstyleoption_cast<const QStyleOptionMenuItem *>(option); item != nullptr)
             {
-                // 原生风格会整块铺 Button/Highlight 两种不透明底；这里清掉选中态与两种画刷，
-                // 只留文字、勾、图标与子菜单箭头，底下由 Gui::Menu 画的连续曲率高亮才看得见
-                QStyleOptionMenuItem content{*item};
-                content.state &= ~(State_Selected | State_Sunken);
-                content.palette.setBrush(QPalette::Button, Qt::NoBrush);
-                content.palette.setBrush(QPalette::Highlight, Qt::NoBrush);
-                QProxyStyle::drawControl(element, &content, painter, widget);
+                const ThemePalette &palette = activePalette();
+                const ThemeKind     kind    = activeThemeKind();
+                const QRect         r       = item->rect;
+                painter->save();
+                painter->setRenderHint(QPainter::Antialiasing, true);
+
+                if (item->menuItemType == QStyleOptionMenuItem::Separator)
+                {
+                    // 分隔线与菜单项同宽，左右各让出项内边距；线色取主题 border，厚度随高对比加倍
+                    const int lineWidth = r.width() - kMenuLeftPadding - kMenuRightPadding;
+                    if (lineWidth > 0)
+                    {
+                        const int thickness = themeBorderWidth(kind);
+                        const int lineY     = r.top() + (r.height() - thickness) / 2;
+                        painter->fillRect(QRect{r.left() + kMenuLeftPadding, lineY, lineWidth, thickness}, palette.border);
+                    }
+                    painter->restore();
+                    return;
+                }
+
+                const bool selected = (item->state & State_Selected) != 0;
+                const bool sunken   = (item->state & State_Sunken) != 0;
+                const bool enabled  = (item->state & State_Enabled) != 0;
+
+                // 当前项高亮：紧凑档连续曲率底；高对比再用主题文字色描一圈，高亮与底色不会糊在一起
+                if (selected || sunken)
+                {
+                    Core::paintContinuousCorner(*painter, QRectF{r}, Core::cornerShapeFor(Core::CornerRole::Compact),
+                                                sunken ? palette.pressed : palette.hover, QPen{Qt::NoPen});
+                    if (kind == ThemeKind::HighContrast)
+                    {
+                        Core::paintContinuousCorner(*painter, QRectF{r}, Core::cornerShapeFor(Core::CornerRole::Compact), QBrush{Qt::NoBrush},
+                                                    QPen{palette.text, static_cast<qreal>(themeBorderWidth(kind))});
+                    }
+                }
+
+                const bool leading = menuItemHasLeadingSlot(*item);
+                const QRect iconRect{r.left() + kMenuLeftPadding, r.top() + (r.height() - kMenuIconSize) / 2, kMenuIconSize, kMenuIconSize};
+                if (!item->icon.isNull())
+                {
+                    const QIcon::Mode mode = !enabled ? QIcon::Disabled : (selected ? QIcon::Active : QIcon::Normal);
+                    item->icon.paint(painter, iconRect, Qt::AlignCenter, mode);
+                }
+                else if (item->checkType != QStyleOptionMenuItem::NotCheckable && item->checked)
+                {
+                    // 无图标时用文字主强调色画一枚细线勾：勾选状态只靠颜色区分不够，走势本身就说明了状态
+                    QPainterPath check;
+                    const QPointF  origin{iconRect.topLeft()};
+                    check.moveTo(origin + QPointF{3.4, 8.4});
+                    check.lineTo(origin + QPointF{6.8, 11.8});
+                    check.lineTo(origin + QPointF{12.8, 4.8});
+                    painter->setPen(QPen{palette.accent, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin});
+                    painter->setBrush(Qt::NoBrush);
+                    painter->drawPath(check);
+                }
+
+                const bool    subMenu   = item->menuItemType == QStyleOptionMenuItem::SubMenu;
+                const QString fullText  = item->text;
+                const int     tab       = fullText.indexOf(QLatin1Char('\t'));
+                const QString label     = tab >= 0 ? fullText.left(tab) : fullText;
+                const QString shortcut  = tab >= 0 ? fullText.mid(tab + 1) : QString{};
+                const QFont   itemFont  = item->font;
+                const QFontMetrics metrics{itemFont};
+                const int     textX     = r.left() + kMenuLeftPadding + (leading ? kMenuIconSize + kMenuIconTextGap : 0);
+                const int     rightLine = r.right() + 1 - kMenuRightPadding - (subMenu ? kMenuSubmenuSlot : 0);
+                const int     shortcutWidth = shortcut.isEmpty() ? 0 : metrics.horizontalAdvance(shortcut);
+                const int     labelWidth    = shortcut.isEmpty() ? rightLine - textX : rightLine - shortcutWidth - kMenuShortcutGap - textX;
+                painter->setFont(itemFont);
+                painter->setPen(enabled ? palette.text : palette.secondaryText);
+                painter->drawText(QRect{textX, r.top(), qMax(0, labelWidth), r.height()},
+                                  Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine | Qt::TextShowMnemonic, label);
+                if (!shortcut.isEmpty())
+                {
+                    // 快捷键统一右对齐、固定次要文字色，与左侧标签之间留出至少 kMenuShortcutGap 的呼吸位
+                    painter->setPen(palette.secondaryText);
+                    painter->drawText(QRect{rightLine - shortcutWidth, r.top(), shortcutWidth, r.height()},
+                                      Qt::AlignRight | Qt::AlignVCenter | Qt::TextSingleLine, shortcut);
+                }
+                if (subMenu)
+                {
+                    const QPointF center{r.right() + 1 - kMenuRightPadding - kMenuSubmenuSlot / 2.0, r.center().y() + 0.5};
+                    drawMenuChevron(*painter, center + QPointF{2.5, -4.5}, center + QPointF{-2.5, 0.0}, center + QPointF{2.5, 4.5},
+                                    QPen{palette.secondaryText, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin});
+                }
+                painter->restore();
+                return;
+            }
+        }
+        // 可滚动菜单的上下提示：一条居中的细线箭头，底色沿用面板，不另铺色带
+        if (element == CE_MenuScroller && isSquircleMenu(widget))
+        {
+            if (const auto *item = qstyleoption_cast<const QStyleOptionMenuItem *>(option); item != nullptr)
+            {
+                painter->save();
+                painter->setRenderHint(QPainter::Antialiasing, true);
+                const bool    down    = (item->state & State_DownArrow) != 0;
+                const QPointF center  = QRectF{item->rect}.center();
+                const qreal   tipY    = down ? 2.5 : -2.5;
+                const qreal   tailY   = down ? -2.5 : 2.5;
+                const QPen    pen{activePalette().secondaryText, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin};
+                drawMenuChevron(*painter, center + QPointF{-4.5, tailY}, center + QPointF{0.0, tipY}, center + QPointF{4.5, tailY}, pen);
+                painter->restore();
                 return;
             }
         }
         QProxyStyle::drawControl(element, option, painter, widget);
+    }
+
+    QSize SquircleStyle::sizeFromContents(const ContentsType type, const QStyleOption *option, const QSize &size, const QWidget *widget) const
+    {
+        if (!isSquircleMenu(widget))
+        {
+            return QProxyStyle::sizeFromContents(type, option, size, widget);
+        }
+        // 面板内边距已经由 pixelMetric 的 PM_MenuHMargin/PM_MenuVMargin 进到列宽与总高里，
+        // CT_Menu 不能再叠一层，否则四周会双倍留白
+        if (type == CT_Menu)
+        {
+            return size;
+        }
+        if (type == CT_MenuItem)
+        {
+            if (const auto *item = qstyleoption_cast<const QStyleOptionMenuItem *>(option); item != nullptr)
+            {
+                if (item->menuItemType == QStyleOptionMenuItem::Separator)
+                {
+                    return QSize{qMax(size.width(), 0), kMenuSeparatorHeight};
+                }
+                const bool leading     = menuItemHasLeadingSlot(*item);
+                const bool hasShortcut = item->text.contains(QLatin1Char('\t')) || item->reservedShortcutWidth > 0;
+                const int  width       = size.width() + kMenuLeftPadding + kMenuRightPadding
+                                   + (leading ? kMenuIconSize + kMenuIconTextGap : 0)
+                                   + (hasShortcut ? kMenuShortcutGap : 0)
+                                   + (item->menuItemType == QStyleOptionMenuItem::SubMenu ? kMenuSubmenuSlot : 0);
+                return QSize{width, kMenuItemHeight};
+            }
+            return size;
+        }
+        return QProxyStyle::sizeFromContents(type, option, size, widget);
     }
 
     void SquircleStyle::drawComplexControl(const ComplexControl control, const QStyleOptionComplex *option, QPainter *painter, const QWidget *widget) const
@@ -238,6 +401,27 @@ namespace GyanisScribe::Gui
 
     int SquircleStyle::pixelMetric(const PixelMetric metric, const QStyleOption *option, const QWidget *widget) const
     {
+        if (isSquircleMenu(widget))
+        {
+            // 自绘菜单的度量全部收在这一处：行几何、滚动区与面板内边距都用同一组菜单常量
+            switch (metric)
+            {
+                case PM_MenuHMargin:
+                case PM_MenuVMargin:
+                    // QMenu 把 HMargin/VMargin 当成「窗口边到项矩形」的距离：窗口四周还有一圈留给阴影的透明边，
+                    // 面板内边距要加在阴影之外，项矩形才会落在面板里面，不会压到面板上沿
+                    return kMenuPanelPadding + menuShadowMargin();
+                case PM_MenuPanelWidth:
+                    // 面板与边框都由 Gui::Menu 在窗口内画，QMenu 不需要再留原生面板厚度
+                    return 0;
+                case PM_MenuScrollerHeight:
+                    return kMenuScrollerHeight;
+                case PM_MenuTearoffHeight:
+                    return 0;
+                default:
+                    break;
+            }
+        }
         switch (metric)
         {
             case PM_ScrollBarExtent:
