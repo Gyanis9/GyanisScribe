@@ -75,18 +75,18 @@ VC++ 运行库随包分发。可执行体导入 `MSVCP140.dll` 与 `VCRUNTIME140
 
 ### 当前结果
 
-0.1.5（2026-12-20）两档各自全量构建（Debug 与 Release，`cmake --build build\<preset> --parallel 16`）后，用 `ctest --test-dir build\<preset> -j1 --timeout 300` 串行跑完，两档结果一致：
+0.1.7（2026-12-27）由官方 `scripts/WindowsPackage.ps1` 完成 Release 全量构建、`ctest --test-dir build\release -j1 --timeout 300` 串行测试与打包；本轮 Debug 未重跑：
 
 | 线 | 结果 |
 | --- | --- |
-| Windows Debug | 2441 条：2434 通过、7 条环境门控跳过、0 条失败；耗时 709.05 秒 |
-| Windows Release | 2441 条：2434 通过、7 条环境门控跳过、0 条失败；耗时 359.21 秒 |
+| Windows Release | 2559 条：2555 通过、4 条环境门控跳过、0 条失败；耗时 394.12 秒 |
+| Windows Debug | 本轮未重跑；上次全量为 0.1.5（2026-12-20）的 2441 条：2434 通过、7 条环境门控跳过、0 条失败；耗时 709.05 秒 |
 
-此前 2026-11-14 记录的 3 条失败（`ThemeManagerFixture.StyleSheetsAndPalettesAgreeInBothDirections`、`CornerControlsFixture` 的两条像素断言）已随主题与控件改造消除；那次另有的悬停取点偶发失败也未再出现。桌面类用例串行运行时需要独占前台与抓屏，同时跑别的 GUI 测试或别的窗口抓屏会互相干扰，出现与代码无关的假红；遇到时应在无其它桌面测试同时运行的情况下串行复跑定性，2026-12-20 两档最终一轮都没有失败。
+0.1.6 与 0.1.7 两次 Release 全量均无失败（0.1.6 为 2537 条：2533 通过、4 条跳过；0.1.7 新增 22 条用例后为 2559 条）。0.1.7 首轮全量曾出现 2 条失败（`CornerInvariants.SourceHasNoRoundedRectDrawingOrInlineRadii` 与 `StepsAutoRedactorFixture.HighDpiMosaicUsesLogicalSize`），已分别以连续曲率路径与按固定网格重写的旧断言修正后重跑。此前 2026-11-14 记录的 3 条失败（`ThemeManagerFixture.StyleSheetsAndPalettesAgreeInBothDirections`、`CornerControlsFixture` 的两条像素断言）已随主题与控件改造消除。桌面类用例串行运行时需要独占前台与抓屏，同时跑别的 GUI 测试或别的窗口抓屏会互相干扰，出现与代码无关的假红；遇到时应在无其它桌面测试同时运行的情况下串行复跑定性。
 
 ### 环境门控与跳过项
 
-2026-12-20 两档门禁跳过的 7 条用例均为环境门控，与上一版基线的 7 条集合相同：
+0.1.7 Release 门禁跳过以下 4 条环境门控用例（取声端到端、真实输入钩子、回溯抓帧 p99 门禁，以及随包 ffmpeg 就位时跳过的占位断言）；设备枚举与编码端到端因本机 `vendor/Ffmpeg/ffmpeg.exe` 就位而真实执行并通过。全部环境门控与跳过条件如下：
 
 | 跳过的用例 | 跳过原因 |
 | --- | --- |
@@ -347,7 +347,7 @@ README 与使用指南中的界面图全部由 `tests/Main/UiShotTool.cpp` 离�
 | 录屏最长时长 | +2 | 913 |
 | 点名另一块屏幕 | +1 | 914 |
 | AppController 直测 | +8 | 922 |
-| 画布滚轮调标注线宽 | +9 | 931（待全量复核） |
+| 画布滚轮调标注线宽 | +9 | 见 0.1.7 全量复核 |
 
 后续里程碑与两档名单如下：
 
@@ -368,6 +368,7 @@ README 与使用指南中的界面图全部由 `tests/Main/UiShotTool.cpp` 离�
 | 清场截图 | +25（平台默认不支持 1、守卫 8、协调器与启动兜底 12、主窗口入口 2、托盘与热键各 1） | Debug 1906 / Release 1909 |
 | 剩余台账收口（2026-11-13） | +9（表格行带合并 2、带内边距的行距 1、缺格不串联分界 1、两栏正文守卫 3、窗口候选夹帧 2、长截图控制条不抢焦点 1） | Debug 1918 / Release 1921；Release 全绿、6 条环境门控跳过；Debug 零失败、7 条环境门控跳过 |
 | OCR 后端切换（2026-11-14） | — | Debug 1959：1952 通过、4 条环境门控跳过、3 条失败（详见「当前结果」）；Release 未运行 |
+| 0.1.7 发布批（2026-12-27） | +22（新增用例 22 条：滚轮调线宽 9、选框锚定与马赛克 11、菜单自绘 2；另 2 条旧名替换） | Release 2559：2555 通过、4 条环境门控跳过、0 失败；耗时 394.12 秒。Debug 未重跑 |
 
 从 `01dd0d1` 起共有 105 个提交。除批一至批三（缺陷整改、标注工具字母快捷键、贴图窗键盘与双击）外，功能批次覆盖以下内容。
 
