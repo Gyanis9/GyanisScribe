@@ -459,6 +459,9 @@ TEST_F(UpdateCheckerFixture, InjectedNetworkIsUsedButNotOwned)
         EXPECT_EQ(network->lastRequest().url().toString(), QStringLiteral("https://api.github.com/repos/Gyanis9/GyanisScribe/releases/latest"));
         EXPECT_EQ(network->lastRequest().rawHeader("Accept"), QByteArrayLiteral("application/vnd.github+json"));
         EXPECT_TRUE(network->lastRequest().rawHeader("User-Agent").startsWith("GyanisScribe-Updater/"));
+        const QVariant http2Allowed = network->lastRequest().attribute(QNetworkRequest::Http2AllowedAttribute);
+        EXPECT_TRUE(http2Allowed.isValid()) << "检查更新要显式钉住协议，不能吃 Qt 的 HTTP/2 默认值";
+        EXPECT_FALSE(http2Allowed.toBool()) << "单条 HTTP/2 流会被服务端与中间设备压到几十 KB/s，检查更新走 HTTP/1.1";
         network->replies().front()->finish();
     }
     EXPECT_TRUE(got.hasNewer) << got.message.toStdString();
@@ -786,6 +789,9 @@ TEST_F(UpdateCheckerFixture, DownloaderWritesVerifiedInstallerAndReportsProgress
     ASSERT_EQ(network.replies().size(), 1u);
     EXPECT_EQ(network.lastRequest().url().toString(), asset.url);
     EXPECT_EQ(network.lastRequest().attribute(QNetworkRequest::RedirectPolicyAttribute).value<QNetworkRequest::RedirectPolicy>(), QNetworkRequest::NoLessSafeRedirectPolicy);
+    const QVariant http2Allowed = network.lastRequest().attribute(QNetworkRequest::Http2AllowedAttribute);
+    EXPECT_TRUE(http2Allowed.isValid()) << "安装包下载要显式钉住协议，不能吃 Qt 的 HTTP/2 默认值";
+    EXPECT_FALSE(http2Allowed.toBool()) << "单条 HTTP/2 流会被服务端与中间设备压到几十 KB/s，安装包下载走 HTTP/1.1";
     ASSERT_FALSE(progresses.empty()) << "start 要立即报一次 0 进度";
     EXPECT_EQ(progresses.front(), (std::pair<qint64, qint64>{0, static_cast<qint64>(payload.size())}));
 

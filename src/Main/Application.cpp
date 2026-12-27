@@ -12,6 +12,7 @@
 #include "Platform/CrashGuard.h"
 
 #include <QFileInfo>
+#include <QNetworkProxyFactory>
 
 #include <cstdio>
 #include <format>
@@ -43,6 +44,11 @@ Application::Application(int &argc, char **argv, const GyanisScribe::App::Comman
     // 品牌名不进翻译目录：切英文后用户仍然要能在任务栏与窗口标题里认出「智录」这个产品
     setApplicationDisplayName(QStringLiteral("智录"));
     setApplicationVersion(QStringLiteral(PROJECT_VERSION));
+
+    // Qt 的 QNetworkAccessManager 默认不读系统代理与 PAC，一律直连；浏览器却走系统代理，
+    // 同一网络下更新下载就会绕开代理直连 GitHub 而慢到几十 KB/s。排在控制器与任何网络入口建出来之前启用，
+    // 让更新检查、安装包下载与图片抓取都沿用浏览器那套系统代理设置
+    QNetworkProxyFactory::setUseSystemConfiguration(true);
 
     // 兜底要在日志、控制器与任何装配之前装好：这些步骤里崩一下也得留下转储，
     // 而且一次性命令行动作同样走本构造，装在这里它们才在保护范围内

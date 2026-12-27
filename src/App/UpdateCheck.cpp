@@ -294,6 +294,9 @@ namespace GyanisScribe::App
         request.setRawHeader("User-Agent", QByteArrayLiteral("GyanisScribe-Updater/") + QCoreApplication::applicationVersion().toUtf8());
         request.setRawHeader("Accept", "application/vnd.github+json");
         request.setTransferTimeout(15000);
+        // HTTP/2 默认开启时整个进程共用一条连接，单流吞吐会被服务端或中间设备压到几十 KB/s：
+        // 显式钉住 HTTP/1.1；重定向沿用原请求属性，跳到资产域名后仍然是 HTTP/1.1
+        request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
 
         m_reply              = m_network->get(request);
         QNetworkReply *reply = m_reply.data();
@@ -442,6 +445,8 @@ namespace GyanisScribe::App
         QNetworkRequest request{QUrl{asset.url}};
         request.setTransferTimeout(15000);
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        // 与检查更新同一原因：不让安装包下载落到 HTTP/2 的单条连接与单条流上
+        request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
         m_reply              = m_network->get(request);
         QNetworkReply *reply = m_reply.data();
         QObject::connect(reply, &QNetworkReply::readyRead, this,
